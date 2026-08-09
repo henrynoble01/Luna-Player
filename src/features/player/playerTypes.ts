@@ -1,0 +1,169 @@
+import type {
+  CommandError,
+  CommandErrorCode,
+  MediaItem,
+  MediaReference,
+  PlaybackErrorEvent as SharedPlaybackErrorEvent,
+  PlaybackEvent as SharedPlaybackEvent,
+  PlaybackEventType as SharedPlaybackEventType,
+  PlaybackSnapshot as SharedPlaybackSnapshot,
+  PlaybackSurfaceBounds,
+  PlaybackState,
+  PlaybackTrack,
+  PlaybackLifecycle,
+  SavePlaybackStateInput as SharedSavePlaybackStateInput,
+} from "../../types";
+
+/**
+ * The player owns the UI-facing side of the playback seam, while the
+ * canonical data shapes remain in src/types/contracts.ts. These aliases keep
+ * the feature aligned with Agent 01's Tauri commands and event payloads.
+ */
+
+export type PlayerPlaybackStatus = SharedPlaybackSnapshot["status"];
+
+export const PLAYBACK_COMMAND_NAMES = {
+  open: "playback_open",
+  play: "playback_play",
+  pause: "playback_pause",
+  seek: "playback_seek",
+  setVolume: "playback_set_volume",
+  setSpeed: "playback_set_speed",
+  selectAudioTrack: "playback_select_audio_track",
+  selectSubtitleTrack: "playback_select_subtitle_track",
+  resize: "playback_resize",
+  setFullscreen: "playback_set_fullscreen",
+  getState: "playback_get_state",
+  close: "playback_close",
+} as const;
+
+export const PLAYBACK_EVENT_NAMES = {
+  state: "playback_event",
+  error: "playback_error",
+} as const;
+
+export type PlayerMedia = MediaItem;
+export type PlaybackMediaReference = MediaReference;
+export type PlaybackCommandError = CommandError;
+
+export type PlaybackEventType = SharedPlaybackEventType;
+
+export type PlaybackEvent = Omit<
+  SharedPlaybackEvent,
+  "type" | "audioTracks" | "subtitleTracks" | "audioTrack" | "subtitleTrack"
+> & {
+  type: PlaybackEventType;
+  audioTracks?: SharedPlaybackEvent["audioTracks"];
+  subtitleTracks?: SharedPlaybackEvent["subtitleTracks"];
+  audioTrack?: number | null;
+  subtitleTrack?: number | null;
+};
+
+export type PlaybackErrorEvent = SharedPlaybackErrorEvent & {
+  positionMs?: number;
+  durationMs?: number;
+};
+
+export type PlaybackResumeState = PlaybackState;
+export type SavePlaybackStateInput = SharedSavePlaybackStateInput;
+export type { PlaybackLifecycle };
+export type { PlaybackSurfaceBounds };
+export type PlaybackSnapshot = SharedPlaybackSnapshot;
+
+/**
+ * This is the only service surface consumed by the player UI. The Tauri
+ * adapter maps these methods to Agent 01's playback commands.
+ */
+export interface PlaybackService {
+  getResumeState(mediaId: string): Promise<PlaybackResumeState | null>;
+  savePlaybackState(input: SavePlaybackStateInput): Promise<void>;
+  playbackOpen(reference: PlaybackMediaReference): Promise<PlaybackSnapshot>;
+  playbackPlay(): Promise<PlaybackSnapshot>;
+  playbackPause(): Promise<PlaybackSnapshot>;
+  playbackSeek(positionMs: number): Promise<PlaybackSnapshot>;
+  playbackSetVolume(value: number): Promise<PlaybackSnapshot>;
+  playbackSetSpeed(value: number): Promise<PlaybackSnapshot>;
+  playbackSelectAudioTrack(id: number | null): Promise<PlaybackSnapshot>;
+  playbackSelectSubtitleTrack(id: number | null): Promise<PlaybackSnapshot>;
+  playbackGetState(): Promise<PlaybackSnapshot>;
+  playbackClose(): Promise<PlaybackSnapshot>;
+  /** Optional for lightweight test adapters; native Tauri service implements it. */
+  playbackResize?(bounds: PlaybackSurfaceBounds): Promise<PlaybackSnapshot>;
+  playbackSetFullscreen?(enabled: boolean): Promise<PlaybackSnapshot>;
+}
+
+export type Unsubscribe = () => void;
+export type MaybePromise<T> = T | Promise<T>;
+export type PlaybackEventSubscriber = (
+  listener: (event: PlaybackEvent) => void,
+) => MaybePromise<Unsubscribe>;
+export type PlaybackErrorSubscriber = (
+  listener: (event: PlaybackErrorEvent) => void,
+) => MaybePromise<Unsubscribe>;
+
+export interface PlaybackControllerState {
+  status: PlayerPlaybackStatus;
+  positionMs: number;
+  durationMs: number;
+  /** Incremented only for an explicit seek or a new resume position. */
+  seekRevision: number;
+  volume: number;
+  muted: boolean;
+  speed: number;
+  isPlaying: boolean;
+  error: PlaybackCommandError | null;
+  resumePrompt: {
+    positionMs: number;
+    durationMs: number;
+  } | null;
+  lastAudioTrack: number | null;
+  lastSubtitleTrack: number | null;
+  audioTracks: PlaybackTrack[];
+  subtitleTracks: PlaybackTrack[];
+  mediaSource: string | null;
+}
+
+export function toPlaybackReference(
+  media: PlayerMedia,
+): PlaybackMediaReference {
+  return {
+    id: media.id,
+    canonicalPath: media.canonicalPath,
+    sizeBytes: media.sizeBytes,
+    modifiedAt: media.modifiedAt,
+  };
+}
+
+export function ensureCurrentMediaInQueue(
+  queue: readonly PlayerMedia[],
+  currentMedia: PlayerMedia,
+): PlayerMedia[] {
+  if (queue.some((item) => item.id === currentMedia.id)) {
+    return [...queue];
+  }
+
+  return [currentMedia, ...queue];
+}
+
+export function getQueueIndex(
+  queue: readonly PlayerMedia[],
+  mediaId: string,
+): number {
+  return queue.findIndex((item) => item.id === mediaId);
+}
+
+export function isCommandErrorCode(value: unknown): value is CommandErrorCode {
+  return [
+    "invalid_path",
+    "not_found",
+    "access_denied",
+    "unsupported_media",
+    "probe_failed",
+    "database",
+    "playback",
+    "internal",
+    "invalid_settings",
+    "thumbnail_unavailable",
+    "browser_playback",
+  ].includes(value as CommandErrorCode);
+}

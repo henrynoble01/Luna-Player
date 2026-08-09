@@ -1,0 +1,149 @@
+import { type RefObject, useEffect, useRef } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import type { Density, MediaItem } from "../../types";
+import { MediaCard } from "./MediaCard";
+import { LibraryIcon } from "./libraryIcons";
+import type { MediaGroup } from "./mediaGrouping";
+import type { ThumbnailState } from "./libraryTypes";
+import { useScrollMargin } from "./useScrollMargin";
+
+export interface MediaListProps {
+  media: MediaItem[];
+  density: Density;
+  groups?: MediaGroup[];
+  scrollRootRef?: RefObject<HTMLDivElement | null>;
+  onOpenMedia: (media: MediaItem) => void;
+  onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
+  getThumbnailState: (media: MediaItem) => ThumbnailState;
+  completedMediaIds?: ReadonlySet<string>;
+}
+
+function rowEstimate(density: Density): number {
+  if (density === "compact") return 66;
+  if (density === "large") return 98;
+  return 82;
+}
+
+export function MediaList({
+  media,
+  density,
+  groups,
+  scrollRootRef,
+  onOpenMedia,
+  onRequestThumbnail,
+  getThumbnailState,
+  completedMediaIds,
+}: MediaListProps) {
+  const localScrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const scrollRef = scrollRootRef ?? localScrollRef;
+  const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
+  const rows = groups
+    ? groups.flatMap((group) => [
+      { type: "group" as const, key: `group-${group.key}`, group },
+      ...group.media.map((item) => ({ type: "media" as const, key: item.id, item })),
+    ])
+    : media.map((item) => ({ type: "media" as const, key: item.id, item }));
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    scrollMargin,
+    estimateSize: (index) => rows[index]?.type === "group"
+      ? 58
+      : rowEstimate(density),
+    getItemKey: (index) => rows[index]?.key ?? index,
+    overscan: 12,
+  });
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [density, virtualizer]);
+
+  if (media.length === 0) return null;
+
+  return (
+    <section aria-labelledby="library-media-heading" className="space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <h2
+          className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--luna-muted)]"
+          id="library-media-heading"
+        >
+          Media{" "}
+          <span className="font-normal text-[var(--luna-subtle)]">
+            ({media.length})
+          </span>
+        </h2>
+      </div>
+      <div
+        aria-label="Media in this directory"
+        className={scrollRootRef
+          ? "min-h-[14rem]"
+          : "h-[min(70vh,50rem)] min-h-[14rem] overflow-auto rounded-2xl border border-[var(--luna-border)] bg-[var(--luna-surface)] p-2"}
+        ref={scrollRootRef ? undefined : localScrollRef}
+        role="region"
+      >
+        <div ref={contentRef}>
+          <ul
+            className="relative m-0 list-none p-0"
+            style={{ height: virtualizer.getTotalSize() }}
+          >
+            {virtualizer.getVirtualItems().map((row) => {
+            const content = rows[row.index];
+            if (!content) return null;
+
+            if (content.type === "group") {
+              return (
+                <li
+                  className="absolute left-0 top-0 w-full border-b border-[var(--luna-border)]/60 px-2 py-2"
+                  data-index={row.index}
+                  key={row.key}
+                  ref={virtualizer.measureElement}
+                  style={{ transform: "translateY(" + String(row.start - virtualizer.options.scrollMargin) + "px)" }}
+                >
+                  <h3
+                    className="truncate text-sm font-semibold text-[var(--luna-text)]"
+                    title={content.group.folderPath ?? content.group.folderName}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <LibraryIcon name="folder" size={16} />
+                      {content.group.folderName}
+                    </span>
+                    <span className="ml-2 text-xs font-normal text-[var(--luna-muted)]">
+                      {content.group.media.length} {content.group.media.length === 1 ? "video" : "videos"}
+                    </span>
+                  </h3>
+                  <p className="mt-1 truncate text-xs text-[var(--luna-muted)]">
+                    {content.group.folderPath ?? "Folder unavailable"}
+                  </p>
+                </li>
+              );
+            }
+
+            const item = content.item;
+            return (
+              <li
+                className="absolute left-0 top-0 w-full border-b border-[var(--luna-border)]/60 last:border-b-0"
+                data-index={row.index}
+                key={row.key}
+                ref={virtualizer.measureElement}
+                style={{ transform: "translateY(" + String(row.start - virtualizer.options.scrollMargin) + "px)" }}
+              >
+                <MediaCard
+                  density={density}
+                  media={item}
+                  onOpen={onOpenMedia}
+                  onRequestThumbnail={onRequestThumbnail}
+                  scrollRootRef={scrollRef}
+                  thumbnailState={getThumbnailState(item)}
+                  completed={completedMediaIds?.has(item.id)}
+                  viewMode="list"
+                />
+              </li>
+            );
+            })}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}

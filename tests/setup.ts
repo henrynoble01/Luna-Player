@@ -1,0 +1,58 @@
+import "@testing-library/jest-dom/vitest";
+import { afterEach, vi } from "vitest";
+import { cleanup } from "@testing-library/react";
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+// Keep all frontend integration tests deterministic once the service boundary exists.
+// The mock is intentionally explicit: tests should never invoke a native Tauri command.
+vi.mock("../src/services/tauriApi", () => ({
+  chooseFolder: vi.fn(),
+  chooseFile: vi.fn(),
+  listDirectory: vi.fn(),
+  listLibraryVideos: vi.fn(),
+  startLibraryScan: vi.fn(),
+  readMediaMetadata: vi.fn(),
+  getThumbnail: vi.fn(),
+  getHomeSections: vi.fn(),
+  getResumeState: vi.fn(),
+  savePlaybackState: vi.fn(),
+  getHistory: vi.fn(),
+  removeHistory: vi.fn(),
+  clearHistory: vi.fn(),
+  getPreferences: vi.fn(),
+  getDefaultMediaFolder: vi.fn(),
+  savePreferences: vi.fn(),
+  openContainingFolder: vi.fn(),
+  readyExternalFileOpen: vi.fn().mockResolvedValue([]),
+  ackExternalFileOpen: vi.fn().mockResolvedValue(undefined),
+  playbackOpen: vi.fn(),
+  playbackPlay: vi.fn(),
+  playbackPause: vi.fn(),
+  playbackSeek: vi.fn(),
+  playbackSetVolume: vi.fn(),
+  playbackSetSpeed: vi.fn(),
+  playbackSelectAudioTrack: vi.fn(),
+  playbackSelectSubtitleTrack: vi.fn(),
+  playbackGetState: vi.fn(),
+  playbackClose: vi.fn(),
+  playbackResize: vi.fn(),
+  playbackSetFullscreen: vi.fn(),
+  normalizeCommandError: vi.fn((error: unknown) => ({
+    code: "internal",
+    message: error instanceof Error ? error.message : "The Tauri command failed.",
+  })),
+}));
+
+vi.mock("../src/services/events", () => ({
+  onScanProgress: vi.fn().mockResolvedValue(() => undefined),
+  onLibraryScanProgress: vi.fn().mockResolvedValue(() => undefined),
+  onMetadataUpdated: vi.fn().mockResolvedValue(() => undefined),
+  onThumbnailReady: vi.fn().mockResolvedValue(() => undefined),
+  onPlaybackEvent: vi.fn().mockResolvedValue(() => undefined),
+  onPlaybackError: vi.fn().mockResolvedValue(() => undefined),
+  onExternalFileOpened: vi.fn().mockResolvedValue(() => undefined),
+}));

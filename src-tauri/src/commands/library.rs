@@ -1,0 +1,303 @@
+use std::path::Path;
+
+use tauri::{AppHandle, Emitter, State};
+
+use crate::contracts::{
+    CommandError, CommandErrorCode, DirectoryEntry, DirectoryEntryKind, DirectorySnapshot,
+    LibraryScanProgressEvent, MediaEntry, MetadataUpdatedEvent, ScanProgressEvent,
+};
+use crate::database;
+use crate::database::DatabaseState;
+use crate::library::{self, DirectoryOptions, DirectoryWatchers, MediaItem};
+use crate::media_tools::MediaTools;
+
+// Changing the media-classification policy must force old directory snapshots
+// through the scanner instead of returning entries created by the old policy.
+const DIRECTORY_CACHE_SCHEMA_VERSION: u32 = 2;
+
+/// Enumerate one directory without recursively traversing it. The filesystem
+/// work is moved to Tauri's blocking pool; `AppHandle` is only used to forward
+/// progress events back to the UI.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn list_directory(
+    app: AppHandle,
+    database: State<'_, DatabaseState>,
+    state: State<'_, MediaTools>,
+    path: String,
+    options: DirectoryOptions,
+) -> Result<DirectorySnapshot, CommandError> {
+    emit_scan_progress(
+        &app,
+        ScanProgressEvent {
+            path: path.clone(),
+            scanned: 0,
+            total: None,
+            completed: false,
+            error: None,
+        },
+    );
+
+    let worker_path = path.clone();
+    let ffprobe = state.ffprobe.clone();
+    let database = database.inner().clone();
+    let worker_app = app.clone();
+    let scan_result = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(DirectorySnapshot, usize), CommandError> {
+            let options_json = serde_json::to_string(&(DIRECTORY_CACHE_SCHEMA_VERSION, &options))
+                .map_err(|_| {
+                CommandError::new(
+                    CommandErrorCode::Internal,
+                    "directory options could not be serialized",
+                )
+            })?;
+            let (canonical_path, fingerprint) = library::directory_fingerprint(&worker_path)?;
+            if let Some(snapshot) = database::get_directory_cache(
+                &database,
+                &canonical_path,
+                &options_json,
+                &fingerprint,
+            )? {
+                return Ok((snapshot, 0usize));
+            }
+
+            let probe = library::FfprobeMediaProbe::new(ffprobe);
+            let result =
+                library::scan_directory_with_probe(&worker_path, &options, &probe, |update| {
+                    // Avoid an event per child in very large directories, while still
+                    // forwarding every actionable failure immediately.
+                    if update.processed % 128 == 0 || update.diagnostic.is_some() {
+                        let error = update.diagnostic.as_ref().map(|diagnostic| {
+                            match diagnostic.path.clone() {
+                                Some(path) => CommandError::with_path(
+                                    diagnostic.code,
+                                    diagnostic.message.clone(),
+                                    path,
+                                ),
+                                None => {
+                                    CommandError::new(diagnostic.code, diagnostic.message.clone())
+                                }
+                            }
+                        });
+                        emit_scan_progress(
+                            &worker_app,
+                            ScanProgressEvent {
+                                path: worker_path.clone(),
+                                scanned: update.processed,
+                                total: None,
+                                completed: false,
+                                error,
+                            },
+                        );
+                    }
+                })?;
+            database::save_directory_cache(
+                &database,
+                &result.snapshot.canonical_path,
+                &options_json,
+                &fingerprint,
+                &result.snapshot,
+            )?;
+            Ok((result.snapshot, result.scanned))
+        },
+    )
+    .await;
+
+    match scan_result {
+        Ok(Ok((snapshot, scanned))) => {
+            emit_scan_progress(
+                &app,
+                ScanProgressEvent {
+                    path,
+                    scanned,
+                    total: Some(scanned),
+                    completed: true,
+                    error: None,
+                },
+            );
+            Ok(snapshot)
+        }
+        Ok(Err(error)) => {
+            emit_scan_progress(
+                &app,
+                ScanProgressEvent {
+                    path: path.clone(),
+                    scanned: 0,
+                    total: None,
+                    completed: true,
+                    error: Some(error.clone()),
+                },
+            );
+            Err(error)
+        }
+        Err(error) => {
+            let command_error = CommandError::with_path(
+                CommandErrorCode::Internal,
+                format!("directory scan worker failed: {error}"),
+                path.clone(),
+            );
+            emit_scan_progress(
+                &app,
+                ScanProgressEvent {
+                    path,
+                    scanned: 0,
+                    total: None,
+                    completed: true,
+                    error: Some(command_error.clone()),
+                },
+            );
+            Err(command_error)
+        }
+    }
+}
+
+/// Return the globally indexed video catalog. The catalog is populated by the
+/// background scan command and can be read while that scan is still running.
+#[tauri::command(rename_all = "camelCase")]
+pub fn list_library_videos(
+    database: State<'_, DatabaseState>,
+    state: State<'_, MediaTools>,
+) -> Result<DirectorySnapshot, CommandError> {
+    purge_invalid_ts_catalog(database.inner(), &state.ffprobe)?;
+    let media = database::load_library_videos(database.inner())?;
+    let total_entries = media.len();
+    let entries = media
+        .into_iter()
+        .map(|media| {
+            DirectoryEntry::Media(MediaEntry {
+                kind: DirectoryEntryKind::Media,
+                media,
+            })
+        })
+        .collect();
+
+    Ok(DirectorySnapshot {
+        canonical_path: "luna://all-videos".to_owned(),
+        parent_path: None,
+        breadcrumbs: Vec::new(),
+        entries,
+        total_entries,
+        scanned_at: database::current_timestamp(),
+    })
+}
+
+/// Remove `.ts` rows created by an older extension-only scanner. Real MPEG
+/// transport streams survive because they pass the same FFprobe-backed
+/// predicate used by fresh scans.
+fn purge_invalid_ts_catalog(
+    database: &DatabaseState,
+    ffprobe_path: &Path,
+) -> Result<(), CommandError> {
+    let probe = library::FfprobeMediaProbe::new(ffprobe_path.to_owned());
+    let stale_ids = database::load_library_videos(database)?
+        .into_iter()
+        .filter(|media| media.extension.eq_ignore_ascii_case("ts"))
+        .filter(|media| !library::is_valid_video_file(Path::new(&media.canonical_path), &probe))
+        .map(|media| media.id)
+        .collect::<Vec<_>>();
+
+    database::remove_media_items(database, &stale_ids)
+}
+
+/// Start one detached, blocking-pool worker for all mounted drive roots. A
+/// second request while a scan is active is intentionally a no-op.
+#[tauri::command(rename_all = "camelCase")]
+pub fn start_library_scan(
+    app: AppHandle,
+    database: State<'_, DatabaseState>,
+    media_tools: State<'_, MediaTools>,
+    scan_state: State<'_, library::LibraryScanState>,
+) -> Result<(), CommandError> {
+    if !scan_state.try_start() {
+        return Ok(());
+    }
+
+    let app = app.clone();
+    let database = database.inner().clone();
+    let ffprobe = media_tools.ffprobe.clone();
+    let scan_state = scan_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = library::scan_all_drives(&database, ffprobe, |progress| {
+            emit_library_scan_progress(
+                &app,
+                LibraryScanProgressEvent {
+                    scanned_entries: progress.scanned_entries,
+                    media_found: progress.media_found,
+                    roots_scanned: progress.roots_scanned,
+                    roots_total: progress.roots_total,
+                    current_root: progress.current_root,
+                    completed: progress.completed,
+                    error: progress.error,
+                },
+            );
+        });
+
+        if let Err(error) = result {
+            emit_library_scan_progress(
+                &app,
+                LibraryScanProgressEvent {
+                    scanned_entries: 0,
+                    media_found: 0,
+                    roots_scanned: 0,
+                    roots_total: 0,
+                    current_root: None,
+                    completed: true,
+                    error: Some(error),
+                },
+            );
+        }
+        scan_state.finish();
+    });
+
+    Ok(())
+}
+
+/// Read filesystem identity and optional media metadata for one supported
+/// file. Probe failures leave optional values unset and never turn a valid
+/// file into a failed directory scan.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn read_media_metadata(
+    app: AppHandle,
+    state: State<'_, MediaTools>,
+    path: String,
+) -> Result<MediaItem, CommandError> {
+    let worker_path = path.clone();
+    let ffprobe = state.ffprobe.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        let probe = library::FfprobeMediaProbe::new(ffprobe);
+        library::read_media_metadata_with_probe(&worker_path, &probe).map(|result| result.media)
+    })
+    .await
+    {
+        Ok(Ok(media)) => {
+            emit_metadata_updated(&app, media.clone());
+            Ok(media)
+        }
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(CommandError::with_path(
+            CommandErrorCode::Internal,
+            format!("metadata worker failed: {error}"),
+            path,
+        )),
+    }
+}
+
+fn emit_metadata_updated(app: &AppHandle, payload: MetadataUpdatedEvent) {
+    let _ = app.emit("metadata_updated", payload);
+}
+
+fn emit_scan_progress(app: &AppHandle, payload: ScanProgressEvent) {
+    let _ = app.emit("scan_progress", payload);
+}
+
+fn emit_library_scan_progress(app: &AppHandle, payload: LibraryScanProgressEvent) {
+    let _ = app.emit("library_scan_progress", payload);
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn watch_directory(
+    app: AppHandle,
+    watchers: State<'_, DirectoryWatchers>,
+    path: String,
+) -> Result<(), CommandError> {
+    watchers.watch(&app, path)
+}

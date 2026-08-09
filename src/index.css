@@ -1,0 +1,219 @@
+@config "../tailwind.config.js";
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: var(--luna-font-sans);
+  --color-luna-canvas: var(--luna-canvas);
+  --color-luna-surface: var(--luna-surface);
+  --color-luna-surface-raised: var(--luna-surface-raised);
+  --color-luna-surface-hover: var(--luna-surface-hover);
+  --color-luna-border: var(--luna-border);
+  --color-luna-border-strong: var(--luna-border-strong);
+  --color-luna-text: var(--luna-text);
+  --color-luna-muted: var(--luna-muted);
+  --color-luna-dim: var(--luna-dim);
+  --color-luna-accent: var(--luna-accent);
+  --color-luna-accent-strong: var(--luna-accent-strong);
+  --color-luna-accent-soft: var(--luna-accent-soft);
+  --color-luna-success: var(--luna-success);
+  --color-luna-warning: var(--luna-warning);
+  --color-luna-danger: var(--luna-danger);
+  --color-luna-error: var(--luna-error);
+  --color-luna-info: var(--luna-info);
+}
+
+:root {
+  color-scheme: dark;
+  font-family: var(--luna-font-sans);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  --luna-font-sans: Inter, "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --luna-canvas: #000000;
+  --luna-bg: var(--luna-canvas);
+  --luna-surface: #090909;
+  --luna-surface-raised: #111111;
+  --luna-surface-hover: #181818;
+  --luna-hover: var(--luna-surface-hover);
+  --luna-border: #292929;
+  --luna-border-strong: #414141;
+  --luna-text: #ffffff;
+  --luna-muted: #b0b0b0;
+  --luna-dim: #808080;
+  --luna-subtle: var(--luna-dim);
+  --luna-accent: #a9dcff;
+  --luna-accent-strong: #7fc4ee;
+  --luna-accent-soft: rgba(169, 220, 255, 0.18);
+  --luna-success: #6cdaa7;
+  --luna-warning: #f3c978;
+  --luna-danger: #fa8f9b;
+  --luna-error: var(--luna-danger);
+  --luna-info: #9edbff;
+  --luna-focus: #a9dcff;
+  --luna-shadow: 0 18px 45px rgba(0, 0, 0, 0.28);
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+.light {
+  color-scheme: light;
+  --luna-canvas: #ffffff;
+  --luna-bg: var(--luna-canvas);
+  --luna-surface: #ffffff;
+  --luna-surface-raised: #f7f7f7;
+  --luna-surface-hover: #f0f0f0;
+  --luna-hover: var(--luna-surface-hover);
+  --luna-border: #dedede;
+  --luna-border-strong: #bdbdbd;
+  --luna-text: #000000;
+  --luna-muted: #555555;
+  --luna-dim: #777777;
+  --luna-subtle: var(--luna-dim);
+  --luna-accent: #8fcdf2;
+  --luna-accent-strong: #68b3e2;
+  --luna-accent-soft: rgba(143, 205, 242, 0.28);
+  --luna-success: #217a50;
+  --luna-warning: #95620f;
+  --luna-danger: #b3374b;
+  --luna-error: #b3374b;
+  --luna-info: #2876a8;
+  --luna-focus: #4c9fd0;
+  --luna-shadow: 0 18px 45px rgba(0, 0, 0, 0.1);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not(.dark):not(.light) {
+    color-scheme: light;
+    --luna-canvas: #ffffff;
+    --luna-bg: var(--luna-canvas);
+    --luna-surface: #ffffff;
+    --luna-surface-raised: #f7f7f7;
+    --luna-surface-hover: #f0f0f0;
+    --luna-hover: var(--luna-surface-hover);
+    --luna-border: #dedede;
+    --luna-border-strong: #bdbdbd;
+    --luna-text: #000000;
+    --luna-muted: #555555;
+    --luna-dim: #777777;
+    --luna-subtle: var(--luna-dim);
+    --luna-accent: #8fcdf2;
+    --luna-accent-strong: #68b3e2;
+    --luna-accent-soft: rgba(143, 205, 242, 0.28);
+    --luna-success: #217a50;
+    --luna-warning: #95620f;
+    --luna-danger: #b3374b;
+    --luna-error: #b3374b;
+    --luna-info: #2876a8;
+    --luna-focus: #4c9fd0;
+    --luna-shadow: 0 18px 45px rgba(0, 0, 0, 0.1);
+  }
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+html {
+  background: var(--luna-canvas);
+}
+
+body {
+  min-width: 20rem;
+  margin: 0;
+  overflow: hidden;
+  background: var(--luna-canvas);
+  color: var(--luna-text);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button,
+a,
+input,
+select,
+textarea,
+[tabindex]:not([tabindex="-1"]) {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:where(button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--luna-focus);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--luna-accent);
+  color: var(--luna-text);
+}
+
+* {
+  border-color: var(--luna-border);
+}
+
+* {
+  scrollbar-color: var(--luna-border-strong) transparent;
+  scrollbar-width: thin;
+}
+
+::-webkit-scrollbar {
+  width: 0.65rem;
+  height: 0.65rem;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 0.18rem solid transparent;
+  border-radius: 999px;
+  background: var(--luna-border-strong);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--luna-muted);
+  background-clip: padding-box;
+}
+
+video,
+audio {
+  display: block;
+  max-width: 100%;
+}
+
+.luna-native-media {
+  background: #000000;
+  color: var(--luna-text);
+  object-fit: contain;
+}
+
+video::cue {
+  color: #ffffff;
+  background: rgba(0, 0, 0, 0.78);
+  font-size: 0.95em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

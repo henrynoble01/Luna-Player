@@ -1,0 +1,275 @@
+/** Supported media families exposed by the library and playback layers. */
+export type MediaType = "video" | "image";
+
+export type ViewMode = "grid" | "list";
+
+export type Density = "compact" | "comfortable" | "large";
+
+export type SortField = "name" | "date" | "size" | "duration" | "type";
+
+export type SortDirection = "asc" | "desc";
+
+export type Theme = "system" | "light" | "dark";
+
+export interface MediaItem {
+  id: string;
+  canonicalPath: string;
+  fileName: string;
+  extension: string;
+  mediaType: MediaType;
+  sizeBytes: number;
+  modifiedAt: string;
+  /** Media duration in milliseconds. */
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
+  thumbnailKey: string | null;
+  available: boolean;
+  updatedAt: string;
+}
+
+/**
+ * A revalidated reference selected from a Rust directory result. React must
+ * treat the path and fingerprint as opaque and pass them back to Tauri.
+ */
+export interface MediaReference {
+  id: string;
+  canonicalPath: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface FolderItem {
+  kind: "folder";
+  name: string;
+  canonicalPath: string;
+  modifiedAt: string | null;
+  /** Optional catalog count used by virtual folders in the global Videos view. */
+  mediaCount?: number;
+}
+
+export interface MediaEntry {
+  kind: "media";
+  media: MediaItem;
+}
+
+export type DirectoryEntry = FolderItem | MediaEntry;
+
+export interface DirectoryOptions {
+  query: string;
+  sortField: SortField;
+  sortDirection: SortDirection;
+  includeImages: boolean;
+}
+
+export interface BreadcrumbItem {
+  name: string;
+  path: string;
+}
+
+export interface DirectorySnapshot {
+  canonicalPath: string;
+  parentPath: string | null;
+  breadcrumbs: BreadcrumbItem[];
+  entries: DirectoryEntry[];
+  totalEntries: number;
+  scannedAt: string;
+}
+
+export interface PlaybackState {
+  mediaId: string;
+  /** Playback position in milliseconds. */
+  positionMs: number;
+  /** Media duration in milliseconds. */
+  durationMs: number;
+  completed: boolean;
+  lastPlayedAt: string | null;
+  playCount: number;
+  lastAudioTrack: number | null;
+  lastSubtitleTrack: number | null;
+}
+
+export interface SavePlaybackStateInput {
+  media: MediaItem;
+  /** Playback position in milliseconds. */
+  positionMs: number;
+  /** Media duration in milliseconds. */
+  durationMs: number;
+  completed: boolean;
+  lifecycle: PlaybackLifecycle;
+  lastAudioTrack: number | null;
+  lastSubtitleTrack: number | null;
+}
+
+export type PlaybackLifecycle = "active" | "paused" | "ended" | "closed" | "failed";
+
+export interface HistoryItem {
+  media: MediaItem;
+  playback: PlaybackState;
+}
+
+/** Continue Watching uses the same durable shape as a history row. */
+export interface ContinueWatchingItem extends HistoryItem {}
+
+export interface HomeSections {
+  continueWatching: HistoryItem[];
+  recentlyPlayed: HistoryItem[];
+  lastOpenedFolder: string | null;
+}
+
+export interface ThumbnailPayload {
+  cacheKey: string;
+  mediaId: string | null;
+  src: string;
+  width: number;
+  height: number;
+}
+
+export type PlaybackEventType =
+  | "loaded"
+  | "playing"
+  | "paused"
+  | "timeUpdated"
+  | "buffering"
+  | "ended"
+  | "tracksChanged"
+  | "error";
+
+export type PlaybackStatus =
+  | "idle"
+  | "loading"
+  | "loaded"
+  | "playing"
+  | "paused"
+  | "buffering"
+  | "ended"
+  | "error";
+
+export type PlaybackTrackKind = "audio" | "subtitle";
+
+export interface PlaybackTrack {
+  id: number;
+  kind: PlaybackTrackKind;
+  label: string;
+  language: string | null;
+  codec: string | null;
+  selected: boolean;
+  external: boolean;
+}
+
+export type CommandErrorCode =
+  | "invalid_path"
+  | "not_found"
+  | "access_denied"
+  | "unsupported_media"
+  | "probe_failed"
+  | "database"
+  | "playback"
+  | "internal"
+  | "invalid_settings"
+  | "thumbnail_unavailable"
+  | "browser_playback";
+
+export interface CommandError {
+  code: CommandErrorCode;
+  message: string;
+  path?: string;
+}
+
+export interface PlaybackEvent {
+  type: PlaybackEventType;
+  mediaId: string | null;
+  /** Current playback position in milliseconds. */
+  positionMs: number;
+  /** Current media duration in milliseconds. */
+  durationMs: number;
+  /** Volume as a percentage from 0 to 100. */
+  volume: number;
+  speed: number;
+  audioTracks: PlaybackTrack[];
+  subtitleTracks: PlaybackTrack[];
+  audioTrack: number | null;
+  subtitleTrack: number | null;
+  /** Opaque app-owned source used only by the bounded browser fallback. */
+  mediaSource?: string | null;
+  error: CommandError | null;
+}
+
+export interface PlaybackSnapshot {
+  mediaId: string | null;
+  /** Current playback position in milliseconds. */
+  positionMs: number;
+  /** Current media duration in milliseconds. */
+  durationMs: number;
+  /** Volume as a percentage from 0 to 100. */
+  volume: number;
+  speed: number;
+  audioTracks: PlaybackTrack[];
+  subtitleTracks: PlaybackTrack[];
+  audioTrack: number | null;
+  subtitleTrack: number | null;
+  /** Opaque app-owned source used only by the bounded browser fallback. */
+  mediaSource?: string | null;
+  status: PlaybackStatus;
+  error: CommandError | null;
+}
+
+/** CSS-pixel bounds for the native child rendering surface. */
+export interface PlaybackSurfaceBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ScanProgressEvent {
+  path: string;
+  scanned: number;
+  total: number | null;
+  completed: boolean;
+  error: CommandError | null;
+}
+
+export interface LibraryScanProgressEvent {
+  scannedEntries: number;
+  mediaFound: number;
+  rootsScanned: number;
+  rootsTotal: number;
+  currentRoot: string | null;
+  completed: boolean;
+  error: CommandError | null;
+}
+
+export interface DirectoryInvalidatedEvent {
+  path: string;
+}
+
+export type MetadataUpdatedEvent = MediaItem;
+
+export type ThumbnailReadyEvent = ThumbnailPayload;
+
+export interface PlaybackErrorEvent {
+  mediaId: string | null;
+  error: CommandError;
+}
+
+export interface ExternalFileOpenedEvent {
+  id: number;
+  path: string;
+  kind: "file" | "directory" | "unsupported" | "missing" | "accessDenied";
+  receivedAt: string;
+  error: CommandError | null;
+}
+
+export interface AppSettings {
+  lastFolder: string | null;
+  lastOpenedMedia: string | null;
+  viewMode: ViewMode;
+  density: Density;
+  thumbnailSize: number;
+  sortField: SortField;
+  sortDirection: SortDirection;
+  theme: Theme;
+}
+
+export type NavigationRoute = "home" | "videos" | "folders" | "history" | "settings";

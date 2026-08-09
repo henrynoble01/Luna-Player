@@ -1,0 +1,62 @@
+﻿{
+    "GeneratedAt":  "2026-08-08T23:22:46.9931660Z",
+    "Host":  "NOBLE",
+    "OperatingSystem":  "Windows 10 Pro",
+    "Build":  "26200",
+    "Results":  [
+                    {
+                        "Name":  "WMI host inventory",
+                        "Status":  "BLOCKED",
+                        "Details":  "Get-CimInstance was denied; using the Windows version registry fallback.",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "Windows 10/11 host",
+                        "Status":  "PASS",
+                        "Details":  "Windows 10 Pro, build 26200.",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "x64 host",
+                        "Status":  "PASS",
+                        "Details":  "64-bit",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "WebView2 runtime",
+                        "Status":  "PASS",
+                        "Details":  "Detected runtime version 151.0.4129.72.",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "MSI/NSIS artifacts",
+                        "Status":  "BLOCKED",
+                        "Details":  "No .msi/.exe artifacts found in C:\\TauriWorks2022\\luna-player\\scripts\\windows\\..\\..\\src-tauri\\target\\release\\bundle. Build with \u0027npm run tauri build\u0027 first.",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "Clean MSI/NSIS install execution",
+                        "Status":  "NOT_RUN",
+                        "Details":  "Pass -Install on a disposable clean Windows 10/11 VM to mutate installer state.",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "Interactive Windows UI gates",
+                        "Status":  "NOT_RUN",
+                        "Details":  "Pass -RunUi on an installed artifact to exercise launch, recovery, second-instance, accessibility, DPI, and monitor checks.",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "Drag/drop interaction",
+                        "Status":  "NOT_RUN",
+                        "Details":  "Drag one supported file, one unsupported file, and a directory from Explorer onto the window; confirm the same recovery behavior as command-line open.",
+                        "Evidence":  ""
+                    },
+                    {
+                        "Name":  "Sleep/wake and crash/relaunch",
+                        "Status":  "NOT_RUN",
+                        "Details":  "Run the manual Windows matrix on both OS versions; this runner does not suspend or terminate the workstation.",
+                        "Evidence":  ""
+                    }
+                ]
+}

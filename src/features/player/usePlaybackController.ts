@@ -1,0 +1,968 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  clampNumber,
+  clampPosition,
+  clampSpeed,
+  clampVolume,
+  isPlaybackComplete,
+  shouldOfferResume,
+} from "./playerFormatters";
+import { isCommandErrorCode } from "./playerTypes";
+import type {
+  PlaybackCommandError,
+  PlaybackControllerState,
+  PlaybackErrorEvent,
+  PlaybackErrorSubscriber,
+  PlaybackEvent,
+  PlaybackEventSubscriber,
+  PlaybackService,
+  PlayerMedia,
+  PlaybackSurfaceBounds,
+  Unsubscribe,
+} from "./playerTypes";
+import { toPlaybackReference } from "./playerTypes";
+
+const DEFAULT_SAVE_DEBOUNCE_MS = 3_000;
+const DEFAULT_VOLUME = 100;
+const DEFAULT_SPEED = 1;
+const SEEK_EVENT_GUARD_MS = 4_000;
+const SEEK_POSITION_TOLERANCE_MS = 2_000;
+const TIME_UPDATE_BACKWARD_TOLERANCE_MS = 750;
+const TIME_UPDATE_FORWARD_PROGRESS_MS = 50;
+
+export interface UsePlaybackControllerOptions {
+  media: PlayerMedia;
+  service: PlaybackService;
+  subscribeToPlaybackEvent?: PlaybackEventSubscriber;
+  subscribeToPlaybackError?: PlaybackErrorSubscriber;
+  autoPlay?: boolean;
+  saveDebounceMs?: number;
+}
+
+export interface PlaybackController extends PlaybackControllerState {
+  play: () => Promise<void>;
+  pause: () => Promise<void>;
+  togglePlayback: () => Promise<void>;
+  seek: (positionMs: number) => Promise<void>;
+  skip: (seconds: number) => Promise<void>;
+  setVolume: (volume: number) => Promise<void>;
+  toggleMute: () => Promise<void>;
+  setSpeed: (speed: number) => Promise<void>;
+  selectAudioTrack: (id: number | null) => Promise<void>;
+  selectSubtitleTrack: (id: number | null) => Promise<void>;
+  chooseResume: () => Promise<void>;
+  startOver: () => Promise<void>;
+  handlePlaybackEvent: (event: PlaybackEvent) => void;
+  handlePlaybackError: (event: PlaybackErrorEvent) => void;
+  close: () => Promise<void>;
+  resize: (bounds: PlaybackSurfaceBounds) => Promise<void>;
+}
+
+function createInitialState(media: PlayerMedia): PlaybackControllerState {
+  return {
+    status: "idle",
+    positionMs: 0,
+    durationMs: media.durationMs ?? 0,
+    seekRevision: 0,
+    volume: DEFAULT_VOLUME,
+    muted: false,
+    speed: DEFAULT_SPEED,
+    isPlaying: false,
+    error: null,
+    resumePrompt: null,
+    lastAudioTrack: null,
+    lastSubtitleTrack: null,
+    audioTracks: [],
+    subtitleTracks: [],
+    mediaSource: null,
+  };
+}
+
+function normalizeCommandError(
+  value: unknown,
+  fallbackCode: PlaybackCommandError["code"] = "playback",
+): PlaybackCommandError {
+  if (value instanceof Error) {
+    return {
+      code: fallbackCode,
+      message: value.message || "Playback could not continue.",
+    };
+  }
+
+  if (typeof value === "string" && value.trim()) {
+    return { code: fallbackCode, message: value };
+  }
+
+  if (typeof value === "object" && value !== null) {
+    const candidate = value as Record<string, unknown>;
+    const message = typeof candidate.message === "string"
+      ? candidate.message
+      : "Playback could not continue.";
+    const code = isCommandErrorCode(candidate.code)
+      ? candidate.code
+      : fallbackCode;
+    const path = typeof candidate.path === "string"
+      ? candidate.path
+      : undefined;
+
+    return { code, message, ...(path ? { path } : {}) };
+  }
+
+  return { code: fallbackCode, message: "Playback could not continue." };
+}
+
+function eventNumber(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+export function usePlaybackController({
+  media,
+  service,
+  subscribeToPlaybackEvent,
+  subscribeToPlaybackError,
+  autoPlay = true,
+  saveDebounceMs = DEFAULT_SAVE_DEBOUNCE_MS,
+}: UsePlaybackControllerOptions): PlaybackController {
+  const initialState = createInitialState(media);
+  const [state, setState] = useState<PlaybackControllerState>(initialState);
+  const stateRef = useRef<PlaybackControllerState>(initialState);
+  const mediaRef = useRef<PlayerMedia>(media);
+  const lifecycleRef = useRef(0);
+  const closedLifecycleRef = useRef<number | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transitionRef = useRef<Promise<void>>(Promise.resolve());
+  const openOperationRef = useRef<Promise<void>>(Promise.resolve());
+  const completedPlaybackRef = useRef(false);
+  const previousNonZeroVolumeRef = useRef(DEFAULT_VOLUME);
+  const seekRequestRef = useRef(0);
+  const seekGuardRef = useRef<{ targetMs: number; startedAt: number } | null>(null);
+
+  const commitState = useCallback((nextState: PlaybackControllerState) => {
+    stateRef.current = nextState;
+    setState(nextState);
+  }, []);
+
+  const savePlaybackStateNow = useCallback(
+    async (
+      mediaSnapshot: PlayerMedia,
+      stateSnapshot: PlaybackControllerState,
+    ) => {
+      const durationMs = Math.max(
+        0,
+        Math.round(
+          stateSnapshot.resumePrompt?.durationMs ?? stateSnapshot.durationMs,
+        ),
+      );
+      const positionMs = clampPosition(
+        stateSnapshot.resumePrompt?.positionMs ?? stateSnapshot.positionMs,
+        durationMs,
+      );
+
+      try {
+        await service.savePlaybackState({
+          media: mediaSnapshot,
+          positionMs,
+          durationMs,
+          completed: completedPlaybackRef.current ||
+            stateSnapshot.status === "ended" ||
+            isPlaybackComplete(positionMs, durationMs),
+          lifecycle: stateSnapshot.isPlaying
+            ? "active"
+            : stateSnapshot.status === "ended"
+            ? "ended"
+            : stateSnapshot.status === "error"
+            ? "failed"
+            : stateSnapshot.status === "paused"
+            ? "paused"
+            : "closed",
+          lastAudioTrack: stateSnapshot.lastAudioTrack,
+          lastSubtitleTrack: stateSnapshot.lastSubtitleTrack,
+        });
+      } catch {
+        // A persistence failure must not stop or interrupt playback. The next
+        // scheduled save gets another opportunity to persist the position.
+      }
+    },
+    [service],
+  );
+
+  const clearSaveTimer = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSave = useCallback(
+    (mediaSnapshot: PlayerMedia) => {
+      // Keep one trailing timer alive while playing. Resetting this timer on
+      // every timeUpdated event would postpone persistence forever on a busy
+      // native event stream.
+      if (debounceTimerRef.current !== null) {
+        return;
+      }
+
+      debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = null;
+        void savePlaybackStateNow(mediaSnapshot, stateRef.current);
+      }, Math.max(2_000, Math.min(saveDebounceMs, 5_000)));
+    },
+    [saveDebounceMs, savePlaybackStateNow],
+  );
+
+  const setPlaybackError = useCallback(
+    (
+      value: unknown,
+      fallbackCode: PlaybackCommandError["code"] = "playback",
+    ) => {
+      const error = normalizeCommandError(value, fallbackCode);
+      commitState({
+        ...stateRef.current,
+        status: "error",
+        isPlaying: false,
+        error,
+      });
+    },
+    [commitState],
+  );
+
+  const handlePlaybackEvent = useCallback(
+    (incomingEvent: PlaybackEvent) => {
+      const currentMedia = mediaRef.current;
+      if (
+        incomingEvent.mediaId !== null &&
+        incomingEvent.mediaId !== currentMedia.id
+      ) {
+        return;
+      }
+
+      const eventType = incomingEvent.type;
+      const current = stateRef.current;
+      const eventDurationMs = eventNumber(
+        incomingEvent.durationMs,
+        current.durationMs,
+      );
+      const durationMs = eventDurationMs > 0
+        ? Math.round(eventDurationMs)
+        : current.durationMs;
+      const positionMs = clampPosition(
+        eventNumber(incomingEvent.positionMs, current.positionMs),
+        durationMs,
+      );
+      const seekGuard = seekGuardRef.current;
+      const seekGuardActive = eventType === "timeUpdated" &&
+        seekGuard !== null &&
+        Date.now() - seekGuard.startedAt < SEEK_EVENT_GUARD_MS;
+      let eventPositionMs = positionMs;
+
+      if (eventType === "timeUpdated") {
+        const isStaleSeekUpdate = seekGuardActive &&
+          Math.abs(positionMs - seekGuard!.targetMs) >
+            SEEK_POSITION_TOLERANCE_MS;
+        const isBackwardsUpdate = seekGuard === null &&
+          current.isPlaying &&
+          positionMs + TIME_UPDATE_BACKWARD_TOLERANCE_MS < current.positionMs;
+
+        if (isStaleSeekUpdate || isBackwardsUpdate) {
+          eventPositionMs = current.positionMs;
+        }
+      }
+
+      if (seekGuardActive && eventPositionMs === positionMs) {
+        seekGuardRef.current = null;
+      }
+      const playbackAdvanced = eventType === "timeUpdated" &&
+        current.isPlaying &&
+        eventPositionMs > current.positionMs + TIME_UPDATE_FORWARD_PROGRESS_MS;
+      const volume = Number.isFinite(incomingEvent.volume)
+        ? clampVolume(incomingEvent.volume)
+        : current.volume;
+      const speed = Number.isFinite(incomingEvent.speed)
+        ? clampSpeed(incomingEvent.speed)
+        : current.speed;
+
+      if (volume > 0) {
+        previousNonZeroVolumeRef.current = volume;
+      }
+
+      let nextState: PlaybackControllerState = {
+        ...current,
+        mediaSource: incomingEvent.mediaSource ?? current.mediaSource,
+        durationMs,
+        positionMs: eventPositionMs,
+        volume,
+        muted: volume === 0,
+        speed,
+        audioTracks: incomingEvent.audioTracks ?? current.audioTracks,
+        subtitleTracks: incomingEvent.subtitleTracks ?? current.subtitleTracks,
+        error: eventType === "error" ? incomingEvent.error : null,
+      };
+
+      switch (eventType) {
+        case "loaded":
+          nextState = {
+            ...nextState,
+            status: current.isPlaying ? "playing" : "paused",
+          };
+          break;
+        case "playing":
+          completedPlaybackRef.current = false;
+          nextState = { ...nextState, status: "playing", isPlaying: true };
+          break;
+        case "paused":
+          nextState = { ...nextState, status: "paused", isPlaying: false };
+          break;
+        case "timeUpdated":
+          nextState = {
+            ...nextState,
+            status: current.status === "idle" || current.status === "loading"
+              ? "paused"
+              : current.status === "buffering" && playbackAdvanced
+              ? "playing"
+              : current.status,
+          };
+          break;
+        case "buffering":
+          nextState = { ...nextState, status: "buffering" };
+          break;
+        case "ended":
+          nextState = {
+            ...nextState,
+            status: "ended",
+            isPlaying: false,
+            positionMs: durationMs > 0 ? durationMs : positionMs,
+          };
+          break;
+        case "tracksChanged":
+          nextState = {
+            ...nextState,
+            lastAudioTrack: incomingEvent.audioTrack ?? current.lastAudioTrack,
+            lastSubtitleTrack: incomingEvent.subtitleTrack ??
+              current.lastSubtitleTrack,
+          };
+          break;
+        case "error":
+          nextState = {
+            ...nextState,
+            status: "error",
+            isPlaying: false,
+            error: incomingEvent.error ?? {
+              code: "playback",
+              message: "Playback could not continue.",
+            },
+          };
+          break;
+      }
+
+      commitState(nextState);
+
+      if (eventType === "ended") {
+        clearSaveTimer();
+        void savePlaybackStateNow(currentMedia, nextState);
+      } else if (eventType === "playing" || eventType === "timeUpdated") {
+        scheduleSave(currentMedia);
+      }
+    },
+    [clearSaveTimer, commitState, savePlaybackStateNow, scheduleSave],
+  );
+
+  const handlePlaybackError = useCallback(
+    (event: PlaybackErrorEvent) => {
+      if (
+        event.mediaId !== null &&
+        event.mediaId !== mediaRef.current.id
+      ) {
+        return;
+      }
+
+      const current = stateRef.current;
+      const durationMs = event.durationMs !== undefined &&
+          Number.isFinite(event.durationMs) && event.durationMs > 0
+        ? Math.round(event.durationMs)
+        : current.durationMs;
+      const positionMs = event.positionMs === undefined
+        ? current.positionMs
+        : clampPosition(event.positionMs, durationMs);
+
+      commitState({
+        ...current,
+        status: "error",
+        isPlaying: false,
+        positionMs,
+        durationMs,
+        error: normalizeCommandError(event.error),
+      });
+    },
+    [commitState],
+  );
+
+  useEffect(() => {
+    const lifecycle = lifecycleRef.current + 1;
+    lifecycleRef.current = lifecycle;
+    closedLifecycleRef.current = null;
+    mediaRef.current = media;
+    completedPlaybackRef.current = false;
+    previousNonZeroVolumeRef.current = DEFAULT_VOLUME;
+    // Invalidate seek promises from the previous media lifecycle without
+    // reusing their request IDs.
+    seekRequestRef.current += 1;
+    seekGuardRef.current = null;
+    clearSaveTimer();
+
+    let disposed = false;
+    let unsubscribePlayback: Unsubscribe | undefined;
+    let unsubscribePlaybackError: Unsubscribe | undefined;
+
+    const isCurrentLifecycle = () =>
+      !disposed && lifecycleRef.current === lifecycle;
+
+    commitState({
+      ...createInitialState(media),
+      status: "loading",
+    });
+
+    if (subscribeToPlaybackEvent) {
+      try {
+        void Promise.resolve(subscribeToPlaybackEvent(handlePlaybackEvent))
+          .then((unsubscribe) => {
+            if (disposed) {
+              unsubscribe();
+            } else {
+              unsubscribePlayback = unsubscribe;
+            }
+          })
+          .catch((error: unknown) => {
+            if (isCurrentLifecycle()) {
+              setPlaybackError(error);
+            }
+          });
+      } catch (error: unknown) {
+        if (isCurrentLifecycle()) {
+          setPlaybackError(error);
+        }
+      }
+    }
+    if (subscribeToPlaybackError) {
+      try {
+        void Promise.resolve(subscribeToPlaybackError(handlePlaybackError))
+          .then((unsubscribe) => {
+            if (disposed) {
+              unsubscribe();
+            } else {
+              unsubscribePlaybackError = unsubscribe;
+            }
+          })
+          .catch((error: unknown) => {
+            if (isCurrentLifecycle()) {
+              setPlaybackError(error);
+            }
+          });
+      } catch (error: unknown) {
+        if (isCurrentLifecycle()) {
+          setPlaybackError(error);
+        }
+      }
+    }
+
+    const openPlayback = async () => {
+      // React effect cleanup cannot be awaited. Serialize a media transition
+      // so an old playback_close cannot race the next playback_open.
+      await transitionRef.current.catch(() => undefined);
+
+      if (!isCurrentLifecycle()) {
+        return;
+      }
+
+      let resumeState = null;
+
+      try {
+        resumeState = await service.getResumeState(media.id);
+      } catch {
+        // Playback remains usable when history is temporarily unavailable.
+      }
+
+      if (!isCurrentLifecycle()) {
+        return;
+      }
+
+      const savedDurationMs = resumeState?.durationMs ?? media.durationMs ?? 0;
+      const savedPositionMs = resumeState
+        ? clampPosition(resumeState.positionMs, savedDurationMs)
+        : 0;
+      const completed = resumeState
+        ? isPlaybackComplete(
+          savedPositionMs,
+          savedDurationMs,
+          resumeState.completed,
+        )
+        : false;
+      completedPlaybackRef.current = completed;
+      const showResumePrompt = resumeState !== null &&
+        !completed &&
+        shouldOfferResume({ ...resumeState, completed: false });
+      const initialPositionMs = showResumePrompt || completed
+        ? 0
+        : savedPositionMs;
+
+      commitState({
+        ...stateRef.current,
+        status: "loading",
+        positionMs: initialPositionMs,
+        durationMs: savedDurationMs,
+        resumePrompt: showResumePrompt
+          ? { positionMs: savedPositionMs, durationMs: savedDurationMs }
+          : null,
+        lastAudioTrack: resumeState?.lastAudioTrack ?? null,
+        lastSubtitleTrack: resumeState?.lastSubtitleTrack ?? null,
+        error: null,
+      });
+
+      try {
+        const snapshot = await service.playbackOpen(toPlaybackReference(media));
+
+        if (!isCurrentLifecycle()) {
+          return;
+        }
+
+        const snapshotDurationValue = eventNumber(
+          snapshot.durationMs,
+          savedDurationMs,
+        );
+        const snapshotDurationMs = snapshotDurationValue > 0
+          ? Math.round(snapshotDurationValue)
+          : savedDurationMs;
+        const snapshotPositionMs = clampPosition(
+          eventNumber(snapshot.positionMs, 0),
+          snapshotDurationMs,
+        );
+        const snapshotVolume = Number.isFinite(snapshot.volume)
+          ? clampVolume(snapshot.volume)
+          : stateRef.current.volume;
+        const snapshotSpeed = Number.isFinite(snapshot.speed)
+          ? clampSpeed(snapshot.speed)
+          : stateRef.current.speed;
+        if (snapshotVolume > 0) {
+          previousNonZeroVolumeRef.current = snapshotVolume;
+        }
+
+        const openPositionMs = showResumePrompt || completed
+          ? 0
+          : initialPositionMs > 0
+          ? clampPosition(initialPositionMs, snapshotDurationMs)
+          : snapshotPositionMs;
+        const snapshotError = snapshot.error;
+        const snapshotStatus = snapshot.status === "idle" ||
+            snapshot.status === "loading"
+          ? "loading"
+          : snapshot.status;
+        if (snapshotStatus === "playing") {
+          completedPlaybackRef.current = false;
+        }
+
+        commitState({
+          ...stateRef.current,
+          status: snapshotError ? "error" : snapshotStatus,
+          positionMs: openPositionMs,
+          durationMs: snapshotDurationMs,
+          seekRevision: openPositionMs > 0
+            ? stateRef.current.seekRevision + 1
+            : stateRef.current.seekRevision,
+          volume: snapshotVolume,
+          muted: snapshotVolume === 0,
+          speed: snapshotSpeed,
+          isPlaying: snapshotStatus === "playing" && !snapshotError,
+          error: snapshotError,
+          lastAudioTrack: resumeState?.lastAudioTrack ?? snapshot.audioTrack,
+          lastSubtitleTrack: resumeState?.lastSubtitleTrack ??
+            snapshot.subtitleTrack,
+          audioTracks: snapshot.audioTracks,
+          subtitleTracks: snapshot.subtitleTracks,
+          mediaSource: snapshot.mediaSource ?? null,
+        });
+
+        if (snapshotError) {
+          return;
+        }
+
+        if (!showResumePrompt && openPositionMs > 0) {
+          await service.playbackSeek(openPositionMs);
+        }
+
+        if (!isCurrentLifecycle()) {
+          return;
+        }
+
+        if (showResumePrompt) {
+          commitState({
+            ...stateRef.current,
+            status: "paused",
+            isPlaying: false,
+          });
+        } else if (autoPlay) {
+          completedPlaybackRef.current = false;
+          await service.playbackPlay();
+          if (isCurrentLifecycle()) {
+            commitState({
+              ...stateRef.current,
+              status: "playing",
+              isPlaying: true,
+            });
+            scheduleSave(media);
+          }
+        } else {
+          commitState({
+            ...stateRef.current,
+            status: "paused",
+            isPlaying: false,
+          });
+        }
+      } catch (error) {
+        if (isCurrentLifecycle()) {
+          setPlaybackError(error);
+        }
+      }
+    };
+
+    const openOperation = openPlayback();
+    openOperationRef.current = openOperation;
+    void openOperation;
+
+    return () => {
+      disposed = true;
+      unsubscribePlayback?.();
+      unsubscribePlaybackError?.();
+      clearSaveTimer();
+
+      if (closedLifecycleRef.current !== lifecycle) {
+        closedLifecycleRef.current = lifecycle;
+        transitionRef.current = openOperationRef.current
+          .catch(() => undefined)
+          .then(async () => {
+            await savePlaybackStateNow(media, stateRef.current);
+            await service.playbackClose().catch(() => undefined);
+          });
+      }
+    };
+  }, [
+    autoPlay,
+    clearSaveTimer,
+    commitState,
+    handlePlaybackError,
+    handlePlaybackEvent,
+    media,
+    savePlaybackStateNow,
+    scheduleSave,
+    service,
+    setPlaybackError,
+    subscribeToPlaybackError,
+    subscribeToPlaybackEvent,
+  ]);
+
+  const close = useCallback(async () => {
+    const lifecycle = lifecycleRef.current;
+    if (closedLifecycleRef.current === lifecycle) {
+      return;
+    }
+
+    closedLifecycleRef.current = lifecycle;
+    seekRequestRef.current += 1;
+    seekGuardRef.current = null;
+    clearSaveTimer();
+    await openOperationRef.current.catch(() => undefined);
+    await savePlaybackStateNow(mediaRef.current, stateRef.current);
+    await service.playbackClose().catch(() => undefined);
+  }, [clearSaveTimer, savePlaybackStateNow, service]);
+
+  const resize = useCallback(async (bounds: PlaybackSurfaceBounds) => {
+    if (!service.playbackResize || bounds.width <= 0 || bounds.height <= 0) {
+      return;
+    }
+    await service.playbackResize(bounds).catch(() => undefined);
+  }, [service]);
+
+  const play = useCallback(async () => {
+    const previous = stateRef.current;
+    completedPlaybackRef.current = false;
+    const optimisticState = {
+      ...previous,
+      status: "playing" as const,
+      isPlaying: true,
+      error: null,
+    };
+    commitState(optimisticState);
+
+    try {
+      await service.playbackPlay();
+      scheduleSave(mediaRef.current);
+    } catch (error) {
+      commitState({
+        ...stateRef.current,
+        status: previous.status === "ended" ? "paused" : previous.status,
+        isPlaying: false,
+        error: normalizeCommandError(error),
+      });
+    }
+  }, [commitState, scheduleSave, service]);
+
+  const pause = useCallback(async () => {
+    const previous = stateRef.current;
+    const optimisticState = {
+      ...previous,
+      status: "paused" as const,
+      isPlaying: false,
+    };
+    commitState(optimisticState);
+    clearSaveTimer();
+    void savePlaybackStateNow(mediaRef.current, optimisticState);
+
+    try {
+      await service.playbackPause();
+    } catch (error) {
+      commitState({
+        ...stateRef.current,
+        status: "error",
+        isPlaying: false,
+        error: normalizeCommandError(error),
+      });
+    }
+  }, [clearSaveTimer, commitState, savePlaybackStateNow, service]);
+
+  const togglePlayback = useCallback(async () => {
+    if (stateRef.current.isPlaying) {
+      await pause();
+    } else {
+      await play();
+    }
+  }, [pause, play]);
+
+  const seek = useCallback(
+    async (requestedPositionMs: number) => {
+      const requestId = seekRequestRef.current + 1;
+      seekRequestRef.current = requestId;
+      completedPlaybackRef.current = false;
+      const current = stateRef.current;
+      const positionMs = clampPosition(requestedPositionMs, current.durationMs);
+      seekGuardRef.current = { targetMs: positionMs, startedAt: Date.now() };
+      const optimisticState = {
+        ...current,
+        positionMs,
+        seekRevision: current.seekRevision + 1,
+        status: current.isPlaying ? ("playing" as const) : ("paused" as const),
+        error: null,
+      };
+
+      commitState(optimisticState);
+      clearSaveTimer();
+      void savePlaybackStateNow(mediaRef.current, optimisticState);
+
+      try {
+        const snapshot = await service.playbackSeek(positionMs);
+        if (requestId !== seekRequestRef.current) return;
+
+        const snapshotDurationValue = eventNumber(
+          snapshot.durationMs,
+          stateRef.current.durationMs,
+        );
+        const snapshotDurationMs = snapshotDurationValue > 0
+          ? Math.round(snapshotDurationValue)
+          : stateRef.current.durationMs;
+        const snapshotPositionMs = clampPosition(
+          eventNumber(snapshot.positionMs, positionMs),
+          snapshotDurationMs,
+        );
+
+        commitState({
+          ...stateRef.current,
+          positionMs: snapshotPositionMs,
+          durationMs: snapshotDurationMs,
+          error: snapshot.error ?? null,
+        });
+      } catch (error) {
+        if (requestId !== seekRequestRef.current) return;
+        setPlaybackError(error);
+      }
+    },
+    [
+      clearSaveTimer,
+      commitState,
+      savePlaybackStateNow,
+      service,
+      setPlaybackError,
+    ],
+  );
+
+  const skip = useCallback(
+    async (seconds: number) => {
+      const safeSeconds = clampNumber(seconds, -600, 600);
+      await seek(stateRef.current.positionMs + safeSeconds * 1000);
+    },
+    [seek],
+  );
+
+  const setVolume = useCallback(
+    async (requestedVolume: number) => {
+      const volume = clampVolume(requestedVolume);
+      const current = stateRef.current;
+      if (volume > 0) {
+        previousNonZeroVolumeRef.current = volume;
+      }
+      const optimisticState = {
+        ...current,
+        volume,
+        muted: volume === 0,
+        error: null,
+      };
+      commitState(optimisticState);
+
+      try {
+        await service.playbackSetVolume(volume);
+      } catch (error) {
+        setPlaybackError(error);
+      }
+    },
+    [commitState, service, setPlaybackError],
+  );
+
+  const toggleMute = useCallback(async () => {
+    const current = stateRef.current;
+    const nextVolume = current.muted || current.volume === 0
+      ? Math.max(1, previousNonZeroVolumeRef.current)
+      : 0;
+    await setVolume(nextVolume);
+  }, [setVolume]);
+
+  const setSpeed = useCallback(
+    async (requestedSpeed: number) => {
+      const speed = clampSpeed(requestedSpeed);
+      const optimisticState = {
+        ...stateRef.current,
+        speed,
+        error: null,
+      };
+      commitState(optimisticState);
+
+      try {
+        await service.playbackSetSpeed(speed);
+      } catch (error) {
+        setPlaybackError(error);
+      }
+    },
+    [commitState, service, setPlaybackError],
+  );
+
+  const selectAudioTrack = useCallback(async (id: number | null) => {
+    try {
+      const snapshot = await service.playbackSelectAudioTrack(id);
+      commitState({
+        ...stateRef.current,
+        lastAudioTrack: snapshot.audioTrack ?? id,
+        audioTracks: snapshot.audioTracks,
+        error: snapshot.error,
+      });
+    } catch (error) {
+      setPlaybackError(error);
+    }
+  }, [commitState, service, setPlaybackError]);
+
+  const selectSubtitleTrack = useCallback(async (id: number | null) => {
+    try {
+      const snapshot = await service.playbackSelectSubtitleTrack(id);
+      commitState({
+        ...stateRef.current,
+        lastSubtitleTrack: snapshot.subtitleTrack ?? id,
+        subtitleTracks: snapshot.subtitleTracks,
+        error: snapshot.error,
+      });
+    } catch (error) {
+      setPlaybackError(error);
+    }
+  }, [commitState, service, setPlaybackError]);
+
+  const chooseResume = useCallback(async () => {
+    const prompt = stateRef.current.resumePrompt;
+    if (!prompt) {
+      return;
+    }
+
+    const requestId = seekRequestRef.current + 1;
+    seekRequestRef.current = requestId;
+    seekGuardRef.current = {
+      targetMs: prompt.positionMs,
+      startedAt: Date.now(),
+    };
+    completedPlaybackRef.current = false;
+    const optimisticState = {
+      ...stateRef.current,
+      positionMs: prompt.positionMs,
+      durationMs: prompt.durationMs,
+      seekRevision: stateRef.current.seekRevision + 1,
+      resumePrompt: null,
+      status: "playing" as const,
+      isPlaying: true,
+      error: null,
+    };
+    commitState(optimisticState);
+
+    try {
+      await service.playbackSeek(prompt.positionMs);
+      if (requestId !== seekRequestRef.current) return;
+      await service.playbackPlay();
+      if (requestId !== seekRequestRef.current) return;
+      scheduleSave(mediaRef.current);
+    } catch (error) {
+      setPlaybackError(error);
+    }
+  }, [commitState, scheduleSave, service, setPlaybackError]);
+
+  const startOver = useCallback(async () => {
+    if (!stateRef.current.resumePrompt) {
+      return;
+    }
+
+    const requestId = seekRequestRef.current + 1;
+    seekRequestRef.current = requestId;
+    seekGuardRef.current = { targetMs: 0, startedAt: Date.now() };
+    completedPlaybackRef.current = false;
+    const optimisticState = {
+      ...stateRef.current,
+      positionMs: 0,
+      seekRevision: stateRef.current.seekRevision + 1,
+      resumePrompt: null,
+      status: "playing" as const,
+      isPlaying: true,
+      error: null,
+    };
+    commitState(optimisticState);
+
+    try {
+      await service.playbackSeek(0);
+      if (requestId !== seekRequestRef.current) return;
+      await service.playbackPlay();
+      if (requestId !== seekRequestRef.current) return;
+      scheduleSave(mediaRef.current);
+    } catch (error) {
+      setPlaybackError(error);
+    }
+  }, [commitState, scheduleSave, service, setPlaybackError]);
+
+  return {
+    ...state,
+    play,
+    pause,
+    togglePlayback,
+    seek,
+    skip,
+    setVolume,
+    toggleMute,
+    setSpeed,
+    selectAudioTrack,
+    selectSubtitleTrack,
+    chooseResume,
+    startOver,
+    handlePlaybackEvent,
+    handlePlaybackError,
+    close,
+    resize,
+  };
+}

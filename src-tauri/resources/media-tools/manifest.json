@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "status": "pendingApproval",
+  "target": {
+    "os": "windows",
+    "architecture": "x86_64"
+  },
+  "tools": [
+    {
+      "name": "ffmpeg",
+      "path": "ffmpeg.exe",
+      "version": "PENDING_APPROVAL",
+      "build": "PENDING_APPROVAL",
+      "architecture": "x86_64",
+      "source": {
+        "url": "PENDING_APPROVAL",
+        "retrievedAt": "PENDING_APPROVAL",
+        "provenance": "PENDING_APPROVAL"
+      },
+      "licenses": [
+        {
+          "name": "PENDING_APPROVAL",
+          "spdx": "PENDING_APPROVAL",
+          "noticeFile": "licenses/ffmpeg.LICENSE.txt"
+        }
+      ],
+      "sha256": "PENDING_APPROVAL",
+      "dependencies": [
+        {
+          "name": "PENDING_APPROVAL",
+          "version": "PENDING_APPROVAL",
+          "license": "PENDING_APPROVAL",
+          "source": "PENDING_APPROVAL"
+        }
+      ]
+    },
+    {
+      "name": "ffprobe",
+      "path": "ffprobe.exe",
+      "version": "PENDING_APPROVAL",
+      "build": "PENDING_APPROVAL",
+      "architecture": "x86_64",
+      "source": {
+        "url": "PENDING_APPROVAL",
+        "retrievedAt": "PENDING_APPROVAL",
+        "provenance": "PENDING_APPROVAL"
+      },
+      "licenses": [
+        {
+          "name": "PENDING_APPROVAL",
+          "spdx": "PENDING_APPROVAL",
+          "noticeFile": "licenses/ffprobe.LICENSE.txt"
+        }
+      ],
+      "sha256": "PENDING_APPROVAL",
+      "dependencies": [
+        {
+          "name": "PENDING_APPROVAL",
+          "version": "PENDING_APPROVAL",
+          "license": "PENDING_APPROVAL",
+          "source": "PENDING_APPROVAL"
+        }
+      ]
+    }
+  ]
+}

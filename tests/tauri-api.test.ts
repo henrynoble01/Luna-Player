@@ -1,0 +1,118 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { invoke } from "@tauri-apps/api/core";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+const {
+  playbackClose,
+  playbackGetState,
+  playbackPause,
+  playbackPlay,
+  playbackSeek,
+  playbackSelectAudioTrack,
+  playbackSelectSubtitleTrack,
+  playbackSetSpeed,
+  playbackSetVolume,
+  playbackResize,
+  playbackSetFullscreen,
+  readyExternalFileOpen,
+  ackExternalFileOpen,
+  getDefaultMediaFolder,
+  getThumbnail,
+} = await vi.importActual<typeof import("../src/services/tauriApi")>(
+  "../src/services/tauriApi",
+);
+
+const invokeMock = vi.mocked(invoke);
+const snapshot = {
+  mediaId: null,
+  positionMs: 0,
+  durationMs: 0,
+  volume: 100,
+  speed: 1,
+  audioTracks: [],
+  subtitleTracks: [],
+  audioTrack: null,
+  subtitleTrack: null,
+  status: "idle" as const,
+  error: null,
+};
+
+describe("Tauri playback command boundary", () => {
+  beforeEach(() => {
+    invokeMock.mockResolvedValue(snapshot);
+  });
+
+  it("uses the frozen command names and argument keys", async () => {
+    await playbackSetVolume(100);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_set_volume", { value: 100 });
+
+    await playbackSetSpeed(0.25);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_set_speed", { value: 0.25 });
+
+    await playbackSelectAudioTrack(null);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_select_audio_track", { id: null });
+
+    await playbackSelectSubtitleTrack(7);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_select_subtitle_track", { id: 7 });
+
+    await playbackResize({ x: 12, y: 24, width: 640, height: 360 });
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_resize", {
+      x: 12,
+      y: 24,
+      width: 640,
+      height: 360,
+    });
+
+    await playbackSetFullscreen(true);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_set_fullscreen", { enabled: true });
+  });
+
+  it("types snapshot-returning commands as snapshots, including idle state", async () => {
+    await expect(playbackPlay()).resolves.toEqual(snapshot);
+    await expect(playbackPause()).resolves.toEqual(snapshot);
+    await expect(playbackSeek(1_000)).resolves.toEqual(snapshot);
+    await expect(playbackGetState()).resolves.toEqual(snapshot);
+    await expect(playbackClose()).resolves.toEqual(snapshot);
+
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_close", undefined);
+  });
+
+  it("uses the external-open ready/drain/ack contract and lazy thumbnail flag", async () => {
+    await readyExternalFileOpen();
+    expect(invokeMock).toHaveBeenLastCalledWith("ready_external_file_open", undefined);
+
+    await ackExternalFileOpen(42);
+    expect(invokeMock).toHaveBeenLastCalledWith("ack_external_file_open", { id: 42 });
+
+    await getThumbnail(
+      {
+        id: "media",
+        canonicalPath: "C:\\Media\\clip.mp4",
+        sizeBytes: 1,
+        modifiedAt: "2026-08-08T00:00:00Z",
+      },
+      220,
+      true,
+    );
+    expect(invokeMock).toHaveBeenLastCalledWith("get_thumbnail", {
+      mediaReference: {
+        id: "media",
+        canonicalPath: "C:\\Media\\clip.mp4",
+        sizeBytes: 1,
+        modifiedAt: "2026-08-08T00:00:00Z",
+      },
+      size: 220,
+      lazy: true,
+    });
+  });
+
+  it("requests the platform default media folder without frontend path construction", async () => {
+    invokeMock.mockResolvedValue("C:\\Users\\Test\\Videos");
+
+    await expect(getDefaultMediaFolder()).resolves.toBe("C:\\Users\\Test\\Videos");
+    expect(invokeMock).toHaveBeenLastCalledWith("get_default_media_folder", undefined);
+  });
+});
