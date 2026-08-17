@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import { cn } from "../ui/cn";
-import { Icon } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { NavItem } from "./NavItem";
 import { SidebarSection } from "./SidebarSection";
 import type { NavigationRoute } from "../../types";
-import { ROUTE_PATHS } from "../../app/routes";
+import { ROUTE_PATHS } from "../../app/navigationPaths";
 
 export interface SidebarProps {
   onBeforeRouteChange?: (route: NavigationRoute) => void;
@@ -16,10 +16,9 @@ export interface SidebarProps {
   className?: string;
 }
 
-const navigationItems: ReadonlyArray<{ route: NavigationRoute; label: string; icon: "home" | "film" | "folder" | "history" | "settings" }> = [
-  { route: "videos", label: "Videos", icon: "film" },
+const navigationItems: ReadonlyArray<{ route: NavigationRoute; label: string; icon: IconName }> = [
+  { route: "library", label: "Library", icon: "layoutGrid" },
   { route: "folders", label: "Folders", icon: "folder" },
-  { route: "history", label: "History", icon: "history" },
   { route: "settings", label: "Settings", icon: "settings" },
 ];
 

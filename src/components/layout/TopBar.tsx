@@ -8,11 +8,22 @@ export interface TopBarProps {
   breadcrumbs?: ReactNode;
   searchSlot?: ReactNode;
   actions?: ReactNode;
+  onBack?: () => void;
+  backLabel?: string;
   onMenuToggle?: () => void;
   className?: string;
 }
 
-export function TopBar({ title, breadcrumbs, searchSlot, actions, onMenuToggle, className }: TopBarProps) {
+export function TopBar({
+  title,
+  breadcrumbs,
+  searchSlot,
+  actions,
+  onBack,
+  backLabel = "Go back",
+  onMenuToggle,
+  className,
+}: TopBarProps) {
   return (
     <header
       className={cn(
@@ -24,6 +35,15 @@ export function TopBar({ title, breadcrumbs, searchSlot, actions, onMenuToggle, 
       {onMenuToggle ? (
         <IconButton label="Toggle navigation" size="sm" className="lg:hidden" onClick={onMenuToggle}>
           <Icon name="menu" className="size-4" />
+        </IconButton>
+      ) : null}
+      {onBack ? (
+        <IconButton
+          label={backLabel}
+          size="sm"
+          onClick={onBack}
+        >
+          <Icon name="arrowLeft" className="size-4" />
         </IconButton>
       ) : null}
       <div className="min-w-0 flex-1">

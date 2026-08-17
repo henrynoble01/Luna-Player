@@ -98,6 +98,56 @@ describe("player controller behavior", () => {
     expect(onTogglePlayback).toHaveBeenCalledTimes(1);
   });
 
+  it("applies an explicit resume seek before starting the fallback video", () => {
+    const operations: string[] = [];
+    const { container, rerender } = render(
+      <HtmlVideoFallback
+        source="http://luna-media.localhost/test"
+        mediaId={media.id}
+        isPlaying={false}
+        positionMs={0}
+        seekRevision={0}
+        volume={100}
+        speed={1}
+      />,
+    );
+    const video = container.querySelector("video")!;
+    let currentTimeSeconds = 0;
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: 1,
+    });
+    Object.defineProperty(video, "duration", {
+      configurable: true,
+      value: 60,
+    });
+    Object.defineProperty(video, "currentTime", {
+      configurable: true,
+      get: () => currentTimeSeconds,
+      set: (value: number) => {
+        currentTimeSeconds = value;
+        operations.push(`seek:${value}`);
+      },
+    });
+    vi.spyOn(video, "play").mockImplementation(async () => {
+      operations.push("play");
+    });
+
+    rerender(
+      <HtmlVideoFallback
+        source="http://luna-media.localhost/test"
+        mediaId={media.id}
+        isPlaying
+        positionMs={12_000}
+        seekRevision={1}
+        volume={100}
+        speed={1}
+      />,
+    );
+
+    expect(operations).toEqual(["seek:12", "play"]);
+  });
+
   it("dims completed queue items without adding a completion label", () => {
     const completedMedia = {
       ...media,
@@ -149,6 +199,34 @@ describe("player controller behavior", () => {
     expect(service.savePlaybackState).toHaveBeenCalledWith(
       expect.objectContaining({ positionMs: 12_000 }),
     );
+  });
+
+  it("seeks to the saved position when Resume is chosen", async () => {
+    const service = createService({
+      mediaId: media.id,
+      positionMs: 12_000,
+      durationMs: 60_000,
+      completed: false,
+      lastPlayedAt: null,
+      playCount: 1,
+      lastAudioTrack: null,
+      lastSubtitleTrack: null,
+    });
+
+    const { result } = renderHook(() =>
+      usePlaybackController({ media, service, autoPlay: false })
+    );
+    await flushPlaybackEffects();
+
+    await act(async () => {
+      await result.current.chooseResume();
+    });
+
+    expect(service.playbackSeek).toHaveBeenCalledWith(12_000);
+    expect(service.playbackPlay).toHaveBeenCalledTimes(1);
+    expect(result.current.resumePrompt).toBeNull();
+    expect(result.current.positionMs).toBe(12_000);
+    expect(result.current.isPlaying).toBe(true);
   });
 
   it("treats a near-end saved position as completed and starts at zero", async () => {

@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { useLocation } from "react-router";
+import { useCurrentNavigation } from "../../app/useCurrentNavigation";
 import { cn } from "../ui/cn";
 import { ContentFrame } from "./ContentFrame";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
-import { routeFromPathname } from "../../app/routes";
 import type { NavigationRoute } from "../../types";
 
 export interface AppShellProps {
@@ -16,18 +15,12 @@ export interface AppShellProps {
   breadcrumbs?: ReactNode;
   searchSlot?: ReactNode;
   actions?: ReactNode;
+  onBack?: () => void;
+  backLabel?: string;
   sidebarFooter?: ReactNode;
   className?: string;
   contentClassName?: string;
 }
-
-const routeTitles: Record<NavigationRoute, string> = {
-  home: "Home",
-  videos: "Videos",
-  folders: "Folders",
-  history: "History",
-  settings: "Settings",
-};
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 1023px)").matches;
@@ -41,12 +34,13 @@ export function AppShell({
   breadcrumbs,
   searchSlot,
   actions,
+  onBack,
+  backLabel,
   sidebarFooter,
   className,
   contentClassName,
 }: AppShellProps) {
-  const location = useLocation();
-  const activeRoute = routeFromPathname(location.pathname);
+  const currentNavigation = useCurrentNavigation();
   const [isNarrow, setIsNarrow] = useState(isNarrowViewport);
   const [sidebarOverride, setSidebarOverride] = useState<boolean | null>(null);
   const sidebarCollapsed = sidebarOverride ?? isNarrow;
@@ -78,10 +72,12 @@ export function AppShell({
       />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar
-          title={title ?? routeTitles[activeRoute]}
+          title={title ?? currentNavigation.title}
           breadcrumbs={breadcrumbs}
           searchSlot={searchSlot}
           actions={actions}
+          onBack={onBack}
+          backLabel={backLabel}
           onMenuToggle={() => {
             setSidebarOverride((current) => !(current ?? isNarrow));
           }}

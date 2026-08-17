@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import type { AppSettings, DirectoryEntry, FolderItem, MediaItem } from "../../types";
 import { FolderGrid } from "./FolderGrid";
-import { LibraryBreadcrumbs } from "./LibraryBreadcrumbs";
 import {
   LibraryEmptyState,
   type LibraryEmptyStateKind,
@@ -12,7 +11,6 @@ import { LibraryToolbar } from "./LibraryToolbar";
 import { MediaGrid } from "./MediaGrid";
 import { MediaList } from "./MediaList";
 import { groupMediaByDirectFolder } from "./mediaGrouping";
-import { LibraryIcon } from "./libraryIcons";
 import type { LibraryRouteContext } from "./libraryTypes";
 import { useLibraryController } from "./useLibraryController";
 
@@ -25,16 +23,12 @@ export interface LibraryViewProps {
   onSelectFolder: (path: string) => void;
   /** Optional route context supplied by the app shell. */
   routeContext?: LibraryRouteContext;
-  /** When true, Videos renders the catalog indexed across all mounted drives. */
+  /** When true, Library renders the catalog indexed across all mounted drives. */
   globalLibrary?: boolean;
-  /** Lets the composition layer own history/navigation semantics. */
-  onNavigateBack?: () => void;
-  /** Lets the composition layer own up-folder navigation. */
-  onNavigateUp?: (path: string) => void;
   /** Opens the native folder picker owned by the composition layer. */
   onChooseFolder?: () => void;
-  /** Keeps the selected global video folder in the route. */
-  onVideoFolderChange?: (path: string | null) => void;
+  /** Opens a folder from the global video catalog. */
+  onOpenVideoFolder?: (path: string) => void;
   /** Media IDs whose playback has reached completion. */
   completedMediaIds?: ReadonlySet<string>;
   settings: AppSettings;
@@ -88,17 +82,12 @@ export function LibraryView({
   onSelectFolder,
   routeContext = "folders",
   globalLibrary = false,
-  onNavigateBack,
-  onNavigateUp,
   onChooseFolder,
-  onVideoFolderChange,
+  onOpenVideoFolder,
   completedMediaIds,
   settings,
   onSettingsChange,
 }: LibraryViewProps) {
-  const [selectedVideoFolderPath, setSelectedVideoFolderPath] = useState<string | null>(
-    () => globalLibrary ? initialFolderPath ?? null : null,
-  );
   const libraryScrollRef = useRef<HTMLDivElement>(null);
   const controller = useLibraryController({
     initialFolderPath,
@@ -126,9 +115,6 @@ export function LibraryView({
     () => (globalLibrary ? groupMediaByDirectFolder(media) : undefined),
     [globalLibrary, media],
   );
-  const selectedVideoGroup = mediaGroups?.find(
-    (group) => group.folderPath === selectedVideoFolderPath,
-  ) ?? null;
   const videoFolders = useMemo<FolderItem[]>(
     () => mediaGroups?.map((group) => ({
       kind: "folder",
@@ -140,43 +126,12 @@ export function LibraryView({
     [mediaGroups],
   );
 
-  useEffect(() => {
-    setSelectedVideoFolderPath(globalLibrary ? initialFolderPath ?? null : null);
-  }, [globalLibrary, initialFolderPath]);
-
-  useEffect(() => {
-    if (globalLibrary && selectedVideoFolderPath && !selectedVideoGroup) {
-      setSelectedVideoFolderPath(null);
-    }
-  }, [globalLibrary, selectedVideoFolderPath, selectedVideoGroup]);
-
   const navigateToFolder = useCallback(
     (path: string) => {
       controller.navigateTo(path);
       onSelectFolder(path);
     },
     [controller.navigateTo, onSelectFolder],
-  );
-
-  const handleBack = useCallback(() => {
-    if (onNavigateBack) {
-      onNavigateBack();
-      return;
-    }
-    if (controller.snapshot?.parentPath) {
-      navigateToFolder(controller.snapshot.parentPath);
-    }
-  }, [controller.snapshot, navigateToFolder, onNavigateBack]);
-
-  const handleUp = useCallback(
-    (path: string) => {
-      if (onNavigateUp) {
-        onNavigateUp(path);
-        return;
-      }
-      navigateToFolder(path);
-    },
-    [navigateToFolder, onNavigateUp],
   );
 
   const handleOpenFolder = useCallback(
@@ -190,17 +145,20 @@ export function LibraryView({
     (mediaItem: MediaItem) => {
       onOpenMedia(
         mediaItem,
-        selectedVideoGroup?.media ?? controller.playableMedia,
+        controller.playableMedia,
       );
     },
-    [controller.playableMedia, onOpenMedia, selectedVideoGroup],
+    [controller.playableMedia, onOpenMedia],
   );
 
   const handleOpenVideoFolder = useCallback((folder: FolderItem) => {
-    controller.setQuery("");
-    setSelectedVideoFolderPath(folder.canonicalPath);
-    onVideoFolderChange?.(folder.canonicalPath);
-  }, [controller.setQuery, onVideoFolderChange]);
+    if (onOpenVideoFolder) {
+      onOpenVideoFolder(folder.canonicalPath);
+      return;
+    }
+
+    navigateToFolder(folder.canonicalPath);
+  }, [navigateToFolder, onOpenVideoFolder]);
 
   const emptyKind = emptyStateKind(
     controller.path,
@@ -216,14 +174,17 @@ export function LibraryView({
       (Boolean(controller.path) && !controller.preferencesReady));
   const showEmptyState = controller.status === "ready" ||
     (controller.status === "idle" && !controller.path);
-  const title = routeContext === "videos" ? "Videos" : "Library";
+  const title = globalLibrary
+    ? "Library"
+    : routeContext === "videos"
+    ? "Videos"
+    : "Folders";
   const folderName =
     controller.snapshot && controller.snapshot.breadcrumbs.length > 0
       ? controller.snapshot
         .breadcrumbs[controller.snapshot.breadcrumbs.length - 1]?.name
       : controller.path;
-  const pageTitle = selectedVideoGroup?.folderName ??
-    (globalLibrary ? "Videos" : folderName ?? "Choose a folder");
+  const pageTitle = globalLibrary ? "Choose a folder" : folderName ?? "Choose a folder";
 
   return (
     <section
@@ -251,8 +212,8 @@ export function LibraryView({
         {controller.snapshot
           ? (
             <p className="text-xs text-[var(--luna-muted)]">
-              {selectedVideoGroup
-                ? `${selectedVideoGroup.media.length} ${selectedVideoGroup.media.length === 1 ? "video" : "videos"}`
+              {globalLibrary
+                ? `${controller.snapshot.totalEntries} ${controller.snapshot.totalEntries === 1 ? "video" : "videos"}`
                 : `${controller.snapshot.totalEntries} ${controller.snapshot.totalEntries === 1 ? "entry" : "entries"}`}
             </p>
           )
@@ -273,30 +234,6 @@ export function LibraryView({
         thumbnailSize={controller.thumbnailSize}
         viewMode={controller.viewMode}
       />
-
-      {!globalLibrary && (
-        <LibraryBreadcrumbs
-          disabled={controller.status === "loading"}
-          onBack={controller.path ? handleBack : undefined}
-          onNavigate={navigateToFolder}
-          onUp={handleUp}
-          snapshot={controller.snapshot}
-        />
-      )}
-
-      {globalLibrary && selectedVideoGroup && (
-        <button
-          className="inline-flex w-fit items-center gap-2 rounded-lg border border-[var(--luna-border)] px-3 py-2 text-sm text-[var(--luna-muted)] transition hover:border-[var(--luna-accent)]/50 hover:text-[var(--luna-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--luna-accent)]"
-          onClick={() => {
-            setSelectedVideoFolderPath(null);
-            onVideoFolderChange?.(null);
-          }}
-          type="button"
-        >
-          <LibraryIcon name="arrow-left" size={16} />
-          All video folders
-        </button>
-      )}
 
       <div className="min-h-0 flex-1 space-y-4">
         {controller.status === "loading" && controller.snapshot
@@ -339,7 +276,7 @@ export function LibraryView({
         {showEmptyState && hasVisibleEntries
           ? (
             <div className="space-y-5">
-              {globalLibrary && !selectedVideoGroup
+              {globalLibrary
                 ? (
                   <FolderGrid
                     density={controller.density}
@@ -349,32 +286,6 @@ export function LibraryView({
                     viewMode={controller.viewMode}
                   />
                 )
-                : globalLibrary && selectedVideoGroup
-                ? controller.viewMode === "list"
-                  ? (
-                    <MediaList
-                      density={controller.density}
-                      getThumbnailState={controller.getThumbnailState}
-                    media={selectedVideoGroup.media}
-                    onOpenMedia={handleOpenMedia}
-                    onRequestThumbnail={controller.requestThumbnail}
-                    scrollRootRef={globalLibrary ? libraryScrollRef : undefined}
-                    completedMediaIds={completedMediaIds}
-                  />
-                  )
-                  : (
-                    <MediaGrid
-                      density={controller.density}
-                      getThumbnailState={controller.getThumbnailState}
-                      media={selectedVideoGroup.media}
-                      onOpenMedia={handleOpenMedia}
-                      onRequestThumbnail={controller.requestThumbnail}
-                      scrollRootRef={globalLibrary ? libraryScrollRef : undefined}
-                      thumbnailSize={controller.thumbnailSize}
-                      completedMediaIds={completedMediaIds}
-                      viewMode="grid"
-                    />
-                  )
                 : (
                   <>
                     {controller.viewMode === "list"
