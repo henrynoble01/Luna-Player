@@ -119,7 +119,7 @@ Suggested structure:
     src/
       app/
         AppShell.tsx
-        routes.ts
+        navigationPaths.ts
       components/
         Sidebar.tsx
         Toolbar.tsx

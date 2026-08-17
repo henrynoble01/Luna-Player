@@ -12,10 +12,41 @@ resources/
     licenses/
       <approved license notices named by manifest.json>
   playback/
-    libmpv-2.dll
-    <approved libmpv transitive DLLs>
-    native-runtime.json
+    libmpv.lock.json          # committed pin
+    libmpv-2.dll              # provisioned, git-ignored
+    native-runtime.json       # generated, git-ignored
+    licenses/
+      libmpv.NOTICE.txt       # generated, git-ignored
 ```
+
+## Native playback runtime (libmpv)
+
+`libmpv-2.dll` is ~114 MB extracted and is **not committed**. It is fetched
+from a pinned upstream release by:
+
+```powershell
+npm run runtime:libmpv
+```
+
+The script downloads the asset pinned in `playback/libmpv.lock.json`, verifies
+the archive SHA-256 against the pin, checks the PE machine field is x64,
+installs the DLL, and generates the `native-runtime.json` that
+`NativeRuntimeLocator` validates at startup. Re-running is a fast no-op once
+the installed hash matches.
+
+To move to a newer upstream build, run `npm run runtime:libmpv:update` and
+commit the resulting `libmpv.lock.json`. CI and packaging use
+`npm run runtime:libmpv:frozen`, which refuses to resolve anything beyond the
+pin, so an unpinned lockfile or a changed upstream artifact fails the build.
+
+`npm run tauri:build` chains the frozen provisioning step ahead of bundling and
+sets `LUNA_REQUIRE_LIBMPV=1`, which promotes the `build.rs` check from a
+warning to a hard error. Without the runtime, playback silently degrades to the
+WebView2 backend, which cannot demux Matroska or decode AC-3.
+
+libmpv is redistributed under **GPL-2.0-or-later**; the generated
+`licenses/libmpv.NOTICE.txt` records the exact release, hashes, and the
+corresponding-source locations.
 
 `media-tools/manifest.json` is the machine-readable release record. It must be
 `approved` and must contain the exact version/build, x64 proof,

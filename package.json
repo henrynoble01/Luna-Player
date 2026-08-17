@@ -10,7 +10,12 @@
     "test": "vitest run --config vitest.config.ts",
     "test:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Invoke-WindowsValidation.ps1 -ArtifactDirectory src-tauri/target/release/bundle",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "runtime:libmpv": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Get-LibmpvRuntime.ps1",
+    "runtime:libmpv:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Get-LibmpvRuntime.ps1 -Update",
+    "runtime:libmpv:frozen": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Get-LibmpvRuntime.ps1 -Frozen",
+    "tauri": "tauri",
+    "tauri:dev": "npm run runtime:libmpv && tauri dev",
+    "tauri:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Build-Release.ps1"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.11",
@@ -20,6 +25,7 @@
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-window-state": "^2",
     "clsx": "^2.1.1",
+    "jotai": "^2.20.2",
     "lucide-react": "^0.468.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

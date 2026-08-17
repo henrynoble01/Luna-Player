@@ -25,3 +25,8 @@ dist-ssr
 
 # Locally generated Windows release validation evidence
 artifacts/windows-validation/
+
+# Provisioned native playback runtime. libmpv.lock.json pins the release and is
+# committed; the binary itself is fetched by scripts/windows/Get-LibmpvRuntime.ps1.
+src-tauri/resources/playback/*
+!src-tauri/resources/playback/libmpv.lock.json
