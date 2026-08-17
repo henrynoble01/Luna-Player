@@ -3,8 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { PlaybackSurface } from "./PlaybackSurface";
 import { PlayerControls } from "./PlayerControls";
-import { PlayerHeader } from "./PlayerHeader";
 import { PlayerQueue } from "./PlayerQueue";
+import {
+  sortPlayerQueue,
+  type QueueSortDirection,
+  type QueueSortField,
+} from "./queueSorting";
 import { ResumePrompt } from "./ResumePrompt";
 import {
   ensureCurrentMediaInQueue,
@@ -56,6 +60,8 @@ export function PlayerView({
 }: PlayerViewProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [playerNotice, setPlayerNotice] = useState<string | null>(null);
+  const [queueSortField, setQueueSortField] = useState<QueueSortField>("playlist");
+  const [queueSortDirection, setQueueSortDirection] = useState<QueueSortDirection>("asc");
   const reportedCompletedMediaIdRef = useRef<string | null>(null);
   const controller = usePlaybackController({
     media,
@@ -77,8 +83,12 @@ export function PlayerView({
   }, [controller.status, media.id, onMediaCompleted]);
 
   const queueItems = useMemo(
-    () => ensureCurrentMediaInQueue(queue, media),
-    [media, queue],
+    () => sortPlayerQueue(
+      ensureCurrentMediaInQueue(queue, media),
+      queueSortField,
+      queueSortDirection,
+    ),
+    [media, queue, queueSortDirection, queueSortField],
   );
   const currentQueueIndex = getQueueIndex(queueItems, media.id);
   const completedQueueMediaIds = useMemo(() => {
@@ -185,6 +195,17 @@ export function PlayerView({
     }
   }, [goToQueueItem, hasNext]);
 
+  const handleQueueSortFieldChange = useCallback((field: QueueSortField) => {
+    setQueueSortField(field);
+    if (field === "playlist") {
+      setQueueSortDirection("asc");
+    }
+  }, []);
+
+  const handleQueueSortDirectionChange = useCallback(() => {
+    setQueueSortDirection((current) => current === "asc" ? "desc" : "asc");
+  }, []);
+
   usePlayerKeyboardShortcuts({
     onTogglePlayback: () => {
       void controller.togglePlayback();
@@ -222,14 +243,6 @@ export function PlayerView({
 
   return (
     <main className="lp-player" aria-label="Luna Player">
-      <PlayerHeader
-        media={media}
-        isFullscreen={isFullscreen}
-        onClose={() => {
-          void closePlayer();
-        }}
-      />
-
       <div className="lp-player-main">
         <section className="lp-player-stage" aria-label="Video player">
           <PlaybackSurface
@@ -321,6 +334,10 @@ export function PlayerView({
           currentMediaId={media.id}
           onSelectMedia={onSelectMedia}
           completedMediaIds={completedQueueMediaIds}
+          sortField={queueSortField}
+          sortDirection={queueSortDirection}
+          onSortFieldChange={handleQueueSortFieldChange}
+          onSortDirectionChange={handleQueueSortDirectionChange}
         />
       </div>
 

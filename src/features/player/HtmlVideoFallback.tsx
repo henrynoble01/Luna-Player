@@ -158,6 +158,34 @@ export function HtmlVideoFallback({
       return;
     }
 
+    clearBufferingTimer();
+    pendingPositionMsRef.current = safePositionMs(positionMs);
+    applyPendingPosition(video);
+    // positionMs is intentionally read only when the source changes. Normal
+    // playback updates must not write currentTime back into the media element.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyPendingPosition, clearBufferingTimer, mediaId, source]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+
+    pendingPositionMsRef.current = safePositionMs(positionMs);
+    applyPendingPosition(video);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyPendingPosition, seekRevision]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+
+    // Apply an explicit seek effect before starting playback. Without this
+    // ordering, choosing Resume can start the element at 0 and let its first
+    // `playing` event race the currentTime update.
     if (isPlaying && video.paused) {
       void video.play().catch((error: unknown) => {
         onPlaybackEvent?.({
@@ -179,31 +207,6 @@ export function HtmlVideoFallback({
       video.pause();
     }
   }, [isPlaying, mediaId, onPlaybackEvent, source]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) {
-      return;
-    }
-
-    clearBufferingTimer();
-    pendingPositionMsRef.current = safePositionMs(positionMs);
-    applyPendingPosition(video);
-    // positionMs is intentionally read only when the source changes. Normal
-    // playback updates must not write currentTime back into the media element.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyPendingPosition, clearBufferingTimer, mediaId, source]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) {
-      return;
-    }
-
-    pendingPositionMsRef.current = safePositionMs(positionMs);
-    applyPendingPosition(video);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyPendingPosition, seekRevision]);
 
   return (
     <video
