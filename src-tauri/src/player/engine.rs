@@ -109,6 +109,20 @@ struct SharedPlaybackState {
     event_receiver: Mutex<Option<Receiver<PlaybackInternalEvent>>>,
     generation: AtomicU64,
     surface: Mutex<NativeSurfaceTarget>,
+    /// Records which backend served a media open. A silent downgrade to the
+    /// WebView2 backend is indistinguishable from working playback at
+    /// runtime, so the decision is always written to the diagnostics log.
+    logger: Mutex<Option<crate::diagnostics::DiagnosticLogger>>,
+}
+
+impl SharedPlaybackState {
+    fn log(&self, event: &str, message: &str) {
+        if let Ok(logger) = self.logger.lock() {
+            if let Some(logger) = logger.as_ref() {
+                logger.record(event, message);
+            }
+        }
+    }
 }
 
 pub struct PlaybackManager {
@@ -136,6 +150,7 @@ impl PlaybackManager {
             event_receiver: Mutex::new(Some(event_receiver)),
             generation: AtomicU64::new(0),
             surface: Mutex::new(NativeSurfaceTarget::default()),
+            logger: Mutex::new(None),
         };
 
         Self {
@@ -144,6 +159,14 @@ impl PlaybackManager {
             shared: Arc::new(shared),
             worker: Mutex::new(None),
             shutdown: AtomicBool::new(false),
+        }
+    }
+
+    /// Attaches the application diagnostics log. Separate from construction so
+    /// the manager stays usable in tests that have no app data directory.
+    pub fn set_logger(&self, logger: crate::diagnostics::DiagnosticLogger) {
+        if let Ok(mut slot) = self.shared.logger.lock() {
+            *slot = Some(logger);
         }
     }
 
@@ -352,7 +375,11 @@ impl PlaybackManager {
 
         let result = receive_response(response_receiver);
         self.join_worker();
-        self.destroy_native_surface();
+        // The child surface is deliberately NOT destroyed here. `DestroyWindow`
+        // only succeeds on the thread that created the window, and tearing the
+        // window down between media also forces libmpv to rebuild its D3D11
+        // output on every switch. `attach_native_surface` reuses the existing
+        // child, and `shutdown` owns the single destroy.
         result
     }
 
@@ -634,11 +661,19 @@ fn handle_open(
                 let _ = candidate.close();
                 return;
             }
+            shared.log("playback.backend", "native libmpv backend opened the media");
             let snapshot = candidate.state();
             *engine = Some(candidate);
             publish_snapshot(shared, snapshot, Some(PlaybackEventType::Loaded));
         }
         Err(error) => {
+            shared.log(
+                "playback.backend",
+                &format!(
+                    "native libmpv backend could not open the media ({:?}): {}",
+                    error.code, error.message
+                ),
+            );
             if shared.generation.load(Ordering::SeqCst) != generation {
                 let _ = candidate.close();
                 return;
@@ -664,6 +699,12 @@ fn handle_open(
                         let _ = fallback.close();
                         return;
                     }
+                    shared.log(
+                        "playback.backend",
+                        "DEGRADED: using the WebView2 compatibility backend. Audio and \
+                         container support are limited; provision the libmpv runtime with \
+                         `npm run runtime:libmpv`.",
+                    );
                     let snapshot = fallback.state();
                     *engine = Some(fallback);
                     publish_snapshot(shared, snapshot, Some(PlaybackEventType::Loaded));

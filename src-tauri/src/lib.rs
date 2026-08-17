@@ -83,10 +83,12 @@ fn initialize_application_state(
     app.manage(windows::ExternalOpenBroker::new());
     app.manage(library::DirectoryWatchers::default());
     app.manage(library::LibraryScanState::default());
-    app.manage(player::PlaybackManager::new_with_registry_and_resource_dir(
+    let playback = player::PlaybackManager::new_with_registry_and_resource_dir(
         fallback_registry,
         resource_dir,
-    ));
+    );
+    playback.set_logger(logger.clone());
+    app.manage(playback);
     windows::initialize().map_err(std::io::Error::other)?;
     initialize_external_file_forwarding(app.handle());
     logger.record("startup", "application state initialization completed");

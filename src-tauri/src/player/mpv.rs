@@ -14,6 +14,8 @@ use super::types::{
     PlaybackTrack, PlaybackTrackKind,
 };
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MpvFactory;
@@ -129,6 +131,15 @@ impl PlaybackEngine for MpvBackend {
                 return Err(self.error("The native playback rendering surface was not created."));
             }
 
+            // The child surface is created at 1x1 and is only sized by an
+            // explicit resize command, which the manager drops while no worker
+            // exists -- i.e. for the very first measurement the player sends,
+            // before this open. Without applying the bounds we already hold,
+            // libmpv would render into a 1x1 window: audible but invisible.
+            if self.surface.width > 0 && self.surface.height > 0 {
+                super::surface::apply(self.surface).map_err(|message| self.error(message))?;
+            }
+
             let runtime_path = self
                 .runtime_locator
                 .libmpv_path()
@@ -166,6 +177,12 @@ impl PlaybackEngine for MpvBackend {
                 runtime.observe(handle, "volume", MPV_FORMAT_DOUBLE)?;
                 runtime.observe(handle, "speed", MPV_FORMAT_DOUBLE)?;
                 runtime.load_file(handle, &media.canonical_path)?;
+                // `loadfile` is asynchronous.  Do not let the manager publish
+                // a ready snapshot until libmpv has finished creating the
+                // media timeline; a seek issued immediately after `open`
+                // otherwise races the file-loaded transition and is reset to
+                // zero by libmpv.
+                Self::wait_for_file_loaded(&runtime, handle)?;
                 Ok::<(), String>(())
             })();
 
@@ -369,6 +386,25 @@ impl PlaybackEngine for MpvBackend {
 
 #[cfg(windows)]
 impl MpvBackend {
+    fn wait_for_file_loaded(runtime: &MpvRuntime, handle: MpvHandle) -> Result<(), String> {
+        const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+        let deadline = Instant::now() + OPEN_TIMEOUT;
+
+        loop {
+            match runtime.wait_event(handle, 0.1) {
+                Some(MPV_EVENT_FILE_LOADED) => return Ok(()),
+                Some(MPV_EVENT_END_FILE) => {
+                    return Err("libmpv ended the media before it finished loading.".to_owned())
+                }
+                Some(_) => {}
+                None if Instant::now() >= deadline => {
+                    return Err("libmpv did not finish loading the media in time.".to_owned())
+                }
+                None => {}
+            }
+        }
+    }
+
     fn set_property(&mut self, name: &str, value: &str) -> Result<(), PlaybackError> {
         let runtime = self
             .runtime
@@ -699,8 +735,8 @@ impl MpvRuntime {
         self.property_string(handle, name)?.parse().ok()
     }
 
-    fn poll(&self, handle: MpvHandle) -> Option<i32> {
-        let event = unsafe { (self.wait_event)(handle, 0.0) };
+    fn wait_event(&self, handle: MpvHandle, timeout_seconds: f64) -> Option<i32> {
+        let event = unsafe { (self.wait_event)(handle, timeout_seconds) };
         if event.is_null() {
             return None;
         }
@@ -710,6 +746,10 @@ impl MpvRuntime {
         } else {
             Some(event.event_id)
         }
+    }
+
+    fn poll(&self, handle: MpvHandle) -> Option<i32> {
+        self.wait_event(handle, 0.0)
     }
 
     fn terminate(self, handle: MpvHandle) {

@@ -72,7 +72,7 @@ pub fn playback_open(
     playback.open(media_reference)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn playback_play(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -81,7 +81,7 @@ pub fn playback_play(
     playback.play()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn playback_pause(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -90,7 +90,7 @@ pub fn playback_pause(
     playback.pause()
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_seek(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -100,7 +100,7 @@ pub fn playback_seek(
     playback.seek(position_ms)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_set_volume(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -110,7 +110,7 @@ pub fn playback_set_volume(
     playback.set_volume(value)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_set_speed(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -120,7 +120,7 @@ pub fn playback_set_speed(
     playback.set_speed(value)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_select_audio_track(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -130,7 +130,7 @@ pub fn playback_select_audio_track(
     playback.select_audio_track(id)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_select_subtitle_track(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -140,7 +140,7 @@ pub fn playback_select_subtitle_track(
     playback.select_subtitle_track(id)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_resize(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -153,7 +153,7 @@ pub fn playback_resize(
     playback.resize_surface(x, y, width, height)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_set_fullscreen(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -163,7 +163,11 @@ pub fn playback_set_fullscreen(
     playback.set_fullscreen(enabled)
 }
 
-#[tauri::command]
+// Runs off the main thread. `close` joins the playback worker, and libmpv's
+// teardown of its `wid`-embedded D3D11 output needs the main thread to keep
+// pumping window messages. Blocking the main thread on that join deadlocks the
+// application when switching media.
+#[tauri::command(async)]
 pub fn playback_close(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
