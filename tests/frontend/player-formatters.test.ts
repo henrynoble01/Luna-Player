@@ -54,8 +54,8 @@ describe("player playback contracts", () => {
   });
 
   it("removes Windows extended-length prefixes from display paths", () => {
-    expect(formatDisplayPath("\\\\?\\C:\\Users\\cadap\\Downloads\\clip.mp4"))
-      .toBe("C:\\Users\\cadap\\Downloads\\clip.mp4");
+    expect(formatDisplayPath("\\\\?\\C:\\Users\\Public\\Videos\\clip.mp4"))
+      .toBe("C:\\Users\\Public\\Videos\\clip.mp4");
     expect(formatDisplayPath("\\\\?\\UNC\\server\\share\\clip.mp4"))
       .toBe("\\\\server\\share\\clip.mp4");
   });
