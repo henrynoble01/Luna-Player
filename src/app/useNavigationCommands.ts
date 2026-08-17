@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import type { MutableRefObject } from "react";
+import { useAtomValue, useSetAtom } from "jotai";
 import { useLocation, useNavigate } from "react-router";
 
 import { tauriPlaybackService } from "../features/player";
@@ -8,49 +8,50 @@ import {
   ackExternalFileOpen,
   chooseFolder,
   listDirectory,
-  normalizeCommandError,
   onExternalFileOpened,
   readMediaMetadata,
   readyExternalFileOpen,
   startLibraryScan,
 } from "../services/tauriApi";
-import type {
-  AppSettings,
-  CommandError,
-  ExternalFileOpenedEvent,
-  MediaItem,
-  NavigationRoute,
-} from "../types";
+import type { ExternalFileOpenedEvent, MediaItem, NavigationRoute } from "../types";
+import { directoryOptions } from "./appConstants";
 import {
   folderRoute,
-  playerNavigationState,
-  playerReturnTo,
+  folderVideosRoute,
+  PLAYER_PATH,
   playerRoute,
   ROUTE_PATHS,
-  routeFromPathname,
-} from "./routes";
-import { directoryOptions } from "./appConstants";
+} from "./navigationPaths";
+import { useCurrentNavigation } from "./useCurrentNavigation";
+import {
+  clearPlayerAtom,
+  currentFolderAtom,
+  persistSettingsAtom,
+  queueAtom,
+  reportCommandErrorAtom,
+  selectedMediaAtom,
+  settingsAtom,
+  staleFolderAtom,
+} from "./state/appAtoms";
+import {
+  playerNavigationState,
+  playerReturnTo,
+} from "../features/player/playerNavigation";
 
 export interface UseNavigationCommandsOptions {
-  selectedMedia: PlayerMedia | null;
-  settingsRef: MutableRefObject<AppSettings>;
-  setCurrentFolder: (path: string | null) => void;
-  clearStaleFolder: () => void;
-  setSelectedMedia: (media: PlayerMedia | null) => void;
-  setQueue: (queue: PlayerMedia[]) => void;
-  clearPlayer: () => void;
-  persistSettings: (settings: AppSettings) => Promise<void>;
-  onError: (error: CommandError) => void;
+  subscribeToExternalFileOpen?: boolean;
 }
+
+type FolderOpenTarget = "library" | "folderVideos" | "folders";
 
 export interface NavigationCommandsController {
   isPlayerRoute: boolean;
-  openFolder: (path: string, targetRoute?: "videos" | "folders") => Promise<void>;
+  openFolder: (path: string, targetRoute?: FolderOpenTarget) => Promise<void>;
   openFile: (path: string) => Promise<void>;
   openMedia: (media: MediaItem, playableMedia?: MediaItem[]) => Promise<void>;
   navigateToRoute: (route: NavigationRoute) => void;
   navigateToFolder: (path: string) => void;
-  chooseAndOpenFolder: (targetRoute?: "videos" | "folders") => Promise<void>;
+  chooseAndOpenFolder: (targetRoute?: FolderOpenTarget) => Promise<void>;
   selectFolder: (path: string) => Promise<void>;
   closePlayer: () => void;
   selectPlayerMedia: (media: PlayerMedia) => void;
@@ -59,30 +60,32 @@ export interface NavigationCommandsController {
 }
 
 export function useNavigationCommands({
-  selectedMedia,
-  settingsRef,
-  setCurrentFolder,
-  clearStaleFolder,
-  setSelectedMedia,
-  setQueue,
-  clearPlayer,
-  persistSettings,
-  onError,
-}: UseNavigationCommandsOptions): NavigationCommandsController {
+  subscribeToExternalFileOpen = false,
+}: UseNavigationCommandsOptions = {}): NavigationCommandsController {
   const location = useLocation();
   const navigate = useNavigate();
+  const currentNavigation = useCurrentNavigation();
   const handledExternalIdsRef = useRef(new Set<number>());
+  const settings = useAtomValue(settingsAtom);
+  const selectedMedia = useAtomValue(selectedMediaAtom);
+  const setCurrentFolder = useSetAtom(currentFolderAtom);
+  const setStaleFolder = useSetAtom(staleFolderAtom);
+  const setSelectedMedia = useSetAtom(selectedMediaAtom);
+  const setQueue = useSetAtom(queueAtom);
+  const clearPlayer = useSetAtom(clearPlayerAtom);
+  const persistSettings = useSetAtom(persistSettingsAtom);
+  const reportCommandError = useSetAtom(reportCommandErrorAtom);
 
   const selectFolder = useCallback(async (path: string) => {
-    const nextSettings = { ...settingsRef.current, lastFolder: path };
+    const nextSettings = { ...settings, lastFolder: path };
     setCurrentFolder(path);
-    clearStaleFolder();
+    setStaleFolder(null);
     try {
       await persistSettings(nextSettings);
     } catch (error: unknown) {
-      onError(normalizeCommandError(error));
+      reportCommandError(error);
     }
-  }, [clearStaleFolder, onError, persistSettings, setCurrentFolder, settingsRef]);
+  }, [persistSettings, reportCommandError, setCurrentFolder, setStaleFolder, settings]);
 
   const closeActivePlayer = useCallback(() => {
     if (!selectedMedia) return;
@@ -91,17 +94,17 @@ export function useNavigationCommands({
   }, [clearPlayer, selectedMedia]);
 
   const navigateToRoute = useCallback((nextRoute: NavigationRoute) => {
-    const resolvedRoute = nextRoute === "home" ? "videos" : nextRoute;
+    const resolvedRoute = nextRoute === "home" ? "library" : nextRoute;
     closeActivePlayer();
     navigate(ROUTE_PATHS[resolvedRoute]);
-    if (resolvedRoute === "videos") {
+    if (resolvedRoute === "library") {
       void startLibraryScan().catch(() => undefined);
     }
   }, [closeActivePlayer, navigate]);
 
   const handleBeforeRouteChange = useCallback((nextRoute: NavigationRoute) => {
     closeActivePlayer();
-    if (nextRoute === "videos") {
+    if (nextRoute === "library") {
       void startLibraryScan().catch(() => undefined);
     }
   }, [closeActivePlayer]);
@@ -113,20 +116,28 @@ export function useNavigationCommands({
 
   const openFolder = useCallback(async (
     path: string,
-    targetRoute: "videos" | "folders" = "videos",
+    targetRoute: FolderOpenTarget = "library",
   ) => {
-    await listDirectory(path, directoryOptions(settingsRef.current));
+    await listDirectory(path, directoryOptions(settings));
     await selectFolder(path);
-    navigate(targetRoute === "folders" ? folderRoute(path) : ROUTE_PATHS.videos);
-  }, [navigate, selectFolder, settingsRef]);
+    const destination = targetRoute === "folders"
+      ? folderRoute(path)
+      : targetRoute === "folderVideos"
+      ? folderVideosRoute(path)
+      : ROUTE_PATHS.library;
+    navigate(destination);
+  }, [navigate, selectFolder, settings]);
 
-  const chooseAndOpenFolder = useCallback(async (targetRoute?: "videos" | "folders") => {
+  const chooseAndOpenFolder = useCallback(async (targetRoute?: FolderOpenTarget) => {
     const path = await chooseFolder();
     if (path) {
-      const currentRoute = routeFromPathname(location.pathname);
-      await openFolder(path, targetRoute ?? (currentRoute === "folders" ? "folders" : "videos"));
+      await openFolder(
+        path,
+        targetRoute ??
+          (currentNavigation.route === "folders" ? "folders" : "library"),
+      );
     }
-  }, [location.pathname, openFolder]);
+  }, [currentNavigation.route, openFolder]);
 
   const openMedia = useCallback(async (media: MediaItem, playableMedia: MediaItem[] = [media]) => {
     setSelectedMedia(media);
@@ -136,15 +147,15 @@ export function useNavigationCommands({
     });
 
     const nextSettings = {
-      ...settingsRef.current,
+      ...settings,
       lastOpenedMedia: media.canonicalPath,
     };
     try {
       await persistSettings(nextSettings);
     } catch (error: unknown) {
-      onError(normalizeCommandError(error));
+      reportCommandError(error);
     }
-  }, [location.pathname, location.search, navigate, onError, persistSettings, setQueue, setSelectedMedia, settingsRef]);
+  }, [location.pathname, location.search, navigate, persistSettings, reportCommandError, setQueue, setSelectedMedia, settings]);
 
   const openFile = useCallback(async (path: string) => {
     const media = await readMediaMetadata(path);
@@ -153,13 +164,13 @@ export function useNavigationCommands({
 
   const openExternalPath = useCallback(async (path: string) => {
     try {
-      await listDirectory(path, directoryOptions(settingsRef.current));
+      await listDirectory(path, directoryOptions(settings));
       await selectFolder(path);
       navigate(folderRoute(path));
     } catch {
       await openFile(path);
     }
-  }, [navigate, openFile, selectFolder, settingsRef]);
+  }, [navigate, openFile, selectFolder, settings]);
 
   const handleExternalFile = useCallback(async (event: ExternalFileOpenedEvent) => {
     if (handledExternalIdsRef.current.has(event.id)) return;
@@ -168,13 +179,15 @@ export function useNavigationCommands({
       if (event.error) throw event.error;
       await openExternalPath(event.path);
     } catch (error: unknown) {
-      onError(normalizeCommandError(error));
+      reportCommandError(error);
     } finally {
       await ackExternalFileOpen(event.id).catch(() => undefined);
     }
-  }, [onError, openExternalPath]);
+  }, [openExternalPath, reportCommandError]);
 
   useEffect(() => {
+    if (!subscribeToExternalFileOpen) return undefined;
+
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
 
@@ -198,11 +211,12 @@ export function useNavigationCommands({
       cancelled = true;
       unsubscribe?.();
     };
-  }, [handleExternalFile]);
+  }, [handleExternalFile, subscribeToExternalFileOpen]);
 
   const closePlayer = useCallback(() => {
+    const destination = playerReturnTo(location.state);
     clearPlayer();
-    navigate(playerReturnTo(location.state));
+    navigate(destination);
   }, [clearPlayer, location.state, navigate]);
 
   const selectPlayerMedia = useCallback((media: PlayerMedia) => {
@@ -216,16 +230,16 @@ export function useNavigationCommands({
   const handleDirectMediaLoaded = useCallback((media: PlayerMedia) => {
     setSelectedMedia(media);
     const nextSettings = {
-      ...settingsRef.current,
+      ...settings,
       lastOpenedMedia: media.canonicalPath,
     };
     void persistSettings(nextSettings).catch((error: unknown) => {
-      onError(normalizeCommandError(error));
+      reportCommandError(error);
     });
-  }, [onError, persistSettings, setSelectedMedia, settingsRef]);
+  }, [persistSettings, reportCommandError, setSelectedMedia, settings]);
 
   return {
-    isPlayerRoute: location.pathname === "/player",
+    isPlayerRoute: location.pathname === PLAYER_PATH,
     openFolder,
     openFile,
     openMedia,

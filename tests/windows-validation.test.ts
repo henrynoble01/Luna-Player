@@ -36,7 +36,10 @@ describe("Windows release validation contracts", () => {
 
   it("keeps recovery typed across the Rust and frontend boundaries", () => {
     const rust = read("src-tauri/src/windows/external_open.rs");
-    const app = read("src/App.tsx");
+    const app = [
+      read("src/App.tsx"),
+      read("src/app/useNavigationCommands.ts"),
+    ].join("\n");
     const contracts = read("src/types/contracts.ts");
     expect(rust).toMatch(/AccessDenied/);
     expect(rust).toMatch(/UnsupportedMedia/);

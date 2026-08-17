@@ -410,9 +410,9 @@ export function HistoryView(
                 <Button
                   type="button"
                   variant="secondary"
-                  onClick={() => onNavigate("videos")}
-                >
-                  Back to videos
+                onClick={() => onNavigate("library")}
+              >
+                Back to library
                 </Button>
               }
             />

@@ -407,9 +407,9 @@ export function SettingsView({
         <Button
           type="button"
           variant="ghost"
-          onClick={() => onNavigate("videos")}
+          onClick={() => onNavigate("library")}
         >
-          Back to videos
+          Back to library
         </Button>
       )}
 

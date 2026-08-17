@@ -1,14 +1,18 @@
-import { useAppContext } from "../app/AppContext";
+import { useAtomValue, useSetAtom } from "jotai";
+
+import {
+  bumpRefreshRevisionAtom,
+  refreshCompletedMediaAtom,
+  refreshRevisionAtom,
+} from "../app/state/appAtoms";
+import { useNavigationCommands } from "../app/useNavigationCommands";
 import { HistoryView } from "../features/history";
 
 export function HistoryPage() {
-  const {
-    openMedia,
-    navigateToRoute,
-    refreshRevision,
-    bumpRefreshRevision,
-    refreshCompletedMedia,
-  } = useAppContext();
+  const refreshRevision = useAtomValue(refreshRevisionAtom);
+  const bumpRefreshRevision = useSetAtom(bumpRefreshRevisionAtom);
+  const refreshCompletedMedia = useSetAtom(refreshCompletedMediaAtom);
+  const { openMedia, navigateToRoute } = useNavigationCommands();
 
   return (
     <HistoryView

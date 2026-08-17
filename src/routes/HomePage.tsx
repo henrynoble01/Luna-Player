@@ -1,14 +1,17 @@
+import { useAtomValue } from "jotai";
+
+import { refreshRevisionAtom } from "../app/state/appAtoms";
+import { useNavigationCommands } from "../app/useNavigationCommands";
 import { HomeView } from "../features/home";
-import { useAppContext } from "../app/AppContext";
 
 export function HomePage() {
+  const refreshRevision = useAtomValue(refreshRevisionAtom);
   const {
     openFolder,
     openFile,
     openMedia,
     navigateToRoute,
-    refreshRevision,
-  } = useAppContext();
+  } = useNavigationCommands();
 
   return (
     <HomeView

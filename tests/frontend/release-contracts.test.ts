@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 const root = process.cwd();
 const frontendSource = [
   "src/App.tsx",
+  "src/app/useCurrentNavigation.ts",
+  "src/components/layout/AppShell.tsx",
   "src/services/tauriApi.ts",
   "src/services/events.ts",
   "src/features/home/HomeView.tsx",
@@ -31,7 +33,7 @@ function expectProductionSurface(label: string, pattern: RegExp): void {
 describe("frontend release contracts", () => {
   it("has shell navigation with active route semantics", () => {
     expectProductionSurface("shell navigation", /Home|Videos|Folders|History|Settings/);
-    expectProductionSurface("route semantics", /aria-current|activeRoute|useLocation/);
+    expectProductionSurface("route semantics", /aria-current|activeRoute|useLocation|useMatches/);
   });
 
   it("has browser view, density, search, and sorting controls", () => {

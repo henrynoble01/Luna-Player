@@ -1,4 +1,12 @@
-import { useAppContext } from "../app/AppContext";
+import { useAtomValue, useSetAtom } from "jotai";
+
+import {
+  completedMediaIdsAtom,
+  handleMediaCompletedAtom,
+  queueAtom,
+  selectedMediaAtom,
+} from "../app/state/appAtoms";
+import { useNavigationCommands } from "../app/useNavigationCommands";
 import {
   PlayerRoute,
   tauriPlaybackErrorSubscriber,
@@ -7,15 +15,15 @@ import {
 } from "../features/player";
 
 export function PlayerPage() {
+  const selectedMedia = useAtomValue(selectedMediaAtom);
+  const queue = useAtomValue(queueAtom);
+  const completedMediaIds = useAtomValue(completedMediaIdsAtom);
+  const handleMediaCompleted = useSetAtom(handleMediaCompletedAtom);
   const {
-    selectedMedia,
-    queue,
     handleDirectMediaLoaded,
     closePlayer,
     selectPlayerMedia,
-    handleMediaCompleted,
-    completedMediaIds,
-  } = useAppContext();
+  } = useNavigationCommands();
 
   return (
     <PlayerRoute

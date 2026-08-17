@@ -1,20 +1,26 @@
+import { useAtomValue, useSetAtom } from "jotai";
 import { useLocation } from "react-router";
 
-import { useAppContext } from "../app/AppContext";
+import {
+  completedMediaIdsAtom,
+  currentFolderAtom,
+  persistSettingsPatchAtom,
+  settingsAtom,
+} from "../app/state/appAtoms";
+import { useNavigationCommands } from "../app/useNavigationCommands";
 import { LibraryView } from "../features/library";
 
 export function FoldersPage() {
   const location = useLocation();
+  const currentFolder = useAtomValue(currentFolderAtom);
+  const settings = useAtomValue(settingsAtom);
+  const completedMediaIds = useAtomValue(completedMediaIdsAtom);
+  const persistSettingsPatch = useSetAtom(persistSettingsPatchAtom);
   const {
-    currentFolder,
-    settings,
-    persistSettingsPatch,
     openMedia,
     navigateToFolder,
-    navigateToRoute,
     chooseAndOpenFolder,
-    completedMediaIds,
-  } = useAppContext();
+  } = useNavigationCommands();
   const folderPath = new URLSearchParams(location.search).get("path");
 
   return (
@@ -25,8 +31,6 @@ export function FoldersPage() {
       onSettingsChange={persistSettingsPatch}
       onOpenMedia={openMedia}
       onSelectFolder={navigateToFolder}
-      onNavigateBack={() => navigateToRoute("videos")}
-      onNavigateUp={navigateToFolder}
       onChooseFolder={() => void chooseAndOpenFolder("folders")}
       completedMediaIds={completedMediaIds}
     />

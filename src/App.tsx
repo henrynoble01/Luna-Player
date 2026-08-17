@@ -1,49 +1,60 @@
-import { useCallback, useLayoutEffect, useState } from "react";
-import { Outlet } from "react-router";
+import { useLayoutEffect } from "react";
+import { useAtomValue, useSetAtom } from "jotai";
+import { Outlet, useLocation } from "react-router";
 
-import { AppContext } from "./app/AppContext";
 import { applyTheme } from "./app/appConstants";
+import { FOLDER_VIDEOS_PATH, ROUTE_PATHS } from "./app/navigationPaths";
+import {
+  clearCommandErrorAtom,
+  commandErrorAtom,
+  currentFolderAtom,
+  selectedMediaAtom,
+  staleFolderAtom,
+  startupLoadingAtom,
+  themeAtom,
+} from "./app/state/appAtoms";
 import { useNavigationCommands } from "./app/useNavigationCommands";
-import { useAppSettings } from "./app/useAppSettings";
 import { useAppStartup } from "./app/useAppStartup";
 import { usePlayerSession } from "./app/usePlayerSession";
 import { AppShell } from "./components/layout";
 import { Button, ErrorState, LoadingState } from "./components/ui";
-import type { CommandError } from "./types";
 
 function App() {
-  const [startupError, setStartupError] = useState<CommandError | null>(null);
-  const handleError = useCallback((error: CommandError) => {
-    setStartupError(error);
-  }, []);
+  const location = useLocation();
+  const startupLoading = useAtomValue(startupLoadingAtom);
+  const startupError = useAtomValue(commandErrorAtom);
+  const currentFolder = useAtomValue(currentFolderAtom);
+  const selectedMedia = useAtomValue(selectedMediaAtom);
+  const staleFolder = useAtomValue(staleFolderAtom);
+  const theme = useAtomValue(themeAtom);
+  const clearCommandError = useSetAtom(clearCommandErrorAtom);
 
-  const settingsController = useAppSettings({ onError: handleError });
-  const playerSession = usePlayerSession();
-  const startup = useAppStartup({
-    acceptSettings: settingsController.acceptSettings,
-    persistSettings: settingsController.persistSettings,
-    refreshCompletedMedia: playerSession.refreshCompletedMedia,
-    onError: handleError,
-  });
+  useAppStartup();
+  usePlayerSession();
   const navigation = useNavigationCommands({
-    selectedMedia: playerSession.selectedMedia,
-    settingsRef: settingsController.settingsRef,
-    setCurrentFolder: startup.setCurrentFolder,
-    clearStaleFolder: startup.clearStaleFolder,
-    setSelectedMedia: playerSession.setSelectedMedia,
-    setQueue: playerSession.setQueue,
-    clearPlayer: playerSession.clearPlayer,
-    persistSettings: settingsController.persistSettings,
-    onError: handleError,
+    subscribeToExternalFileOpen: true,
   });
+  const showFolderBackButton = new URLSearchParams(location.search).has("path") &&
+    (location.pathname === FOLDER_VIDEOS_PATH ||
+      location.pathname === ROUTE_PATHS.folders);
+  const topBarBack = navigation.isPlayerRoute
+    ? navigation.closePlayer
+    : showFolderBackButton
+    ? () => navigation.navigateToRoute("library")
+    : undefined;
+  const topBarBackLabel = navigation.isPlayerRoute
+    ? "Back to videos"
+    : showFolderBackButton
+    ? "Back to library"
+    : undefined;
 
   useLayoutEffect(() => {
-    applyTheme(settingsController.settings.theme);
-  }, [settingsController.settings.theme]);
+    applyTheme(theme);
+  }, [theme]);
 
-  const content = startup.startupLoading
+  const content = startupLoading
     ? <LoadingState label="Restoring your Luna library" />
-    : startupError && !startup.currentFolder
+    : startupError && !currentFolder
     ? (
       <ErrorState
         title="Luna could not restore its local state"
@@ -52,7 +63,7 @@ function App() {
           <Button
             type="button"
             variant="primary"
-            onClick={() => setStartupError(null)}
+            onClick={() => clearCommandError()}
           >
             Continue
           </Button>
@@ -61,69 +72,42 @@ function App() {
     )
     : <Outlet />;
 
-  // AppShell owns activeRoute/useLocation semantics; useAppNavigation handles
-  // external-file recovery with ackExternalFileOpen(event.id).
   return (
-    <AppContext.Provider
-      value={{
-        currentFolder: startup.currentFolder,
-        selectedMedia: playerSession.selectedMedia,
-        queue: playerSession.queue,
-        completedMediaIds: playerSession.completedMediaIds,
-        settings: settingsController.settings,
-        refreshRevision: playerSession.refreshRevision,
-        openFolder: navigation.openFolder,
-        openFile: navigation.openFile,
-        openMedia: navigation.openMedia,
-        navigateToRoute: navigation.navigateToRoute,
-        navigateToFolder: navigation.navigateToFolder,
-        chooseAndOpenFolder: navigation.chooseAndOpenFolder,
-        selectFolder: navigation.selectFolder,
-        persistSettingsPatch: settingsController.persistSettingsPatch,
-        acceptSettings: settingsController.acceptSettings,
-        persistSettings: settingsController.persistSettings,
-        refreshCompletedMedia: playerSession.refreshCompletedMedia,
-        handleMediaCompleted: playerSession.handleMediaCompleted,
-        bumpRefreshRevision: playerSession.bumpRefreshRevision,
-        closePlayer: navigation.closePlayer,
-        selectPlayerMedia: navigation.selectPlayerMedia,
-        handleDirectMediaLoaded: navigation.handleDirectMediaLoaded,
-      }}
+    <AppShell
+      onBeforeRouteChange={navigation.handleBeforeRouteChange}
+      playerMode={navigation.isPlayerRoute}
+      title={navigation.isPlayerRoute && selectedMedia
+        ? selectedMedia.fileName
+        : undefined}
+      onBack={topBarBack}
+      backLabel={topBarBackLabel}
+      sidebarFooter={staleFolder
+        ? (
+          <p
+            className="px-3 text-xs leading-5 text-luna-warning"
+            title={staleFolder}
+          >
+            Saved folder unavailable
+          </p>
+        )
+        : undefined}
     >
-      <AppShell
-        onBeforeRouteChange={navigation.handleBeforeRouteChange}
-        playerMode={navigation.isPlayerRoute}
-        title={navigation.isPlayerRoute && playerSession.selectedMedia
-          ? playerSession.selectedMedia.fileName
-          : undefined}
-        sidebarFooter={startup.staleFolder
-          ? (
-            <p
-              className="px-3 text-xs leading-5 text-luna-warning"
-              title={startup.staleFolder}
-            >
-              Saved folder unavailable
-            </p>
-          )
-          : undefined}
-      >
-        {startup.staleFolder && !navigation.isPlayerRoute && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-luna-warning/30 bg-luna-warning/5 px-4 py-3 text-sm">
-            <span className="text-luna-warning">
-              The saved folder is unavailable. Choose another folder to continue.
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void navigation.chooseAndOpenFolder("folders")}
-            >
-              Choose folder
-            </Button>
-          </div>
-        )}
-        {content}
-      </AppShell>
-    </AppContext.Provider>
+      {staleFolder && !navigation.isPlayerRoute && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-luna-warning/30 bg-luna-warning/5 px-4 py-3 text-sm">
+          <span className="text-luna-warning">
+            The saved folder is unavailable. Choose another folder to continue.
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => void navigation.chooseAndOpenFolder("folders")}
+          >
+            Choose folder
+          </Button>
+        </div>
+      )}
+      {content}
+    </AppShell>
   );
 }
 

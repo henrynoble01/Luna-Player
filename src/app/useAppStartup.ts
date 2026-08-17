@@ -1,42 +1,36 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useAtomValue, useSetAtom } from "jotai";
 
 import {
   getDefaultMediaFolder,
   listDirectory,
-  normalizeCommandError,
   startLibraryScan,
 } from "../services/tauriApi";
-import type { AppSettings, CommandError } from "../types";
+import {
+  acceptSettingsAtom,
+  currentFolderAtom,
+  persistSettingsAtom,
+  refreshCompletedMediaAtom,
+  reportCommandErrorAtom,
+  staleFolderAtom,
+  startupLoadingAtom,
+} from "./state/appAtoms";
 import { directoryOptions } from "./appConstants";
 import { loadAppSettings } from "./useAppSettings";
 
-export interface UseAppStartupOptions {
-  acceptSettings: (settings: AppSettings) => void;
-  persistSettings: (settings: AppSettings) => Promise<void>;
-  refreshCompletedMedia: () => Promise<void>;
-  onError: (error: CommandError) => void;
-}
-
-export interface AppStartupController {
-  currentFolder: string | null;
-  staleFolder: string | null;
-  startupLoading: boolean;
-  setCurrentFolder: (path: string | null) => void;
-  clearStaleFolder: () => void;
-}
-
-export function useAppStartup({
-  acceptSettings,
-  persistSettings,
-  refreshCompletedMedia,
-  onError,
-}: UseAppStartupOptions): AppStartupController {
-  const [currentFolder, setCurrentFolder] = useState<string | null>(null);
-  const [staleFolder, setStaleFolder] = useState<string | null>(null);
-  const [startupLoading, setStartupLoading] = useState(true);
+export function useAppStartup(): void {
+  const startupLoading = useAtomValue(startupLoadingAtom);
+  const acceptSettings = useSetAtom(acceptSettingsAtom);
+  const setCurrentFolder = useSetAtom(currentFolderAtom);
+  const setStaleFolder = useSetAtom(staleFolderAtom);
+  const setStartupLoading = useSetAtom(startupLoadingAtom);
+  const persistSettings = useSetAtom(persistSettingsAtom);
+  const refreshCompletedMedia = useSetAtom(refreshCompletedMediaAtom);
+  const reportCommandError = useSetAtom(reportCommandErrorAtom);
 
   useEffect(() => {
     let cancelled = false;
+    setStartupLoading(true);
 
     const restore = async () => {
       try {
@@ -69,7 +63,7 @@ export function useAppStartup({
               try {
                 await persistSettings(nextSettings);
               } catch (error: unknown) {
-                if (!cancelled) onError(normalizeCommandError(error));
+                if (!cancelled) reportCommandError(error);
               }
             }
           } catch {
@@ -77,7 +71,7 @@ export function useAppStartup({
           }
         }
       } catch (error: unknown) {
-        if (!cancelled) onError(normalizeCommandError(error));
+        if (!cancelled) reportCommandError(error);
       } finally {
         if (!cancelled) setStartupLoading(false);
       }
@@ -87,23 +81,11 @@ export function useAppStartup({
     return () => {
       cancelled = true;
     };
-  }, [acceptSettings, onError, persistSettings]);
+  }, [acceptSettings, persistSettings, reportCommandError, setCurrentFolder, setStartupLoading, setStaleFolder]);
 
   useEffect(() => {
     if (startupLoading) return;
     void startLibraryScan().catch(() => undefined);
     void refreshCompletedMedia();
   }, [refreshCompletedMedia, startupLoading]);
-
-  const clearStaleFolder = useCallback(() => {
-    setStaleFolder(null);
-  }, []);
-
-  return {
-    currentFolder,
-    staleFolder,
-    startupLoading,
-    setCurrentFolder,
-    clearStaleFolder,
-  };
 }

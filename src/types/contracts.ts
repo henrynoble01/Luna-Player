@@ -44,7 +44,7 @@ export interface FolderItem {
   name: string;
   canonicalPath: string;
   modifiedAt: string | null;
-  /** Optional catalog count used by virtual folders in the global Videos view. */
+  /** Optional catalog count used by virtual folders in the global Library view. */
   mediaCount?: number;
 }
 
@@ -272,4 +272,4 @@ export interface AppSettings {
   theme: Theme;
 }
 
-export type NavigationRoute = "home" | "videos" | "folders" | "history" | "settings";
+export type NavigationRoute = "home" | "library" | "folders" | "history" | "settings";
