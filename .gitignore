@@ -26,6 +26,7 @@ dist-ssr
 # Locally generated Windows release validation evidence
 artifacts/windows-validation/
 artifacts/windows-validation-smoke*/
+docs/
 
 # Provisioned native playback runtime. libmpv.lock.json pins the release and is
 # committed; the binary itself is fetched by scripts/windows/Get-LibmpvRuntime.ps1.

@@ -44,5 +44,3 @@ source control; release packaging must provide it under
 `src-tauri/resources/playback/` with `native-runtime.json`. If it is absent,
 the app uses the bounded WebView2 compatibility fallback and reports that
 status in the player.
-
-Implementation plans and agent ownership boundaries are in `docs/agent-plans/`.
