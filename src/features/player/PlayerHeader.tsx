@@ -1,4 +1,4 @@
-import { formatDisplayPath, getMediaParentPath } from "./playerFormatters";
+import type { ReactNode } from "react";
 import { PlayerIcon } from "./PlayerIcon";
 import type { PlayerMedia } from "./playerTypes";
 
@@ -6,13 +6,12 @@ export interface PlayerHeaderProps {
   media: PlayerMedia;
   onClose: () => void;
   isFullscreen?: boolean;
+  actions?: ReactNode;
 }
 
 export function PlayerHeader(
-  { media, onClose, isFullscreen = false }: PlayerHeaderProps,
+  { media, onClose, actions }: PlayerHeaderProps,
 ) {
-  const parentPath = getMediaParentPath(media);
-  const displayPath = formatDisplayPath(media.canonicalPath);
 
   return (
     <header className="lp-player-header">
@@ -33,20 +32,8 @@ export function PlayerHeader(
         >
           {media.fileName}
         </h1>
-        <p
-          className="lp-player-parent-path"
-          title={parentPath || displayPath}
-          aria-label={parentPath || displayPath}
-        >
-          {parentPath || displayPath}
-        </p>
       </div>
-      <span
-        className="lp-player-header-mode"
-        aria-label={isFullscreen ? "Fullscreen mode" : "Player mode"}
-      >
-        {isFullscreen ? "Fullscreen" : "Player"}
-      </span>
+      <div className="lp-player-header-actions">{actions}</div>
     </header>
   );
 }

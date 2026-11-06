@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Packaging build: provision the pinned libmpv runtime, then bundle.
+    Packaging build: provision libmpv, FFmpeg and FFprobe, then bundle.
 
 .DESCRIPTION
     Runs Get-LibmpvRuntime.ps1 in -Frozen mode so an unpinned lockfile or a
@@ -21,6 +21,11 @@ $ErrorActionPreference = "Stop"
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 
 & (Join-Path $PSScriptRoot "Get-LibmpvRuntime.ps1") -Frozen
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+& (Join-Path $PSScriptRoot "Get-MediaTools.ps1")
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

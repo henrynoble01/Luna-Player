@@ -10,6 +10,9 @@ mod identity;
 mod metadata;
 mod models;
 mod paths;
+mod recycle;
+#[cfg(windows)]
+mod recycle_sink;
 mod scanner;
 mod watch;
 
@@ -19,3 +22,4 @@ pub use metadata::{read_media_metadata_with_probe, FfprobeMediaProbe};
 pub use models::{DirectoryOptions, MediaItem};
 pub(crate) use scanner::{directory_fingerprint, scan_directory_with_probe};
 pub(crate) use watch::DirectoryWatchers;
+pub(crate) use recycle::recycle_media;

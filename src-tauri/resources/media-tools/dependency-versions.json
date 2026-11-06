@@ -1,0 +1,64 @@
+{
+  "package": "n9.0.2-39-g7adfbe40dc-20261031",
+  "linkage": "shared",
+  "releaseUrl": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59",
+  "archiveSha256": "1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
+  "provenance": "Core library versions and configuration read from the checksum-verified binaries. Exact external dependency versions are not reported by this archive; the immutable aggregate artifact and release-tagged build recipes identify the dependency set.",
+  "components": [
+    {
+      "name": "libavutil",
+      "version": "61.1.102",
+      "license": "GPL-3.0-or-later (configured FFmpeg build)",
+      "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+    },
+    {
+      "name": "libavcodec",
+      "version": "63.1.102",
+      "license": "GPL-3.0-or-later (configured FFmpeg build)",
+      "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+    },
+    {
+      "name": "libavformat",
+      "version": "63.1.102",
+      "license": "GPL-3.0-or-later (configured FFmpeg build)",
+      "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+    },
+    {
+      "name": "libavdevice",
+      "version": "63.1.102",
+      "license": "GPL-3.0-or-later (configured FFmpeg build)",
+      "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+    },
+    {
+      "name": "libavfilter",
+      "version": "12.1.102",
+      "license": "GPL-3.0-or-later (configured FFmpeg build)",
+      "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+    },
+    {
+      "name": "libswscale",
+      "version": "10.1.102",
+      "license": "GPL-3.0-or-later (configured FFmpeg build)",
+      "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+    },
+    {
+      "name": "libswresample",
+      "version": "7.1.102",
+      "license": "GPL-3.0-or-later (configured FFmpeg build)",
+      "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+    },
+    {
+      "name": "BtbN external dependencies linked into the shared FFmpeg DLLs",
+      "version": "autobuild-2026-10-31-12-59 / 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
+      "license": "GPL-3.0-or-later (aggregate build; individual upstream licenses remain applicable)",
+      "source": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59/scripts.d"
+    },
+    {
+      "name": "Windows system runtime",
+      "version": "Windows 10/11 x64",
+      "license": "Microsoft Windows system components (provided by the OS)",
+      "source": "Windows installation; not redistributed with this package"
+    }
+  ],
+  "configuration": "configuration: --prefix=/ffbuild/prefix --pkg-config-flags=--static --pkg-config=pkg-config --cross-prefix=x86_64-w64-mingw32- --arch=x86_64 --target-os=mingw32 --enable-gpl --enable-version3 --disable-debug --enable-shared --disable-static --disable-w32threads --enable-pthreads --enable-iconv --enable-zlib --enable-libxml2 --enable-libvmaf --disable-libxcb --disable-xlib --enable-fontconfig --enable-libharfbuzz --enable-libfreetype --enable-libfribidi --enable-lcms2 --enable-vulkan --enable-libdav1d --enable-libvorbis --enable-librav1e --enable-librsvg --disable-libpulse --enable-gmp --enable-lzma --enable-liblcevc-dec --enable-opencl --enable-amf --enable-libaom --enable-avisynth --enable-chromaprint --enable-libdavs2 --enable-libdvdread --enable-libdvdnav --disable-libfdk-aac --enable-ffnvcodec --enable-cuda-llvm --enable-frei0r --enable-libgme --enable-libkvazaar --enable-libaribb24 --enable-libaribcaption --enable-libass --enable-libbluray --enable-libjxl --enable-libmp3lame --enable-libopus --enable-libplacebo --enable-librist --enable-libssh --enable-libtheora --enable-libvpx --enable-libwebp --enable-libzmq --enable-lv2 --enable-libvpl --enable-openal --enable-liboapv --enable-libopencore-amrnb --enable-libopencore-amrwb --enable-libopenh264 --enable-libopenjpeg --enable-libopenmpt --enable-librubberband --enable-schannel --enable-sdl2 --enable-libsnappy --enable-libsoxr --enable-libsrt --enable-libsvtav1 --enable-libtwolame --enable-libuavs3d --disable-libdrm --enable-vaapi --enable-vapoursynth --enable-libvidstab --enable-libvvenc --disable-whisper --enable-libx264 --enable-libx265 --enable-libxavs2 --enable-libxvid --enable-libzimg --enable-libzvbi --extra-cflags=-DLIBTWOLAME_STATIC --extra-cxxflags= --extra-libs=-lgomp --extra-ldflags=-pthread --extra-ldexeflags= --cc=x86_64-w64-mingw32-gcc --cxx=x86_64-w64-mingw32-g++ --ar=x86_64-w64-mingw32-gcc-ar --ranlib=x86_64-w64-mingw32-gcc-ranlib --nm=x86_64-w64-mingw32-gcc-nm --extra-version=20261031"
+}

@@ -94,11 +94,11 @@ export function FolderGrid({
     <section aria-labelledby="library-folders-heading" className="space-y-2">
       <div className="flex items-center justify-between gap-3">
         <h2
-          className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--luna-muted)]"
+          className="text-xs font-semibold uppercase tracking-[0.14em] text-luna-muted"
           id="library-folders-heading"
         >
           Folders{" "}
-          <span className="font-normal text-[var(--luna-subtle)]">
+          <span className="font-normal text-luna-dim">
             ({folders.length})
           </span>
         </h2>
@@ -106,8 +106,8 @@ export function FolderGrid({
       <div
         aria-label="Folders in this directory"
         className={scrollRootRef
-          ? "min-h-[10rem]"
-          : "h-[min(52vh,34rem)] min-h-[10rem] overflow-auto rounded-2xl border border-[var(--luna-border)] bg-[var(--luna-surface)] p-2"}
+          ? "min-h-40"
+          : "h-[min(52vh,34rem)] min-h-40 overflow-auto rounded-2xl border border-luna-border bg-luna-surface p-2"}
         ref={scrollRootRef ? undefined : localScrollRef}
         role="region"
       >

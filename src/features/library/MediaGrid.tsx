@@ -1,13 +1,14 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Density, MediaItem, ViewMode } from "../../types";
-import { MediaCard } from "./MediaCard";
+import { MediaCard, type MediaCardInteractions } from "./MediaCard";
 import { LibraryIcon } from "./libraryIcons";
 import type { MediaGroup } from "./mediaGrouping";
+import { formatDisplayPath } from "./libraryFormatters";
 import type { ThumbnailState } from "./libraryTypes";
 import { useScrollMargin } from "./useScrollMargin";
 
-export interface MediaGridProps {
+export interface MediaGridProps extends MediaCardInteractions {
   media: MediaItem[];
   viewMode: ViewMode;
   density: Density;
@@ -18,6 +19,8 @@ export interface MediaGridProps {
   onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
   completedMediaIds?: ReadonlySet<string>;
+  selectedMediaIds?: ReadonlySet<string>;
+  fillAvailableHeight?: boolean;
 }
 
 function useElementWidth(ref: RefObject<HTMLDivElement | null>): number {
@@ -44,19 +47,13 @@ function columnCount(
   density: Density,
   thumbnailSize: number,
 ): number {
-  const minimumCardWidth = density === "compact"
-    ? 152
-    : density === "large"
-    ? 256
-    : 204;
+  const minimumCardWidth =
+    density === "compact" ? 152 : density === "large" ? 256 : 204;
   const requestedWidth = Number.isFinite(thumbnailSize)
     ? Math.max(96, thumbnailSize)
     : minimumCardWidth;
   const cardWidth = Math.max(minimumCardWidth, requestedWidth);
-  return Math.max(
-    1,
-    Math.floor(Math.max(width, cardWidth) / cardWidth),
-  );
+  return Math.max(1, Math.floor(Math.max(width, cardWidth) / cardWidth));
 }
 
 function rowEstimate(density: Density): number {
@@ -87,7 +84,9 @@ function buildRows(
   }
 
   return groups.flatMap((group) => {
-    const rows: GridRow[] = [{ type: "group", key: `group-${group.key}`, group }];
+    const rows: GridRow[] = [
+      { type: "group", key: `group-${group.key}`, group },
+    ];
     for (let index = 0; index < group.media.length; index += columns) {
       rows.push({
         type: "media",
@@ -110,6 +109,11 @@ export function MediaGrid({
   onRequestThumbnail,
   getThumbnailState,
   completedMediaIds,
+  selectedMediaIds,
+  fillAvailableHeight = false,
+  selectionMode,
+  onToggleSelection,
+  onContextMenu,
 }: MediaGridProps) {
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -125,9 +129,8 @@ export function MediaGrid({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     scrollMargin,
-    estimateSize: (index) => rows[index]?.type === "group"
-      ? 58
-      : rowEstimate(density),
+    estimateSize: (index) =>
+      rows[index]?.type === "group" ? 58 : rowEstimate(density),
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 8,
   });
@@ -141,30 +144,40 @@ export function MediaGrid({
   const virtualRows = virtualizer.getVirtualItems();
 
   return (
-    <section aria-labelledby="library-media-heading" className="space-y-2">
-      <div className="flex items-center justify-between gap-3">
+    <section
+      aria-labelledby='library-media-heading'
+      className={
+        fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"
+      }
+    >
+      <div className='flex shrink-0 items-center justify-between gap-3'>
         <h2
-          className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--luna-muted)]"
-          id="library-media-heading"
+          className='text-xs font-semibold uppercase tracking-[0.14em] text-luna-muted'
+          id='library-media-heading'
         >
           Media{" "}
-          <span className="font-normal text-[var(--luna-subtle)]">
+          <span className='font-normal text-luna-dim'>
             ({media.length})
           </span>
         </h2>
       </div>
       <div
-        aria-label="Media in this directory"
-        className={scrollRootRef
-          ? "min-h-[14rem]"
-          : "h-[min(64vh,46rem)] min-h-[14rem] overflow-auto rounded-2xl border border-[var(--luna-border)] bg-[var(--luna-bg)] p-2"}
+        aria-label='Media in this directory'
+        className={
+          scrollRootRef
+            ? "min-h-56"
+            : (fillAvailableHeight
+                ? "min-h-0 flex-1"
+                : "h-[min(64vh,46rem)] min-h-56") +
+              " overflow-auto rounded-2xl border border-luna-border bg-luna-canvas p-2"
+        }
         ref={scrollRootRef ? undefined : localScrollRef}
-        role="region"
+        role='region'
       >
         <div
           ref={contentRef}
-          className="relative"
-          role="list"
+          className='relative'
+          role='list'
           style={{ height: virtualizer.getTotalSize() }}
         >
           {virtualRows.map((row) => {
@@ -173,55 +186,69 @@ export function MediaGrid({
 
             return (
               <div
-                className="absolute left-0 top-0 w-full px-1 pb-3"
+                className='absolute left-0 top-0 w-full px-1 pb-3'
                 data-index={row.index}
                 key={row.key}
-                role="listitem"
+                role='listitem'
                 ref={virtualizer.measureElement}
-                style={{ transform: "translateY(" + String(row.start - virtualizer.options.scrollMargin) + "px)" }}
+                style={{
+                  transform:
+                    "translateY(" +
+                    String(row.start - virtualizer.options.scrollMargin) +
+                    "px)",
+                }}
               >
-                {content.type === "group"
-                  ? (
-                    <div className="flex items-center gap-2 px-1 pb-2 pt-1">
-                      <span className="text-[var(--luna-accent)]" aria-hidden="true">
-                        <LibraryIcon name="folder" size={17} />
-                      </span>
-                      <div className="min-w-0">
-                        <h3
-                          className="truncate text-sm font-semibold text-[var(--luna-text)]"
-                          title={content.group.folderPath ?? content.group.folderName}
-                        >
-                          {content.group.folderName}
-                        </h3>
-                        <p className="truncate text-xs text-[var(--luna-muted)]">
-                          {content.group.folderPath ?? "Folder unavailable"} · {content.group.media.length} {content.group.media.length === 1 ? "video" : "videos"}
-                        </p>
-                      </div>
-                    </div>
-                  )
-                  : (
-                    <div
-                      className="grid gap-3"
-                      style={{
-                        gridTemplateColumns: "repeat(" + String(columns) +
-                          ", minmax(0, 1fr))",
-                      }}
+                {content.type === "group" ? (
+                  <div className='flex items-center gap-2 px-1 pb-2 pt-1'>
+                    <span
+                      className='text-luna-accent'
+                      aria-hidden='true'
                     >
-                      {content.media.map((item) => (
-                        <MediaCard
-                          density={density}
-                          key={item.id}
-                          media={item}
-                          onOpen={onOpenMedia}
-                          onRequestThumbnail={onRequestThumbnail}
-                          scrollRootRef={scrollRef}
-                          thumbnailState={getThumbnailState(item)}
-                          completed={completedMediaIds?.has(item.id)}
-                          viewMode={viewMode}
-                        />
-                      ))}
+                      <LibraryIcon name='folder' size={17} />
+                    </span>
+                    <div className='min-w-0'>
+                      <h3
+                        className='truncate text-sm font-semibold text-luna-text'
+                        title={content.group.folderName}
+                      >
+                        {content.group.folderName}
+                      </h3>
+                      <p className='truncate text-xs text-luna-muted'>
+                        {(content.group.folderPath
+                          ? formatDisplayPath(content.group.folderPath)
+                          : null) ?? "Folder unavailable"}{" "}
+                        · {content.group.media.length}{" "}
+                        {content.group.media.length === 1 ? "video" : "videos"}
+                      </p>
                     </div>
-                  )}
+                  </div>
+                ) : (
+                  <div
+                    className='grid gap-3'
+                    style={{
+                      gridTemplateColumns:
+                        "repeat(" + String(columns) + ", minmax(0, 1fr))",
+                    }}
+                  >
+                    {content.media.map((item) => (
+                      <MediaCard
+                        density={density}
+                        key={item.id}
+                        media={item}
+                        onOpen={onOpenMedia}
+                        onRequestThumbnail={onRequestThumbnail}
+                        scrollRootRef={scrollRef}
+                        thumbnailState={getThumbnailState(item)}
+                        completed={completedMediaIds?.has(item.id)}
+                        selected={selectedMediaIds?.has(item.id)}
+                        selectionMode={selectionMode}
+                        onToggleSelection={onToggleSelection}
+                        onContextMenu={onContextMenu}
+                        viewMode={viewMode}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}

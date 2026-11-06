@@ -4,17 +4,30 @@ import {
   formatBytes,
   formatDate,
   formatDuration,
-  formatResolution,
 } from "./libraryFormatters";
 import { LibraryIcon } from "./libraryIcons";
 import type { ThumbnailState } from "./libraryTypes";
+import { Check } from "lucide-react";
+
+export interface MediaMenuTarget {
+  media: MediaItem;
+  x: number;
+  y: number;
+  trigger: HTMLButtonElement;
+}
+
+export interface MediaCardInteractions {
+  selectionMode?: boolean;
+  onToggleSelection?: (media: MediaItem) => void;
+  onContextMenu?: (target: MediaMenuTarget) => void;
+}
 
 export interface MediaResumeState {
   positionMs: number;
   durationMs: number;
 }
 
-export interface MediaCardProps {
+export interface MediaCardProps extends MediaCardInteractions {
   media: MediaItem;
   viewMode?: ViewMode;
   density?: Density;
@@ -24,6 +37,7 @@ export interface MediaCardProps {
   onOpen: (media: MediaItem) => void;
   resume?: MediaResumeState | null;
   completed?: boolean;
+  selected?: boolean;
 }
 
 function mediaKindLabel(media: MediaItem): string {
@@ -33,10 +47,9 @@ function mediaKindLabel(media: MediaItem): string {
 function metadataLabel(media: MediaItem): string {
   return [
     mediaKindLabel(media),
-    formatResolution(media.width, media.height),
     formatBytes(media.sizeBytes),
     media.mediaType === "video" ? formatDuration(media.durationMs) : null,
-    formatDate(media.modifiedAt),
+    formatDate(media.modifiedAt, false),
     media.available ? null : "File unavailable",
   ]
     .filter((value): value is string => value !== null)
@@ -57,7 +70,7 @@ function thumbnailClass(viewMode: ViewMode, density: Density): string {
     return "h-16 w-28 shrink-0";
   }
   if (density === "compact") return "aspect-video";
-  if (density === "large") return "aspect-[4/3]";
+  if (density === "large") return "aspect-4/3";
   return "aspect-video";
 }
 
@@ -77,10 +90,45 @@ export function MediaCard({
   onOpen,
   resume = null,
   completed = false,
+  selected = false,
+  selectionMode = false,
+  onToggleSelection,
+  onContextMenu,
 }: MediaCardProps) {
   const cardRef = useRef<HTMLButtonElement>(null);
   const label = media.fileName + ", " + metadataLabel(media);
   const isCompletedVideo = completed && media.mediaType === "video";
+  const interactionProps = {
+    "aria-pressed": selectionMode ? selected : undefined,
+    "aria-haspopup": onContextMenu ? "menu" as const : undefined,
+    onClick: () => {
+      if (selectionMode) onToggleSelection?.(media);
+      else if (media.available) onOpen(media);
+    },
+    onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (!onContextMenu) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const trigger = event.currentTarget;
+      trigger.focus();
+      const bounds = trigger.getBoundingClientRect();
+      onContextMenu({ media, trigger, x: event.clientX || bounds.left + 12, y: event.clientY || bounds.top + 12 });
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (!onContextMenu || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+      event.preventDefault();
+      const trigger = event.currentTarget;
+      const bounds = trigger.getBoundingClientRect();
+      onContextMenu({ media, trigger, x: bounds.left + 12, y: bounds.top + 12 });
+    },
+  };
+  const selectionIndicator = selectionMode ? (
+    <span aria-hidden="true" className={"absolute left-2 top-2 z-10 flex size-5 items-center justify-center rounded-md border shadow-sm " +
+      (selected ? "border-luna-accent bg-luna-accent text-black" : "border-white/70 bg-black/60")}>
+      {selected && <Check size={14} strokeWidth={3} />}
+    </span>
+  ) : null;
+  const selectionClass = selected ? " ring-2 ring-inset ring-luna-accent" : "";
 
   useEffect(() => {
     const element = cardRef.current;
@@ -126,30 +174,29 @@ export function MediaCard({
   const showThumbnail = thumbnailState.status === "ready" &&
     Boolean(thumbnailState.payload?.src);
   const placeholderClass =
-    "flex h-full w-full items-center justify-center text-[var(--luna-subtle)]" +
+    "flex h-full w-full items-center justify-center text-luna-dim" +
     (thumbnailState.status === "loading" ? " animate-pulse" : "");
 
   if (viewMode === "list") {
     return (
       <button
         aria-label={label}
-        aria-disabled={!media.available}
-        className={"group flex w-full items-center gap-3 rounded-xl border border-transparent px-2 py-2 text-left transition-colors hover:border-[var(--luna-border)] hover:bg-[var(--luna-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--luna-accent)] " +
+        aria-disabled={!media.available && !selectionMode}
+        className={"group flex w-full items-center gap-3 rounded-xl border border-transparent px-2 py-2 text-left transition-colors hover:border-luna-border hover:bg-luna-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent " +
           listCardClass(density) +
           (isCompletedVideo ? " opacity-60 grayscale-[.25] transition-[filter,opacity] hover:opacity-90 hover:grayscale-0" : "") +
-          (!media.available ? " cursor-not-allowed opacity-60" : "")}
+          (!media.available ? " cursor-not-allowed opacity-60" : "") + selectionClass}
         data-media-id={media.id}
-        onClick={() => {
-          if (media.available) onOpen(media);
-        }}
+        {...interactionProps}
         ref={cardRef}
-        title={media.canonicalPath}
+        title={media.fileName}
         type="button"
       >
         <span
           className={thumbnailClass(viewMode, density) +
-            " relative overflow-hidden rounded-lg bg-[var(--luna-bg)]"}
+            " relative overflow-hidden rounded-lg bg-luna-canvas"}
         >
+          {selectionIndicator}
           {showThumbnail
             ? (
               <img
@@ -180,14 +227,12 @@ export function MediaCard({
             : null}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-[var(--luna-text)]">
+          <span className="block truncate text-sm font-medium text-luna-text">
             {media.fileName}
           </span>
-          <span className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-[var(--luna-muted)]">
-            <span>{mediaKindLabel(media)}</span>
-            <span>{formatResolution(media.width, media.height)}</span>
+          <span className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-luna-muted">
             <span>{formatBytes(media.sizeBytes)}</span>
-            <span>{formatDate(media.modifiedAt)}</span>
+            <span>{formatDate(media.modifiedAt, false)}</span>
           </span>
         </span>
         {media.available
@@ -195,11 +240,11 @@ export function MediaCard({
             <LibraryIcon
               name="chevron-right"
               size={17}
-              className="shrink-0 text-[var(--luna-subtle)]"
+              className="shrink-0 text-luna-dim"
             />
           )
           : (
-            <span className="shrink-0 rounded-md bg-[var(--luna-warning)]/10 px-2 py-1 text-xs text-[var(--luna-warning)]">
+            <span className="shrink-0 rounded-md bg-luna-warning/10 px-2 py-1 text-xs text-luna-warning">
               Missing
             </span>
           )}
@@ -210,22 +255,21 @@ export function MediaCard({
   return (
     <button
       aria-label={label}
-      aria-disabled={!media.available}
-      className={"group flex w-full flex-col overflow-hidden rounded-2xl border border-[var(--luna-border)] bg-[var(--luna-surface)] text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--luna-accent)]/40 hover:bg-[var(--luna-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--luna-accent)]" +
+      aria-disabled={!media.available && !selectionMode}
+      className={"group flex w-full flex-col overflow-hidden rounded-2xl border border-luna-border bg-luna-surface text-left shadow-sm transition hover:-translate-y-0.5 hover:border-luna-accent/40 hover:bg-luna-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent" +
         (isCompletedVideo ? " opacity-60 grayscale-[.25] transition-[filter,opacity] hover:opacity-90 hover:grayscale-0" : "") +
-        (!media.available ? " cursor-not-allowed opacity-60" : "")}
+        (!media.available ? " cursor-not-allowed opacity-60" : "") + selectionClass}
       data-media-id={media.id}
-      onClick={() => {
-        if (media.available) onOpen(media);
-      }}
+      {...interactionProps}
       ref={cardRef}
-      title={media.canonicalPath}
+      title={media.fileName}
       type="button"
     >
       <span
         className={thumbnailClass(viewMode, density) +
-          " relative block w-full overflow-hidden bg-[var(--luna-bg)]"}
+          " relative block w-full overflow-hidden bg-luna-canvas"}
       >
+        {selectionIndicator}
         {showThumbnail
           ? (
             <img
@@ -247,9 +291,6 @@ export function MediaCard({
               />
             </span>
           )}
-        <span className="absolute left-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-white">
-          {mediaKindLabel(media)}
-        </span>
         {media.mediaType === "video" && media.durationMs !== null
           ? (
             <span className="absolute bottom-2 right-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
@@ -259,20 +300,19 @@ export function MediaCard({
           : null}
         {!media.available
           ? (
-            <span className="absolute inset-x-2 bottom-2 rounded bg-[var(--luna-error)]/85 px-2 py-1 text-center text-[10px] font-medium text-white">
+            <span className="absolute inset-x-2 bottom-2 rounded bg-luna-error/85 px-2 py-1 text-center text-[10px] font-medium text-white">
               File unavailable
             </span>
           )
           : null}
       </span>
       <span className="min-w-0 space-y-2 p-3">
-        <span className="block truncate text-sm font-semibold text-[var(--luna-text)]">
+        <span className="block truncate text-sm font-semibold text-luna-text">
           {media.fileName}
         </span>
-        <span className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-[var(--luna-muted)]">
-          <span>{formatResolution(media.width, media.height)}</span>
+        <span className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-luna-muted">
           <span>{formatBytes(media.sizeBytes)}</span>
-          <span>{formatDate(media.modifiedAt)}</span>
+          <span>{formatDate(media.modifiedAt, false)}</span>
         </span>
         {hasResume
           ? (
@@ -282,11 +322,11 @@ export function MediaCard({
               aria-valuemax={100}
               aria-valuemin={0}
               aria-valuenow={resumePercent}
-              className="block h-1 overflow-hidden rounded-full bg-[var(--luna-border)]"
+              className="block h-1 overflow-hidden rounded-full bg-luna-border"
               role="progressbar"
             >
               <span
-                className="block h-full rounded-full bg-[var(--luna-accent)]"
+                className="block h-full rounded-full bg-luna-accent"
                 style={{ width: String(resumePercent) + "%" }}
               />
             </span>

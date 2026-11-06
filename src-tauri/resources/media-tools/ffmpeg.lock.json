@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "version": "n9.0.2-39-g7adfbe40dc-20261031",
+  "architecture": "x86_64",
+  "linkage": "shared",
+  "asset": "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
+  "directory": "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0",
+  "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
+  "releaseUrl": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59",
+  "checksumUrl": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/checksums.sha256",
+  "archiveSha256": "1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
+  "sourceCommit": "7adfbe40dc",
+  "files": [
+    {
+      "path": "ffmpeg.exe",
+      "archivePath": "bin/ffmpeg.exe",
+      "sha256": "e808e7afdf013284a8541d798251bf644ccba9da19cbb70dc5d2618dee17a534"
+    },
+    {
+      "path": "ffprobe.exe",
+      "archivePath": "bin/ffprobe.exe",
+      "sha256": "18cc6c871af2494a4d917674327ebf31b48d113982b1c772bab13c0a292c2bca"
+    },
+    {
+      "path": "avcodec-63.dll",
+      "archivePath": "bin/avcodec-63.dll",
+      "sha256": "d1a06c0e117fd11ec11449aa2ca1c3d3970825b5c5e04da818e291c648237e0e"
+    },
+    {
+      "path": "avdevice-63.dll",
+      "archivePath": "bin/avdevice-63.dll",
+      "sha256": "4e1a08a8fd03ac3fd1861048485c954dbccea2809b9e8f2416867934acaef7e5"
+    },
+    {
+      "path": "avfilter-12.dll",
+      "archivePath": "bin/avfilter-12.dll",
+      "sha256": "2f815a0430505d8c55f9b4a702c0e8fcc6e01f3348ff4b873963a6e8f680506b"
+    },
+    {
+      "path": "avformat-63.dll",
+      "archivePath": "bin/avformat-63.dll",
+      "sha256": "54d31f2ba5fb53689635f876f188c3f82dd5493d9b5adb54b555ef029f5e3374"
+    },
+    {
+      "path": "avutil-61.dll",
+      "archivePath": "bin/avutil-61.dll",
+      "sha256": "87fd34e22aab2d2f8abc5b1b819e97f58fd817eb6cf92a2ea55cd25f4e7f7f13"
+    },
+    {
+      "path": "swresample-7.dll",
+      "archivePath": "bin/swresample-7.dll",
+      "sha256": "43a5ea4395a47967b57b82e7f28a0c29d4f48f413d0bd6998dcd5c00113d7ec3"
+    },
+    {
+      "path": "swscale-10.dll",
+      "archivePath": "bin/swscale-10.dll",
+      "sha256": "1a60407f390640666c75eee0cdbfbf7a32a2d5d37aac7a88d51eb3dc22f8048d"
+    },
+    {
+      "path": "licenses/FFmpeg.GPL-3.0.txt",
+      "archivePath": "LICENSE.txt",
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+// Build-time validation utility; an example target keeps it out of installers.
 use std::path::PathBuf;
 use std::process::ExitCode;
 

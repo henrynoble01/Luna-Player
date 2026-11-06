@@ -13,6 +13,7 @@
     "runtime:libmpv": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Get-LibmpvRuntime.ps1",
     "runtime:libmpv:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Get-LibmpvRuntime.ps1 -Update",
     "runtime:libmpv:frozen": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Get-LibmpvRuntime.ps1 -Frozen",
+    "runtime:media-tools": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Get-MediaTools.ps1",
     "tauri": "tauri",
     "tauri:dev": "npm run runtime:libmpv && tauri dev",
     "tauri:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Build-Release.ps1"

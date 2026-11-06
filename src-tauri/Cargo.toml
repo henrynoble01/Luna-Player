@@ -33,3 +33,21 @@ serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.61"
+
+# Reduce release size while retaining normal panic unwinding and recovery.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = "debuginfo"
+
+[profile.dev]
+debug = "line-tables-only" # Keeps stack traces/line numbers but drops heavy variable metadata
+incremental = false
+
+[profile.dev.package."*"]
+debug = false # Disables debug info for external dependencies you aren't actively stepping through -tables-only"

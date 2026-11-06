@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { HtmlVideoFallback } from "./HtmlVideoFallback";
 import type {
@@ -8,14 +8,14 @@ import type {
   PlayerPlaybackStatus,
   PlaybackSurfaceBounds,
 } from "./playerTypes";
-import { formatDisplayPath, formatStatus } from "./playerFormatters";
+import { formatDisplayPath, formatDuration } from "./playerFormatters";
+import type { VideoSizingMode } from "../../types";
 
 export interface PlaybackSurfaceProps {
   /** Media identity/reference only; no arbitrary filesystem URL is required. */
   media: PlayerMedia;
   status: PlayerPlaybackStatus;
   positionMs: number;
-  durationMs: number;
   seekRevision: number;
   volume: number;
   speed: number;
@@ -24,16 +24,18 @@ export interface PlaybackSurfaceProps {
   /** App-owned compatibility source. Omit this when native playback owns the surface. */
   fallbackSource?: string;
   onTogglePlayback?: () => void;
+  onHideControls?: () => void;
+  isFullscreen?: boolean;
   onPlaybackEvent?: (event: PlaybackEvent) => void;
   onResize?: (bounds: PlaybackSurfaceBounds) => void;
   onErrorAction?: () => void;
+  sizingMode?: VideoSizingMode;
 }
 
 export function PlaybackSurface({
   media,
   status,
   positionMs,
-  durationMs,
   seekRevision,
   volume,
   speed,
@@ -41,12 +43,24 @@ export function PlaybackSurface({
   error,
   fallbackSource,
   onTogglePlayback,
+  onHideControls,
+  isFullscreen = false,
   onPlaybackEvent,
   onResize,
   onErrorAction,
+  sizingMode = "fit",
 }: PlaybackSurfaceProps) {
   const isBusy = status === "loading" || status === "buffering";
   const frameRef = useRef<HTMLDivElement>(null);
+  const [showLoading, setShowLoading] = useState(false);
+
+  useEffect(() => {
+    setShowLoading(false);
+    if (!isBusy) return;
+    // Short opens and brief buffer events should not flash a loading badge.
+    const timer = setTimeout(() => setShowLoading(true), 350);
+    return () => clearTimeout(timer);
+  }, [isBusy, media.id]);
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -84,6 +98,7 @@ export function PlaybackSurface({
       className="lp-player-surface"
       aria-label={`${media.fileName} playback surface`}
       data-playback-status={status}
+      data-sizing-mode={sizingMode}
     >
       <div ref={frameRef} className="lp-player-surface-frame">
         {fallbackSource
@@ -97,24 +112,44 @@ export function PlaybackSurface({
               volume={volume}
               speed={speed}
               onTogglePlayback={onTogglePlayback}
+              onHideControls={onHideControls}
+              isFullscreen={isFullscreen}
               onPlaybackEvent={onPlaybackEvent}
             />
           )
-          : <div className="lp-player-native-surface" aria-hidden="true" data-native-renderer="libmpv" />}
+          : (
+            <button
+              type="button"
+              className="lp-player-native-surface"
+              aria-label={isPlaying ? "Pause video" : "Play video"}
+              title={isFullscreen ? "Click to hide controls. Double-click or press Space to play/pause." : undefined}
+              onClick={(event) => {
+                // Keyboard/assistive activation retains the button's play action.
+                if (isFullscreen && event.detail > 0) onHideControls?.();
+                else onTogglePlayback?.();
+              }}
+              onDoubleClick={isFullscreen ? onTogglePlayback : undefined}
+              data-player-video
+              data-native-renderer="libmpv"
+            />
+          )}
 
-        {isBusy && (
+        {isBusy && showLoading && !error && (
           <div
             className="lp-player-surface-status"
             role="status"
             aria-live="polite"
+            data-player-overlay
           >
             <span className="lp-player-spinner" aria-hidden="true" />
-            <span>{formatStatus(status)}…</span>
+            <span>{status === "buffering" ? "Buffering…"
+              : positionMs > 0 ? `Resuming at ${formatDuration(positionMs)}…`
+              : "Opening video…"}</span>
           </div>
         )}
 
         {error && (
-          <div className="lp-player-surface-error" role="alert">
+          <div className="lp-player-surface-error" role="alert" data-player-overlay>
             <strong>Unable to play this file</strong>
             <p>{error.message}</p>
             {error.path && (
@@ -135,12 +170,6 @@ export function PlaybackSurface({
         )}
       </div>
 
-      <div className="lp-player-surface-meta" aria-live="polite">
-        <span>{formatStatus(status)}</span>
-        {durationMs > 0 && (
-          <span>{Math.round((positionMs / durationMs) * 100)}%</span>
-        )}
-      </div>
     </section>
   );
 }

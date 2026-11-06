@@ -5,6 +5,7 @@ import type {
   SortField,
 } from "../../types";
 import type { LibraryRouteContext } from "./libraryTypes";
+import { directFolderForMedia } from "./mediaGrouping";
 
 const nameCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -111,10 +112,11 @@ function compareEntries(
   return nameCollator.compare(entryPath(left), entryPath(right));
 }
 
-/** Returns whether an entry belongs in the current-directory result set. */
+/** Matches entry names, optionally including the folder displayed in Library. */
 export function entryMatchesQuery(
   entry: DirectoryEntry,
   query: string,
+  includeMediaFolderNames = false,
 ): boolean {
   const needle = normalizedQuery(query);
   if (!needle) return true;
@@ -123,7 +125,10 @@ export function entryMatchesQuery(
     ? entry.name
     : `${entry.media.fileName} ${entry.media.extension}`;
 
-  return normalizedQuery(haystack).includes(needle);
+  if (normalizedQuery(haystack).includes(needle)) return true;
+
+  return includeMediaFolderNames && entry.kind === "media" &&
+    normalizedQuery(directFolderForMedia(entry.media.canonicalPath).name).includes(needle);
 }
 
 /** Filters only the entries already returned for the current directory. */
@@ -132,6 +137,7 @@ export function filterDirectoryEntries(
   query: string,
   includeImages = true,
   routeContext: LibraryRouteContext = "folders",
+  includeMediaFolderNames = false,
 ): DirectoryEntry[] {
   return entries.filter((entry) => {
     if (routeContext === "videos" && entry.kind === "folder") return false;
@@ -142,7 +148,7 @@ export function filterDirectoryEntries(
     ) {
       return false;
     }
-    return entryMatchesQuery(entry, query);
+    return entryMatchesQuery(entry, query, includeMediaFolderNames);
   });
 }
 
@@ -191,6 +197,7 @@ export function selectVisibleDirectoryEntries(
     sortDirection: SortDirection;
     includeImages: boolean;
     routeContext?: LibraryRouteContext;
+    includeMediaFolderNames?: boolean;
   },
 ): DirectoryEntry[] {
   const filtered = filterDirectoryEntries(
@@ -198,6 +205,7 @@ export function selectVisibleDirectoryEntries(
     options.query,
     options.includeImages,
     options.routeContext,
+    options.includeMediaFolderNames,
   );
   const sorted = sortDirectoryEntries(
     filtered,

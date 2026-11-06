@@ -186,6 +186,15 @@ export function useLibraryController({
   }, [globalLibrary, initialFolderPath]);
 
   useEffect(() => {
+    if (!globalLibrary) return;
+
+    // Pick up moves/deletions made in Explorer while the app was in the background.
+    const refreshOnFocus = () => setReloadNonce((current) => current + 1);
+    window.addEventListener("focus", refreshOnFocus);
+    return () => window.removeEventListener("focus", refreshOnFocus);
+  }, [globalLibrary]);
+
+  useEffect(() => {
     let disposed = false;
     let unsubscribeMetadata: (() => void) | undefined;
     let unsubscribeThumbnail: (() => void) | undefined;
@@ -477,9 +486,10 @@ export function useLibraryController({
           sortDirection,
           includeImages: routeContext !== "videos",
           routeContext,
+          includeMediaFolderNames: globalLibrary,
         })
         : [],
-    [query, routeContext, snapshot, sortDirection, sortField],
+    [globalLibrary, query, routeContext, snapshot, sortDirection, sortField],
   );
 
   const playableMedia = useMemo(

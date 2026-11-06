@@ -24,6 +24,17 @@ pub struct MediaToolManifest {
     pub status: String,
     pub target: MediaToolTarget,
     pub tools: Vec<MediaToolRecord>,
+    /// Shared DLLs are validated once for the whole tool set. Static packages
+    /// from older manifests legitimately have no additional runtime files.
+    #[serde(default)]
+    pub runtime_files: Vec<MediaToolRuntimeFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaToolRuntimeFile {
+    pub path: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,7 +148,8 @@ impl MediaTools {
     pub fn from_packaged_resource_dir(
         resource_dir: impl AsRef<Path>,
     ) -> Result<Self, MediaToolsError> {
-        let resource_dir = resource_dir.as_ref();
+        let resource_root = media_tools_resource_root(resource_dir.as_ref());
+        let resource_dir = resource_root.as_path();
         let manifest_path = resource_dir
             .join(MEDIA_TOOLS_DIRECTORY)
             .join(MEDIA_TOOLS_MANIFEST);
@@ -209,6 +221,7 @@ impl MediaTools {
 
 fn resolve_tool(resource_dir: Option<&Path>, name: &str) -> PathBuf {
     if let Some(resource_dir) = resource_dir {
+        let resource_dir = media_tools_resource_root(resource_dir);
         for candidate in [
             resource_dir
                 .join(MEDIA_TOOLS_DIRECTORY)
@@ -227,6 +240,23 @@ fn resolve_tool(resource_dir: Option<&Path>, name: &str) -> PathBuf {
     } else {
         name.to_owned()
     })
+}
+
+/// Tauri's Windows resource directory is the executable directory. Our bundle
+/// preserves the source `resources/` prefix; validation scripts can also pass
+/// that resources directory directly. Prefer the direct layout when present,
+/// so an invalid direct manifest is never bypassed by a second copy.
+fn media_tools_resource_root(resource_dir: &Path) -> PathBuf {
+    if !resource_dir.join(MEDIA_TOOLS_DIRECTORY).is_dir()
+        && resource_dir
+            .join("resources")
+            .join(MEDIA_TOOLS_DIRECTORY)
+            .is_dir()
+    {
+        resource_dir.join("resources")
+    } else {
+        resource_dir.to_owned()
+    }
 }
 
 fn validate_manifest(
@@ -277,6 +307,10 @@ fn validate_manifest(
         return Err(MediaToolsError::ManifestRejected {
             reason: "manifest contains an unrecognized media tool".to_owned(),
         });
+    }
+
+    for runtime in &manifest.runtime_files {
+        validate_packaged_file(resource_dir, &runtime.path, &runtime.path, &runtime.sha256)?;
     }
 
     Ok(())
@@ -346,15 +380,29 @@ fn validate_tool_record(
         }
     }
 
-    if !is_safe_relative_path(&record.path) {
+    validate_packaged_file(resource_dir, &record.name, &record.path, &record.sha256)
+}
+
+fn validate_packaged_file(
+    resource_dir: &Path,
+    name: &str,
+    relative_path: &str,
+    expected_sha256: &str,
+) -> Result<(), MediaToolsError> {
+    if !is_sha256(expected_sha256) {
         return Err(MediaToolsError::ManifestRejected {
-            reason: format!("{} has an unsafe artifact path", record.name),
+            reason: format!("{name} has an invalid SHA-256 value"),
         });
     }
-    let artifact_path = safe_media_tool_path(resource_dir, &record.path);
+    if !is_safe_relative_path(relative_path) {
+        return Err(MediaToolsError::ManifestRejected {
+            reason: format!("{name} has an unsafe artifact path"),
+        });
+    }
+    let artifact_path = safe_media_tool_path(resource_dir, relative_path);
     if !artifact_path.is_file() {
         return Err(MediaToolsError::ArtifactMissing {
-            name: record.name.clone(),
+            name: name.to_owned(),
             path: artifact_path,
         });
     }
@@ -362,10 +410,10 @@ fn validate_tool_record(
         path: artifact_path.clone(),
         source,
     })?;
-    if actual != record.sha256.to_ascii_lowercase() {
+    if actual != expected_sha256.to_ascii_lowercase() {
         return Err(MediaToolsError::HashMismatch {
-            name: record.name.clone(),
-            expected: record.sha256.clone(),
+            name: name.to_owned(),
+            expected: expected_sha256.to_owned(),
             actual,
         });
     }
@@ -434,7 +482,7 @@ fn sha256_file(path: &Path) -> io::Result<String> {
 mod tests {
     use super::{
         sha256_file, MediaToolDependency, MediaToolLicense, MediaToolManifest, MediaToolRecord,
-        MediaToolSource, MediaToolTarget, MediaTools, MediaToolsError,
+        MediaToolRuntimeFile, MediaToolSource, MediaToolTarget, MediaTools, MediaToolsError,
     };
     use std::fs;
 
@@ -471,6 +519,7 @@ mod tests {
                 architecture: "x86_64".to_owned(),
             },
             tools: vec![record("ffmpeg"), record("ffprobe")],
+            runtime_files: vec![],
         }
     }
 
@@ -518,6 +567,59 @@ mod tests {
         let tools = MediaTools::from_packaged_resource_dir(&root).unwrap();
         assert_eq!(tools.ffmpeg, bin.join("ffmpeg.exe"));
         assert_eq!(tools.ffprobe, bin.join("ffprobe.exe"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn installed_layout_resolves_tools_under_resources() {
+        let root =
+            std::env::temp_dir().join(format!("luna-media-installed-{}", uuid::Uuid::new_v4()));
+        let resources = root.join("resources");
+        let bin = resources.join("media-tools");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("ffmpeg.exe"), b"ffmpeg fixture").unwrap();
+        fs::write(bin.join("ffprobe.exe"), b"ffprobe fixture").unwrap();
+        let mut manifest = approved_manifest(&sha256_file(&bin.join("ffmpeg.exe")).unwrap());
+        manifest.tools[1].sha256 = sha256_file(&bin.join("ffprobe.exe")).unwrap();
+        write_manifest(&resources, &manifest);
+
+        let packaged = MediaTools::from_packaged_resource_dir(&root).unwrap();
+        assert_eq!(packaged.ffmpeg, bin.join("ffmpeg.exe"));
+        assert_eq!(packaged.ffprobe, bin.join("ffprobe.exe"));
+        let development = MediaTools::from_resource_dir(Some(&root));
+        assert_eq!(development.ffmpeg, packaged.ffmpeg);
+        assert_eq!(development.ffprobe, packaged.ffprobe);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_runtime_must_be_present_and_match_its_hash() {
+        let root = std::env::temp_dir().join(format!("luna-media-shared-{}", uuid::Uuid::new_v4()));
+        let bin = root.join("media-tools");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("ffmpeg.exe"), b"tool fixture").unwrap();
+        fs::write(bin.join("ffprobe.exe"), b"tool fixture").unwrap();
+        let dll = bin.join("avcodec-63.dll");
+        fs::write(&dll, b"shared runtime fixture").unwrap();
+        let mut manifest = approved_manifest(&sha256_file(&bin.join("ffmpeg.exe")).unwrap());
+        manifest.runtime_files.push(MediaToolRuntimeFile {
+            path: "avcodec-63.dll".to_owned(),
+            sha256: sha256_file(&dll).unwrap(),
+        });
+        write_manifest(&root, &manifest);
+        assert!(MediaTools::from_packaged_resource_dir(&root).is_ok());
+
+        fs::write(&dll, b"changed runtime").unwrap();
+        let error = MediaTools::from_packaged_resource_dir(&root).unwrap_err();
+        assert!(
+            matches!(error, MediaToolsError::HashMismatch { name, .. } if name == "avcodec-63.dll")
+        );
+
+        fs::remove_file(&dll).unwrap();
+        let error = MediaTools::from_packaged_resource_dir(&root).unwrap_err();
+        assert!(
+            matches!(error, MediaToolsError::ArtifactMissing { name, .. } if name == "avcodec-63.dll")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -23,6 +23,12 @@ npm run tauri dev
 npm run tauri build
 ```
 
+For a complete Windows installer, use `npm run tauri:build`. This provisions the
+pinned libmpv, FFmpeg, and FFprobe packages, verifies the media tools with an
+empty PATH, and builds MSI and NSIS installers. `npm run runtime:media-tools`
+can provision FFmpeg/FFprobe independently. Version pins and license/source
+records are in `src-tauri/resources/`; downloaded binaries stay out of Git.
+
 The Rust crate lives in `src-tauri/`; run Rust checks from that directory:
 
 ```text

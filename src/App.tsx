@@ -18,6 +18,7 @@ import { useAppStartup } from "./app/useAppStartup";
 import { usePlayerSession } from "./app/usePlayerSession";
 import { AppShell } from "./components/layout";
 import { Button, ErrorState, LoadingState } from "./components/ui";
+import { displayFolderName } from "./features/library/libraryFormatters";
 
 function App() {
   const location = useLocation();
@@ -46,6 +47,9 @@ function App() {
     ? "Back to videos"
     : showFolderBackButton
     ? "Back to library"
+    : undefined;
+  const folderVideosTitle = location.pathname === FOLDER_VIDEOS_PATH
+    ? displayFolderName(new URLSearchParams(location.search).get("path") ?? currentFolder) || "Choose a folder"
     : undefined;
 
   useLayoutEffect(() => {
@@ -76,16 +80,18 @@ function App() {
     <AppShell
       onBeforeRouteChange={navigation.handleBeforeRouteChange}
       playerMode={navigation.isPlayerRoute}
+      customHeader={location.pathname === ROUTE_PATHS.library}
+      contentClassName={location.pathname === FOLDER_VIDEOS_PATH ? "flex h-full min-h-0 flex-col" : undefined}
       title={navigation.isPlayerRoute && selectedMedia
         ? selectedMedia.fileName
-        : undefined}
+        : folderVideosTitle}
       onBack={topBarBack}
       backLabel={topBarBackLabel}
       sidebarFooter={staleFolder
         ? (
           <p
             className="px-3 text-xs leading-5 text-luna-warning"
-            title={staleFolder}
+            title={displayFolderName(staleFolder)}
           >
             Saved folder unavailable
           </p>

@@ -1,16 +1,16 @@
 import { PlayerIcon } from "./PlayerIcon";
-import { PlaybackSpeedMenu } from "./PlaybackSpeedMenu";
+import { RectangleHorizontal } from "lucide-react";
 import { SeekBar } from "./SeekBar";
 import { TransportControls } from "./TransportControls";
-import { VolumeControl } from "./VolumeControl";
-import type { PlaybackTrack } from "../../types";
+import type { VideoSizingMode } from "../../types";
+
+export const VIDEO_SIZING_LABELS = { fit: "Fit to screen", fill: "Fill / crop", stretch: "Stretch" } as const;
+export const VIDEO_SIZING_MODES: VideoSizingMode[] = ["fit", "fill", "stretch"];
 
 export interface PlayerControlsProps {
   positionMs: number;
   durationMs: number;
   isPlaying: boolean;
-  volume: number;
-  muted: boolean;
   speed: number;
   disabled?: boolean;
   hasPrevious: boolean;
@@ -22,15 +22,9 @@ export interface PlayerControlsProps {
   onTogglePlayback: () => void;
   onSkipForward: () => void;
   onNext: () => void;
-  onVolumeChange: (volume: number) => void;
-  onToggleMute: () => void;
-  onSpeedChange: (speed: number) => void;
-  audioTracks: PlaybackTrack[];
-  subtitleTracks: PlaybackTrack[];
-  selectedAudioTrack: number | null;
-  selectedSubtitleTrack: number | null;
-  onAudioTrackChange: (id: number | null) => void;
-  onSubtitleTrackChange: (id: number | null) => void;
+  sizingMode: VideoSizingMode;
+  sizingPending?: boolean;
+  onCycleSizing: () => void;
   onToggleFullscreen: () => void;
 }
 
@@ -38,8 +32,6 @@ export function PlayerControls({
   positionMs,
   durationMs,
   isPlaying,
-  volume,
-  muted,
   speed,
   disabled = false,
   hasPrevious,
@@ -51,15 +43,9 @@ export function PlayerControls({
   onTogglePlayback,
   onSkipForward,
   onNext,
-  onVolumeChange,
-  onToggleMute,
-  onSpeedChange,
-  audioTracks,
-  subtitleTracks,
-  selectedAudioTrack,
-  selectedSubtitleTrack,
-  onAudioTrackChange,
-  onSubtitleTrackChange,
+  sizingMode,
+  sizingPending,
+  onCycleSizing,
   onToggleFullscreen,
 }: PlayerControlsProps) {
   return (
@@ -85,62 +71,17 @@ export function PlayerControls({
           onNext={onNext}
         />
         <div className="lp-player-control-actions">
-          <VolumeControl
-            volume={volume}
-            muted={muted}
-            disabled={disabled}
-            onVolumeChange={onVolumeChange}
-            onToggleMute={onToggleMute}
-          />
-          <PlaybackSpeedMenu
-            speed={speed}
-            disabled={disabled}
-            onSpeedChange={onSpeedChange}
-          />
-          {(audioTracks.length > 0 || subtitleTracks.length > 0) && (
-            <div className="lp-player-track-selects" aria-label="Track selection">
-              {audioTracks.length > 0 && (
-                <label>
-                  Audio
-                  <select
-                    value={selectedAudioTrack ?? ""}
-                    onChange={(event) => onAudioTrackChange(
-                      event.target.value ? Number(event.target.value) : null,
-                    )}
-                    aria-label="Audio track"
-                  >
-                    <option value="">Default</option>
-                    {audioTracks.map((track) => (
-                      <option key={track.id} value={track.id}>{track.label}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {subtitleTracks.length > 0 && (
-                <label>
-                  Subtitles
-                  <select
-                    value={selectedSubtitleTrack ?? ""}
-                    onChange={(event) => onSubtitleTrackChange(
-                      event.target.value ? Number(event.target.value) : null,
-                    )}
-                    aria-label="Subtitle track"
-                  >
-                    <option value="">Off</option>
-                    {subtitleTracks.map((track) => (
-                      <option key={track.id} value={track.id}>{track.label}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
-          )}
+          <button type="button" className="lp-player-icon-button lp-player-sizing" disabled={disabled || sizingPending}
+            onClick={onCycleSizing} aria-label={`Video size: ${VIDEO_SIZING_LABELS[sizingMode]}`}
+            title={`${VIDEO_SIZING_LABELS[sizingMode]} · Click for ${VIDEO_SIZING_LABELS[VIDEO_SIZING_MODES[(VIDEO_SIZING_MODES.indexOf(sizingMode) + 1) % VIDEO_SIZING_MODES.length]]}`}>
+            <RectangleHorizontal size={22} /><span>{sizingMode === "fit" ? "Fit" : sizingMode === "fill" ? "Fill" : "Stretch"}</span>
+          </button>
           <button
             type="button"
             className="lp-player-icon-button"
             onClick={onToggleFullscreen}
             aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+            title={isFullscreen ? "Exit fullscreen (Esc or F11)" : "Fullscreen (F or F11)"}
           >
             <PlayerIcon name={isFullscreen ? "fullscreenExit" : "fullscreen"} />
           </button>

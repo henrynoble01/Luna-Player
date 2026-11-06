@@ -106,4 +106,42 @@ describe("library selectors", () => {
     ]);
     expect(groups[0]?.folderPath).toBe("C:\\Library\\Shows");
   });
+
+  it.each([
+    ["  hOLIday  ", ["one", "two", "three"]],
+    ["clip001", ["one"]],
+    ["mp4", ["one", "two", "three", "four"]],
+    ["missing", []],
+    ["Library", []],
+    ["   ", ["one", "two", "three", "four"]],
+  ])("searches Library folder and video names for %j", (query, expectedIds) => {
+    const entries = [
+      mediaEntry({ id: "one", canonicalPath: "C:\\Library\\Holiday\\clip001.mp4", fileName: "clip001.mp4" }),
+      mediaEntry({ id: "two", canonicalPath: "C:\\Library\\Holiday\\clip002.mp4", fileName: "clip002.mp4" }),
+      mediaEntry({ id: "three", canonicalPath: "C:\\Library\\Movies\\holiday.mp4", fileName: "holiday.mp4" }),
+      mediaEntry({ id: "four", canonicalPath: "C:\\Library\\Movies\\other.mp4", fileName: "other.mp4" }),
+    ];
+
+    const visible = selectVisibleDirectoryEntries(entries, {
+      query,
+      sortField: "name",
+      sortDirection: "asc",
+      includeImages: false,
+      routeContext: "videos",
+      includeMediaFolderNames: true,
+    });
+
+    expect(visible.map((entry) => entry.kind === "media" && entry.media.id)).toEqual(expectedIds);
+  });
+
+  it.each([
+    "C:\\Library\\Ｈｏｌｉｄａｙ\\clip.mp4",
+    "C:/Library/Holiday/clip.mp4",
+    "\\\\server\\Library\\Holiday\\clip.mp4",
+    "/Library/Holiday/clip.mp4",
+  ])("matches the displayed folder name for %s", (canonicalPath) => {
+    const entry = mediaEntry({ canonicalPath });
+    expect(entryMatchesQuery(entry, "holiday", true)).toBe(true);
+    expect(entryMatchesQuery(entry, "holiday")).toBe(false);
+  });
 });

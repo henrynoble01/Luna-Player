@@ -75,6 +75,16 @@ pub(crate) fn parent_path(path: &Path) -> Option<String> {
     Some(path_to_string(parent))
 }
 
+pub(crate) fn clean_display_path(path_str: &str) -> String {
+    if let Some(stripped) = path_str.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", stripped)
+    } else if let Some(stripped) = path_str.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        path_str.to_owned()
+    }
+}
+
 pub(crate) fn breadcrumbs(path: &Path) -> Vec<Breadcrumb> {
     let mut ancestors = Vec::new();
     let mut current = path.to_path_buf();
@@ -101,7 +111,7 @@ pub(crate) fn breadcrumbs(path: &Path) -> Vec<Breadcrumb> {
                 .file_name()
                 .map(|value| value.to_string_lossy().into_owned())
                 .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| path_to_string(&breadcrumb_path));
+                .unwrap_or_else(|| clean_display_path(&path_to_string(&breadcrumb_path)));
 
             Breadcrumb {
                 name,

@@ -125,7 +125,7 @@ function HistoryItemCard({
             </h3>
             <p
               className="mt-1 truncate text-sm text-luna-muted"
-              title={item.media.canonicalPath}
+              title={item.media.fileName}
             >
               {item.media.canonicalPath}
             </p>

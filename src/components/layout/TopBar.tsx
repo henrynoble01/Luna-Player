@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { cn } from "../ui/cn";
 import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 
 export interface TopBarProps {
   title: ReactNode;
+  contentRef?: Ref<HTMLDivElement>;
   breadcrumbs?: ReactNode;
   searchSlot?: ReactNode;
   actions?: ReactNode;
@@ -16,6 +17,7 @@ export interface TopBarProps {
 
 export function TopBar({
   title,
+  contentRef,
   breadcrumbs,
   searchSlot,
   actions,
@@ -46,12 +48,12 @@ export function TopBar({
           <Icon name="arrowLeft" className="size-4" />
         </IconButton>
       ) : null}
-      <div className="min-w-0 flex-1">
+      {contentRef ? <div ref={contentRef} className="min-w-0 flex-1" /> : <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-3">
-          <h1 className="truncate text-lg font-semibold tracking-[-0.02em] text-luna-text">{title}</h1>
+          <h1 className="truncate text-lg font-semibold tracking-[-0.02em] text-luna-text" title={typeof title === "string" ? title : undefined}>{title}</h1>
           {breadcrumbs ? <div className="hidden min-w-0 md:block">{breadcrumbs}</div> : null}
         </div>
-      </div>
+      </div>}
       {searchSlot ? <div className="hidden min-w-0 max-w-sm flex-1 md:block">{searchSlot}</div> : null}
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
     </header>

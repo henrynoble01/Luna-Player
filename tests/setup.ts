@@ -16,6 +16,7 @@ vi.mock("../src/services/tauriApi", () => ({
   listLibraryVideos: vi.fn(),
   startLibraryScan: vi.fn(),
   readMediaMetadata: vi.fn(),
+  recycleMedia: vi.fn(),
   getThumbnail: vi.fn(),
   getHomeSections: vi.fn(),
   getResumeState: vi.fn(),
@@ -41,6 +42,8 @@ vi.mock("../src/services/tauriApi", () => ({
   playbackClose: vi.fn(),
   playbackResize: vi.fn(),
   playbackSetFullscreen: vi.fn(),
+  playbackSetVideoSizing: vi.fn().mockResolvedValue(undefined),
+  playbackSetPresentation: vi.fn().mockResolvedValue(undefined),
   normalizeCommandError: vi.fn((error: unknown) => ({
     code: "internal",
     message: error instanceof Error ? error.message : "The Tauri command failed.",
@@ -54,5 +57,6 @@ vi.mock("../src/services/events", () => ({
   onThumbnailReady: vi.fn().mockResolvedValue(() => undefined),
   onPlaybackEvent: vi.fn().mockResolvedValue(() => undefined),
   onPlaybackError: vi.fn().mockResolvedValue(() => undefined),
+  onPlaybackPointerActivity: vi.fn().mockResolvedValue(() => undefined),
   onExternalFileOpened: vi.fn().mockResolvedValue(() => undefined),
 }));

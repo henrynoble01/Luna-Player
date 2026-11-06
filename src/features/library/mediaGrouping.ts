@@ -25,7 +25,7 @@ function parentPathFromMediaPath(mediaPath: string): string | null {
   return trimmed.startsWith("/") ? "/" : null;
 }
 
-function directFolderForMedia(mediaPath: string): DirectFolder {
+export function directFolderForMedia(mediaPath: string): DirectFolder {
   const path = parentPathFromMediaPath(mediaPath);
   if (!path) {
     return { key: "__unknown-folder__", name: "Unknown folder", path: null };

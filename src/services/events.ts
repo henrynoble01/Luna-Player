@@ -58,6 +58,10 @@ export function onPlaybackError(handler: EventHandler<PlaybackErrorEvent>): Prom
   return subscribe("playback_error", handler);
 }
 
+export function onPlaybackPointerActivity(handler: EventHandler<"move" | "press">): Promise<Unsubscribe> {
+  return subscribe("playback_pointer_activity", handler);
+}
+
 export function onExternalFileOpened(
   handler: EventHandler<ExternalFileOpenedEvent>,
 ): Promise<Unsubscribe> {

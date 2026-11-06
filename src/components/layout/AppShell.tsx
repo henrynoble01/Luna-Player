@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import type { ReactNode } from "react";
 import { useCurrentNavigation } from "../../app/useCurrentNavigation";
 import { cn } from "../ui/cn";
 import { ContentFrame } from "./ContentFrame";
 import { Sidebar } from "./Sidebar";
+import { PlayerSidebarContext } from "./PlayerSidebarContext";
+import { PlayerChromeContext } from "./PlayerChromeContext";
 import { TopBar } from "./TopBar";
+import { TopBarContentContext } from "./TopBarContentContext";
 import type { NavigationRoute } from "../../types";
 
 export interface AppShellProps {
@@ -12,6 +16,7 @@ export interface AppShellProps {
   children: ReactNode;
   playerMode?: boolean;
   title?: ReactNode;
+  customHeader?: boolean;
   breadcrumbs?: ReactNode;
   searchSlot?: ReactNode;
   actions?: ReactNode;
@@ -22,15 +27,12 @@ export interface AppShellProps {
   contentClassName?: string;
 }
 
-function isNarrowViewport(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 1023px)").matches;
-}
-
 export function AppShell({
   onBeforeRouteChange,
   children,
   playerMode = false,
   title,
+  customHeader = false,
   breadcrumbs,
   searchSlot,
   actions,
@@ -41,53 +43,71 @@ export function AppShell({
   contentClassName,
 }: AppShellProps) {
   const currentNavigation = useCurrentNavigation();
-  const [isNarrow, setIsNarrow] = useState(isNarrowViewport);
-  const [sidebarOverride, setSidebarOverride] = useState<boolean | null>(null);
-  const sidebarCollapsed = sidebarOverride ?? isNarrow;
+  const [playerSidebarCollapsed, setPlayerSidebarCollapsed] = useState(false);
+  const [playerSidebar, setPlayerSidebar] = useState<HTMLDivElement | null>(null);
+  const [topBarContent, setTopBarContent] = useState<HTMLDivElement | null>(null);
+  const sidebarCollapsed = !playerMode || playerSidebarCollapsed;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreenState] = useState(false);
+  const [controlsHidden, setControlsHidden] = useState(false);
+  const fullscreenRef = useRef(false);
+  const collapsedRef = useRef(sidebarCollapsed);
+  const previousCollapsed = useRef(false);
+  collapsedRef.current = sidebarCollapsed;
+  const setFullscreen = useCallback((enabled: boolean) => {
+    if (fullscreenRef.current === enabled) return;
+    fullscreenRef.current = enabled;
+    if (enabled) previousCollapsed.current = collapsedRef.current;
+    setPlayerSidebarCollapsed(enabled ? true : previousCollapsed.current);
+    setFullscreenState(enabled);
+    setControlsHidden(false);
+  }, []);
+  const chrome = useMemo(() => ({ rootRef, sidebarCollapsed, setFullscreen, setControlsHidden }), [sidebarCollapsed, setFullscreen]);
+  const toggleSidebar = playerMode
+    ? () => setPlayerSidebarCollapsed((collapsed) => !collapsed)
+    : undefined;
 
   useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return undefined;
-    }
-
-    const mediaQuery = window.matchMedia("(max-width: 1023px)");
-    const syncSidebarMode = () => {
-      setIsNarrow(mediaQuery.matches);
-    };
-
-    syncSidebarMode();
-    mediaQuery.addEventListener("change", syncSidebarMode);
-    return () => mediaQuery.removeEventListener("change", syncSidebarMode);
-  }, []);
+    // Each visit to the player starts with its queue visible. Pausing or
+    // switching queue items leaves the user's current sidebar choice alone.
+    if (!playerMode) { setFullscreen(false); setPlayerSidebarCollapsed(false); setControlsHidden(false); }
+  }, [playerMode, setFullscreen]);
 
   return (
-    <div className={cn("flex h-screen min-h-[37.5rem] min-w-0 bg-luna-canvas text-luna-text", className)}>
-      <Sidebar
-        onBeforeRouteChange={onBeforeRouteChange}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={() => {
-          setSidebarOverride((current) => !(current ?? isNarrow));
-        }}
-        footer={sidebarFooter}
-      />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar
-          title={title ?? currentNavigation.title}
-          breadcrumbs={breadcrumbs}
-          searchSlot={searchSlot}
-          actions={actions}
-          onBack={onBack}
-          backLabel={backLabel}
-          onMenuToggle={() => {
-            setSidebarOverride((current) => !(current ?? isNarrow));
-          }}
+    <TopBarContentContext.Provider value={topBarContent}>
+    <PlayerChromeContext.Provider value={chrome}>
+    <PlayerSidebarContext.Provider value={playerSidebar}>
+      <div ref={rootRef} style={{ "--player-sidebar-width": sidebarCollapsed ? "64px" : "288px" } as CSSProperties}
+        className={cn("flex h-screen min-h-150 min-w-0 bg-luna-canvas text-luna-text", playerMode && "lp-player-shell", fullscreen && "lp-shell-fullscreen", controlsHidden && "lp-shell-controls-hidden", className)}>
+        <Sidebar
+          playerMode={playerMode}
+          playerQueueRef={setPlayerSidebar}
+          onBeforeRouteChange={onBeforeRouteChange}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebar}
+          footer={sidebarFooter}
+          className={playerMode ? "lp-shell-sidebar lp-player-chrome" : undefined}
+          controlsHidden={playerMode && controlsHidden}
         />
-        <main className={cn("min-h-0 flex-1 overflow-y-auto", playerMode ? "bg-black" : "bg-luna-canvas")}>
-          <ContentFrame width="full" flush className={cn(playerMode ? "h-full" : null, contentClassName)}>
-            {children}
-          </ContentFrame>
-        </main>
+        <div className="lp-shell-content flex min-w-0 flex-1 flex-col overflow-hidden">
+          {!playerMode && <TopBar
+            contentRef={customHeader ? setTopBarContent : undefined}
+            title={title ?? currentNavigation.title}
+            breadcrumbs={breadcrumbs}
+            searchSlot={searchSlot}
+            actions={actions}
+            onBack={onBack}
+            backLabel={backLabel}
+          />}
+          <main className={cn("min-h-0 flex-1 overflow-y-auto", playerMode ? "bg-black" : "bg-luna-canvas")}>
+            <ContentFrame width="full" flush className={cn(playerMode ? "h-full" : null, contentClassName)}>
+              {children}
+            </ContentFrame>
+          </main>
+        </div>
       </div>
-    </div>
+    </PlayerSidebarContext.Provider>
+    </PlayerChromeContext.Provider>
+    </TopBarContentContext.Provider>
   );
 }

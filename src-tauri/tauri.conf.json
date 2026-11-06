@@ -7,6 +7,7 @@
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
+    "beforeBundleCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-media-tools.ps1 -Release",
     "frontendDist": "../dist"
   },
   "app": {
@@ -50,6 +51,8 @@
         "silent": true
       },
       "nsis": {
+        "compression": "lzma",
+        "template": "windows/installer.nsi",
         "installMode": "currentUser",
         "displayLanguageSelector": false,
         "startMenuFolder": "Luna Player"

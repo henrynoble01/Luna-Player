@@ -2,7 +2,11 @@ use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::contracts::{CommandError, MediaItem};
 
-use super::{connection::DatabaseState, database_error, models::MediaRow};
+use super::{
+    connection::DatabaseState,
+    database_error,
+    models::{current_timestamp, file_matches_fingerprint, MediaRow},
+};
 
 const MEDIA_COLUMNS: &str = "id, canonical_path, file_name, extension, media_type, \
     size_bytes, modified_at, duration_ms, width, height, thumbnail_key, available, updated_at";
@@ -106,29 +110,55 @@ pub(crate) fn save_many(
 }
 
 pub(crate) fn list_videos(state: &DatabaseState) -> Result<Vec<MediaItem>, CommandError> {
-    let connection = state.connection()?;
-    let sql = format!(
-        "SELECT {MEDIA_COLUMNS} FROM media_items
-         WHERE media_type = 'video' AND available = 1"
-    );
-    let mut statement = connection
-        .prepare(&sql)
-        .map_err(|_| database_error("The media catalog could not be read."))?;
-    let rows = statement
-        .query_map([], |row| MediaRow::from_row_at(row, 0))
-        .map_err(|_| database_error("The media catalog could not be read."))?;
+    let mut rows = {
+        let connection = state.connection()?;
+        // Include unavailable rows so restored files can reappear without a full scan.
+        let sql = format!("SELECT {MEDIA_COLUMNS} FROM media_items WHERE media_type = 'video'");
+        let mut statement = connection
+            .prepare(&sql)
+            .map_err(|_| database_error("The media catalog could not be read."))?;
+        let rows = statement
+            .query_map([], |row| MediaRow::from_row_at(row, 0))
+            .map_err(|_| database_error("The media catalog could not be read."))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|_| database_error("The media catalog could not be read."))?
+    };
 
-    rows.map(|row| {
-        row.map_err(|_| database_error("The media catalog could not be read."))?
-            .to_contract()
-    })
-    .collect()
+    // Release the database lock before touching the filesystem. Missing/moved
+    // files must stop producing Library folders, but keep their history rows.
+    let timestamp = current_timestamp();
+    let mut changes = Vec::new();
+    for row in &mut rows {
+        let available = file_matches_fingerprint(row);
+        if row.available != available {
+            row.available = available;
+            row.updated_at = timestamp.clone();
+            changes.push((&row.id, available));
+        }
+    }
+    if !changes.is_empty() {
+        state.transaction(|transaction| {
+            for (media_id, available) in &changes {
+                transaction
+                    .execute(
+                        "UPDATE media_items SET available = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![if *available { 1_i64 } else { 0_i64 }, &timestamp, media_id],
+                    )
+                    .map_err(|_| database_error("The media availability could not be updated."))?;
+            }
+            Ok(())
+        })?;
+    }
+
+    rows.iter()
+        .filter(|row| row.available)
+        .map(MediaRow::to_contract)
+        .collect()
 }
 
-/// Remove catalog rows that no longer qualify as playable media. This is used
-/// for repairing entries written by older scanners; foreign-key cascades also
-/// remove playback state that belongs to a rejected file.
-pub(crate) fn delete_by_ids(
+/// Hide unplayable catalog entries without deleting their playback history or
+/// sessions, including files that disappear while a catalog refresh is running.
+pub(crate) fn mark_unavailable(
     state: &DatabaseState,
     media_ids: &[String],
 ) -> Result<(), CommandError> {
@@ -136,13 +166,15 @@ pub(crate) fn delete_by_ids(
         return Ok(());
     }
 
+    let timestamp = current_timestamp();
     state.transaction(|transaction| {
         for media_id in media_ids {
             transaction
-                .execute("DELETE FROM media_items WHERE id = ?1", [media_id])
-                .map_err(|_| {
-                    database_error("The stale media catalog entry could not be removed.")
-                })?;
+                .execute(
+                    "UPDATE media_items SET available = 0, updated_at = ?1 WHERE id = ?2",
+                    params![&timestamp, media_id],
+                )
+                .map_err(|_| database_error("The media availability could not be updated."))?;
         }
         Ok(())
     })

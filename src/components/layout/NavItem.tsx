@@ -21,9 +21,9 @@ export function NavItem({ route, to, label, icon, collapsed = false, disabled = 
     <NavLink
       to={to}
       className={({ isActive }) => cn(
-        "group flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent focus-visible:ring-offset-2 focus-visible:ring-offset-luna-surface",
+        "group flex min-h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-normal transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent focus-visible:ring-offset-2 focus-visible:ring-offset-luna-surface",
         isActive
-          ? "bg-luna-accent-soft text-luna-accent"
+          ? "bg-luna-surface-hover text-luna-text"
           : "text-luna-muted hover:bg-luna-surface-hover hover:text-luna-text",
         collapsed ? "justify-center px-2" : null,
         disabled ? "pointer-events-none cursor-not-allowed opacity-50" : null,
@@ -36,7 +36,7 @@ export function NavItem({ route, to, label, icon, collapsed = false, disabled = 
     >
       {({ isActive }) => (
         <>
-          <Icon name={icon} className={cn("size-5 shrink-0", isActive ? "text-luna-accent" : "text-luna-dim group-hover:text-luna-text")} />
+          <Icon name={icon} className={cn("size-4 shrink-0", isActive ? "text-luna-text" : "text-luna-dim group-hover:text-luna-text")} />
           <span className={cn("min-w-0 flex-1 truncate", collapsed ? "hidden" : null)}>{label}</span>
           {badge && !collapsed ? <span>{badge}</span> : null}
         </>

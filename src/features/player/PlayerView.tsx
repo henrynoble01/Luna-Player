@@ -1,15 +1,27 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { PlayerSidebarContext } from "../../components/layout/PlayerSidebarContext";
+import { PlayerChromeContext } from "../../components/layout/PlayerChromeContext";
+import type { VideoSizingMode } from "../../types";
 
 import { PlaybackSurface } from "./PlaybackSurface";
-import { PlayerControls } from "./PlayerControls";
+import { PlayerControls, VIDEO_SIZING_MODES } from "./PlayerControls";
+import { PlayerHeader } from "./PlayerHeader";
+import { PlayerTrackMenu } from "./PlayerTrackMenu";
+import { PlaybackSpeedMenu } from "./PlaybackSpeedMenu";
+import { EqualizerControl } from "./EqualizerControl";
+import { RepeatControl, type RepeatMode } from "./RepeatControl";
+import { VolumeControl } from "./VolumeControl";
+import { useFullscreenControls } from "./useFullscreenControls";
+import { useNativePresentation } from "./useNativePresentation";
 import { PlayerQueue } from "./PlayerQueue";
 import {
   sortPlayerQueue,
   type QueueSortDirection,
   type QueueSortField,
 } from "./queueSorting";
-import { ResumePrompt } from "./ResumePrompt";
+import { ResumeBanner } from "./ResumeBanner";
 import {
   ensureCurrentMediaInQueue,
   getQueueIndex,
@@ -58,7 +70,24 @@ export function PlayerView({
   fallbackSource,
   autoPlay = true,
 }: PlayerViewProps) {
+  const sidebarTarget = useContext(PlayerSidebarContext);
+  const shell = useContext(PlayerChromeContext);
+  const playerRef = useRef<HTMLDivElement>(null);
+  const rootRef = shell?.rootRef ?? playerRef;
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [volumeOpen, setVolumeOpen] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const [equalizerOpen, setEqualizerOpen] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
+  const repeatRestartPending = useRef(false);
+  const activeMediaId = useRef(media.id);
+  activeMediaId.current = media.id;
+  const [trackMenu, setTrackMenu] = useState<"audio" | "subtitle" | null>(null);
+  const [sizingMode, setSizingMode] = useState<VideoSizingMode>("fit");
+  const sizingModeRef = useRef(sizingMode);
+  sizingModeRef.current = sizingMode;
+  const [sizingPending, setSizingPending] = useState(false);
+  const sizingBusy = useRef(false);
   const [playerNotice, setPlayerNotice] = useState<string | null>(null);
   const [queueSortField, setQueueSortField] = useState<QueueSortField>("playlist");
   const [queueSortDirection, setQueueSortDirection] = useState<QueueSortDirection>("asc");
@@ -70,17 +99,37 @@ export function PlayerView({
     subscribeToPlaybackError,
     autoPlay,
   });
+  const chrome = useFullscreenControls({ fullscreen: isFullscreen,
+    pinned: volumeOpen || speedOpen || equalizerOpen || !!trackMenu || !!controller.error ||
+      (isFullscreen && !!shell && !shell.sidebarCollapsed), rootRef, service: playbackService,
+    onNativePress: () => { setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); } });
+  useNativePresentation(rootRef, playbackService, isFullscreen, chrome.hidden, setPlayerNotice);
+  useEffect(() => { shell?.setFullscreen(isFullscreen); }, [isFullscreen, shell?.setFullscreen]);
+  useEffect(() => { shell?.setControlsHidden(chrome.hidden); }, [chrome.hidden, shell?.setControlsHidden]);
+  useEffect(() => () => { shell?.setFullscreen(false); shell?.setControlsHidden(false); }, [shell?.setFullscreen, shell?.setControlsHidden]);
 
+  const sizingReady = controller.mediaId === media.id && !["idle", "loading", "error", "closed"].includes(controller.status);
   useEffect(() => {
-    if (controller.status !== "ended") {
-      reportedCompletedMediaIdRef.current = null;
-      return;
-    }
+    if (!sizingReady || !playbackService.playbackSetVideoSizing) return;
+    let cancelled = false;
+    void playbackService.playbackSetVideoSizing(sizingModeRef.current).catch(() => {
+      if (!cancelled) setPlayerNotice("The video sizing mode could not be applied.");
+    });
+    return () => { cancelled = true; };
+  // Reapply the selected presentation to each new file without reopening it.
+  // Mode changes are applied by cycleSizing below.
+  }, [media.id, sizingReady, playbackService]);
 
-    if (reportedCompletedMediaIdRef.current === media.id) return;
-    reportedCompletedMediaIdRef.current = media.id;
-    onMediaCompleted?.(media.id);
-  }, [controller.status, media.id, onMediaCompleted]);
+  const cycleSizing = useCallback(async () => {
+    if (sizingBusy.current) return;
+    const next = VIDEO_SIZING_MODES[(VIDEO_SIZING_MODES.indexOf(sizingMode) + 1) % VIDEO_SIZING_MODES.length];
+    sizingBusy.current = true; setSizingPending(true);
+    try {
+      await playbackService.playbackSetVideoSizing?.(next);
+      setSizingMode(next); setPlayerNotice(null);
+    } catch { setPlayerNotice("The video sizing mode could not be changed."); }
+    finally { sizingBusy.current = false; setSizingPending(false); }
+  }, [playbackService, sizingMode]);
 
   const queueItems = useMemo(
     () => sortPlayerQueue(
@@ -93,14 +142,46 @@ export function PlayerView({
   const currentQueueIndex = getQueueIndex(queueItems, media.id);
   const completedQueueMediaIds = useMemo(() => {
     const next = new Set(completedMediaIds ?? []);
-    if (controller.status === "ended") {
+    if (controller.mediaId === media.id && controller.status === "ended") {
       next.add(media.id);
     }
     return next;
-  }, [completedMediaIds, controller.status, media.id]);
+  }, [completedMediaIds, controller.mediaId, controller.status, media.id]);
   const hasPrevious = currentQueueIndex > 0;
   const hasNext = currentQueueIndex >= 0 &&
     currentQueueIndex < queueItems.length - 1;
+
+  useEffect(() => {
+    // A media change renders once with the previous controller snapshot.
+    // Never interpret that previous item's end as the new item's completion.
+    if (controller.mediaId !== media.id) return;
+    if (controller.status !== "ended") {
+      reportedCompletedMediaIdRef.current = null;
+      return;
+    }
+    if (reportedCompletedMediaIdRef.current === media.id || repeatRestartPending.current) return;
+    reportedCompletedMediaIdRef.current = media.id;
+    onMediaCompleted?.(media.id);
+
+    const playable = (item: PlayerMedia) => item.available && item.mediaType === "video";
+    const next = queueItems.slice(currentQueueIndex + 1).find(playable) ??
+      (repeatMode === "all" ? queueItems.find(playable) : undefined);
+    if (autoPlay && (repeatMode === "one" || next?.id === media.id)) {
+      repeatRestartPending.current = true;
+      void controller.seek(0).then(() => {
+        if (activeMediaId.current === media.id) return controller.play();
+      }).finally(() => { repeatRestartPending.current = false; });
+      return;
+    }
+    if (autoPlay && currentQueueIndex >= 0 && next) {
+      onSelectMedia(next);
+    }
+  }, [autoPlay, controller.mediaId, controller.status, currentQueueIndex,
+    media.id, onMediaCompleted, onSelectMedia, queueItems, repeatMode, controller.seek, controller.play]);
+
+  const selectMedia = useCallback((next: PlayerMedia) => {
+    onSelectMedia(next);
+  }, [onSelectMedia]);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,9 +203,14 @@ export function PlayerView({
   }, []);
 
   const closePlayer = useCallback(async () => {
+    if (isFullscreen) {
+      await getCurrentWindow().setFullscreen(false);
+      await playbackService.playbackSetFullscreen?.(false);
+      setIsFullscreen(false);
+    }
     await controller.close();
     await onClose();
-  }, [controller, onClose]);
+  }, [controller, onClose, isFullscreen, playbackService]);
 
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -147,6 +233,10 @@ export function PlayerView({
   }, [isFullscreen, playbackService]);
 
   const leaveFullscreenOrClose = useCallback(async () => {
+    if (volumeOpen) { setVolumeOpen(false); return; }
+    if (speedOpen) { setSpeedOpen(false); return; }
+    if (equalizerOpen) { setEqualizerOpen(false); return; }
+    if (trackMenu) { setTrackMenu(null); return; }
     try {
       const appWindow = getCurrentWindow();
       const currentlyFullscreen = await appWindow.isFullscreen().catch(() =>
@@ -166,7 +256,7 @@ export function PlayerView({
     }
 
     await closePlayer();
-  }, [closePlayer, isFullscreen, playbackService]);
+  }, [closePlayer, isFullscreen, playbackService, volumeOpen, speedOpen, equalizerOpen, trackMenu]);
 
   const handleSurfaceResize = useCallback((bounds: PlaybackSurfaceBounds) => {
     void controller.resize(bounds);
@@ -177,10 +267,10 @@ export function PlayerView({
       const nextIndex = currentQueueIndex + offset;
       const nextItem = queueItems[nextIndex];
       if (nextItem) {
-        onSelectMedia(nextItem);
+        selectMedia(nextItem);
       }
     },
-    [currentQueueIndex, onSelectMedia, queueItems],
+    [currentQueueIndex, selectMedia, queueItems],
   );
 
   const handlePrevious = useCallback(() => {
@@ -207,6 +297,7 @@ export function PlayerView({
   }, []);
 
   usePlayerKeyboardShortcuts({
+    isFullscreen,
     onTogglePlayback: () => {
       void controller.togglePlayback();
     },
@@ -240,23 +331,72 @@ export function PlayerView({
   // actionable playback error. The seek input still disables itself when no
   // duration is known.
   const controlsDisabled = false;
+  const queueContent = (
+    <PlayerQueue
+      queue={queueItems}
+      currentMediaId={media.id}
+      onSelectMedia={selectMedia}
+      completedMediaIds={completedQueueMediaIds}
+      sortField={queueSortField}
+      sortDirection={queueSortDirection}
+      onSortFieldChange={handleQueueSortFieldChange}
+      onSortDirectionChange={handleQueueSortDirectionChange}
+    />
+  );
 
   return (
-    <main className="lp-player" aria-label="Luna Player">
-      <div className="lp-player-main">
+    <div ref={playerRef} className={`lp-player${isFullscreen ? " lp-player-fullscreen" : ""}${chrome.hidden ? " lp-player-controls-hidden" : ""}`} aria-label="Luna Player">
+      <div className={`lp-player-main${sidebarTarget ? " lp-player-main-with-sidebar" : ""}`}>
         <section className="lp-player-stage" aria-label="Video player">
+          <div className="lp-player-upper lp-player-chrome" inert={chrome.hidden} data-player-overlay>
+            <PlayerHeader media={media} onClose={() => void closePlayer()} actions={<>
+              <PlayerTrackMenu kind="audio" tracks={controller.audioTracks} selected={controller.lastAudioTrack}
+                open={trackMenu === "audio"} onOpenChange={(open) => { setTrackMenu(open ? "audio" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); }}
+                onChange={(id) => void controller.selectAudioTrack(id)} />
+              <PlayerTrackMenu kind="subtitle" tracks={controller.subtitleTracks} selected={controller.lastSubtitleTrack}
+                open={trackMenu === "subtitle"} onOpenChange={(open) => { setTrackMenu(open ? "subtitle" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); }}
+                onChange={(id) => void controller.selectSubtitleTrack(id)} />
+            </>} />
+            <div className="lp-player-shortcuts" aria-label="Playback shortcuts">
+              <PlaybackSpeedMenu speed={controller.speed} onSpeedChange={(speed) => void controller.setSpeed(speed)}
+                open={speedOpen} onOpenChange={(open) => { setSpeedOpen(open); setVolumeOpen(false); setEqualizerOpen(false); setTrackMenu(null); }} />
+              <EqualizerControl mediaId={media.id} ready={sizingReady}
+                available={!!playbackService.playbackSetEqualizer && !(controller.mediaSource ?? fallbackSource)}
+                service={playbackService} open={equalizerOpen}
+                onOpenChange={(open) => { setEqualizerOpen(open); setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); }} />
+              <RepeatControl mode={repeatMode} onChange={setRepeatMode} />
+              <VolumeControl volume={controller.volume} muted={controller.muted}
+                open={volumeOpen} onOpenChange={(open) => { setVolumeOpen(open); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); }}
+                onVolumeChange={(volume) => void controller.setVolume(volume)} onToggleMute={() => void controller.toggleMute()} />
+            </div>
+            {controller.resumeNotice && (
+              <ResumeBanner
+                key={media.id}
+                positionMs={controller.resumeNotice.positionMs}
+                onDismiss={controller.dismissResumeNotice}
+                onStartOver={() => void controller.startOver()}
+              />
+            )}
+          </div>
           <PlaybackSurface
+            key={media.id}
             media={media}
             status={controller.status}
             positionMs={controller.positionMs}
-            durationMs={controller.durationMs}
             seekRevision={controller.seekRevision}
             volume={controller.volume}
             speed={controller.speed}
             isPlaying={controller.isPlaying}
             error={controller.error}
+            sizingMode={sizingMode}
             fallbackSource={controller.mediaSource ?? fallbackSource}
+            isFullscreen={isFullscreen}
+            onHideControls={() => {
+              setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false);
+              chrome.hide();
+            }}
             onTogglePlayback={() => {
+              setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false);
               void controller.togglePlayback();
             }}
             onPlaybackEvent={controller.handlePlaybackEvent}
@@ -266,30 +406,19 @@ export function PlayerView({
             }}
           />
 
-          {controller.resumePrompt && (
-            <ResumePrompt
-              positionMs={controller.resumePrompt.positionMs}
-              durationMs={controller.resumePrompt.durationMs}
-              onResume={() => {
-                void controller.chooseResume();
-              }}
-              onStartOver={() => {
-                void controller.startOver();
-              }}
-            />
-          )}
-
+          <div className="lp-player-bottom lp-player-chrome" inert={chrome.hidden} data-player-overlay>
           <PlayerControls
             positionMs={controller.positionMs}
             durationMs={controller.durationMs}
             isPlaying={controller.isPlaying}
-            volume={controller.volume}
-            muted={controller.muted}
             speed={controller.speed}
             disabled={controlsDisabled}
             hasPrevious={hasPrevious}
             hasNext={hasNext}
             isFullscreen={isFullscreen}
+            sizingMode={sizingMode}
+            sizingPending={sizingPending || !sizingReady}
+            onCycleSizing={() => void cycleSizing()}
             onSeek={(positionMs) => {
               void controller.seek(positionMs);
             }}
@@ -304,52 +433,28 @@ export function PlayerView({
               void controller.skip(10);
             }}
             onNext={handleNext}
-            onVolumeChange={(volume) => {
-              void controller.setVolume(volume);
-            }}
-            onToggleMute={() => {
-              void controller.toggleMute();
-            }}
-            onSpeedChange={(speed) => {
-              void controller.setSpeed(speed);
-            }}
-            audioTracks={controller.audioTracks}
-            subtitleTracks={controller.subtitleTracks}
-            selectedAudioTrack={controller.lastAudioTrack}
-            selectedSubtitleTrack={controller.lastSubtitleTrack}
-            onAudioTrackChange={(id) => {
-              void controller.selectAudioTrack(id);
-            }}
-            onSubtitleTrackChange={(id) => {
-              void controller.selectSubtitleTrack(id);
-            }}
             onToggleFullscreen={() => {
               void toggleFullscreen();
             }}
           />
+          </div>
         </section>
 
-        <PlayerQueue
-          queue={queueItems}
-          currentMediaId={media.id}
-          onSelectMedia={onSelectMedia}
-          completedMediaIds={completedQueueMediaIds}
-          sortField={queueSortField}
-          sortDirection={queueSortDirection}
-          onSortFieldChange={handleQueueSortFieldChange}
-          onSortDirectionChange={handleQueueSortDirectionChange}
-        />
+        {sidebarTarget
+          ? createPortal(<div className="lp-player-sidebar">{queueContent}</div>, sidebarTarget)
+          : queueContent}
       </div>
 
       {(playerNotice || controller.error) && (
         <div
           className="lp-player-live-message"
+          data-player-overlay
           role="status"
           aria-live="polite"
         >
           {playerNotice || controller.error?.message}
         </div>
       )}
-    </main>
+    </div>
   );
 }

@@ -229,9 +229,10 @@ export function SeekBar({
       </div>
       <span
         className="lp-player-time"
-        aria-label={`Duration ${formatDuration(durationMs)}`}
+        aria-label={`Remaining time ${formatDuration(Math.max(0, durationMs - displayedPosition), "0:00")}`}
+        title={`Total duration ${formatDuration(durationMs)}`}
       >
-        {formatDuration(durationMs)}
+        −{formatDuration(Math.max(0, durationMs - displayedPosition), "0:00")}
       </span>
     </div>
   );

@@ -123,7 +123,7 @@ export function Dialog({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          "relative z-10 grid w-full gap-5 rounded-2xl border border-luna-border-strong bg-luna-surface p-5 text-luna-text shadow-[var(--luna-shadow)] sm:p-6",
+          "relative z-10 grid w-full gap-5 rounded-2xl border border-luna-border-strong bg-luna-surface p-5 text-luna-text shadow-(--luna-shadow) sm:p-6",
           sizeClasses[size],
           className,
         )}

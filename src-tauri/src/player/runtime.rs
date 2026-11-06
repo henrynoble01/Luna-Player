@@ -9,6 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -30,14 +31,14 @@ impl NativeRuntimeLocator {
     pub fn libmpv_path(&self) -> Result<PathBuf, String> {
         let candidates = self.candidates();
         let mut inspected = Vec::new();
-
-        // Check the validation cache first to avoid re-reading the DLL on
-        // every open call.
-        if let Ok(cache) = VALIDATED_PATHS.lock() {
-            for path in &candidates {
-                if cache.contains(path) {
-                    return Ok(path.clone());
-                }
+        // Serialize the first validation with background prewarming so a
+        // quick first click cannot hash the same DLL twice concurrently.
+        let mut cache = VALIDATED_PATHS
+            .lock()
+            .map_err(|_| "Native runtime validation state was poisoned.".to_owned())?;
+        for path in &candidates {
+            if cache.contains(path) {
+                return Ok(path.clone());
             }
         }
 
@@ -51,9 +52,7 @@ impl NativeRuntimeLocator {
             validate_manifest(&path)?;
 
             // Cache the validated path so subsequent opens skip I/O-heavy checks.
-            if let Ok(mut cache) = VALIDATED_PATHS.lock() {
-                cache.insert(path.clone());
-            }
+            cache.insert(path.clone());
 
             return Ok(path);
         }
@@ -92,17 +91,37 @@ impl NativeRuntimeLocator {
     }
 }
 
+/// Validate off the UI thread while the user browses the library. Failures are
+/// reported by the normal open/fallback path, never as a startup blocker.
+pub fn prewarm(resource_dir: Option<PathBuf>, logger: crate::diagnostics::DiagnosticLogger) {
+    let _ = std::thread::Builder::new()
+        .name("luna-runtime-validation".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            match NativeRuntimeLocator::new(resource_dir).libmpv_path() {
+                Ok(_) => logger.record(
+                    "playback.timing",
+                    &format!("background_validation_ms={}", started.elapsed().as_millis()),
+                ),
+                Err(error) => logger.record("playback.prepare", &error),
+            }
+        });
+}
+
 /// Validates the PE machine field without loading the library. This prevents
 /// a 32-bit DLL from being selected by an x64 build and gives packaging tests
 /// a deterministic check that does not require Windows loader APIs.
 pub fn validate_x64_pe(path: &Path) -> Result<(), String> {
-    let bytes = fs::read(path).map_err(|error| {
+    let mut file = fs::File::open(path).map_err(|error| {
         format!(
             "Unable to read native playback runtime {}: {error}",
             path.display()
         )
     })?;
-    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+    // Only the DOS header and PE signature/machine are needed here. Reading
+    // the entire ~120 MB runtime duplicates the subsequent integrity hash.
+    let mut dos_header = [0_u8; 0x40];
+    if file.read_exact(&mut dos_header).is_err() || &dos_header[0..2] != b"MZ" {
         return Err(format!(
             "Native runtime {} is not a PE DLL.",
             path.display()
@@ -110,13 +129,14 @@ pub fn validate_x64_pe(path: &Path) -> Result<(), String> {
     }
 
     let pe_offset = u32::from_le_bytes(
-        bytes[0x3c..0x40]
+        dos_header[0x3c..0x40]
             .try_into()
             .expect("PE header offset is four bytes"),
-    ) as usize;
-    let machine_offset = pe_offset.saturating_add(4);
-    if bytes.len() < machine_offset.saturating_add(2)
-        || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0"
+    );
+    let mut pe_header = [0_u8; 6];
+    if file.seek(SeekFrom::Start(u64::from(pe_offset))).is_err()
+        || file.read_exact(&mut pe_header).is_err()
+        || &pe_header[..4] != b"PE\0\0"
     {
         return Err(format!(
             "Native runtime {} has an invalid PE header.",
@@ -125,7 +145,7 @@ pub fn validate_x64_pe(path: &Path) -> Result<(), String> {
     }
 
     let machine = u16::from_le_bytes(
-        bytes[machine_offset..machine_offset + 2]
+        pe_header[4..6]
             .try_into()
             .expect("PE machine field is two bytes"),
     );
@@ -139,13 +159,27 @@ pub fn validate_x64_pe(path: &Path) -> Result<(), String> {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|error| {
+    let mut file = fs::File::open(path).map_err(|error| {
         format!(
             "Unable to hash native playback runtime {}: {error}",
             path.display()
         )
     })?;
-    let digest = Sha256::digest(bytes);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| {
+            format!(
+                "Unable to hash native playback runtime {}: {error}",
+                path.display()
+            )
+        })?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let digest = hasher.finalize();
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -221,6 +255,17 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn streamed_hash_preserves_integrity_across_buffer_boundaries() {
+        use sha2::{Digest, Sha256};
+        let path = std::env::temp_dir().join(format!("luna-runtime-{}.dll", Uuid::new_v4()));
+        let bytes: Vec<u8> = (0..150_003).map(|i| (i % 251) as u8).collect();
+        fs::write(&path, &bytes).unwrap();
+        let expected = format!("{:x}", Sha256::digest(&bytes));
+        assert_eq!(super::sha256_file(&path).unwrap(), expected);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn rejects_non_pe_and_non_x64_runtime_files() {
         let path = std::env::temp_dir().join(format!("luna-runtime-{}.dll", Uuid::new_v4()));
         let mut bytes = vec![0; 0x80];
@@ -231,6 +276,15 @@ mod tests {
         fs::write(&path, bytes).unwrap();
 
         assert!(validate_x64_pe(&path).unwrap_err().contains("not x64"));
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0x44..0x46].copy_from_slice(&(0x8664_u16).to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert!(validate_x64_pe(&path).is_ok());
+        bytes[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert!(validate_x64_pe(&path)
+            .unwrap_err()
+            .contains("invalid PE header"));
         let _ = fs::remove_file(path);
     }
 }

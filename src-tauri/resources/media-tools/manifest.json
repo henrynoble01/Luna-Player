@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "status": "pendingApproval",
+  "status": "approved",
   "target": {
     "os": "windows",
     "architecture": "x86_64"
@@ -9,58 +9,184 @@
     {
       "name": "ffmpeg",
       "path": "ffmpeg.exe",
-      "version": "PENDING_APPROVAL",
-      "build": "PENDING_APPROVAL",
+      "version": "9.0.2",
+      "build": "n9.0.2-39-g7adfbe40dc-20261031; BtbN win64-gpl-shared-9.0; gcc 16.2.0",
       "architecture": "x86_64",
       "source": {
-        "url": "PENDING_APPROVAL",
-        "retrievedAt": "PENDING_APPROVAL",
-        "provenance": "PENDING_APPROVAL"
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
+        "retrievedAt": "2026-11-06T21:42:11.201Z",
+        "provenance": "Unmodified BtbN monthly Windows x64 GPL shared build; archive verified against publisher GitHub release asset SHA-256 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df"
       },
       "licenses": [
         {
-          "name": "PENDING_APPROVAL",
-          "spdx": "PENDING_APPROVAL",
-          "noticeFile": "licenses/ffmpeg.LICENSE.txt"
+          "name": "GNU General Public License version 3 or later",
+          "spdx": "GPL-3.0-or-later",
+          "noticeFile": "licenses/FFmpeg.GPL-3.0.txt"
         }
       ],
-      "sha256": "PENDING_APPROVAL",
+      "sha256": "e808e7afdf013284a8541d798251bf644ccba9da19cbb70dc5d2618dee17a534",
       "dependencies": [
         {
-          "name": "PENDING_APPROVAL",
-          "version": "PENDING_APPROVAL",
-          "license": "PENDING_APPROVAL",
-          "source": "PENDING_APPROVAL"
+          "name": "libavutil",
+          "version": "61.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavcodec",
+          "version": "63.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavformat",
+          "version": "63.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavdevice",
+          "version": "63.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavfilter",
+          "version": "12.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libswscale",
+          "version": "10.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libswresample",
+          "version": "7.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "BtbN external dependencies linked into the shared FFmpeg DLLs",
+          "version": "autobuild-2026-10-31-12-59 / 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
+          "license": "GPL-3.0-or-later (aggregate build; individual upstream licenses remain applicable)",
+          "source": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59/scripts.d"
+        },
+        {
+          "name": "Windows system runtime",
+          "version": "Windows 10/11 x64",
+          "license": "Microsoft Windows system components (provided by the OS)",
+          "source": "Windows installation; not redistributed with this package"
         }
       ]
     },
     {
       "name": "ffprobe",
       "path": "ffprobe.exe",
-      "version": "PENDING_APPROVAL",
-      "build": "PENDING_APPROVAL",
+      "version": "9.0.2",
+      "build": "n9.0.2-39-g7adfbe40dc-20261031; BtbN win64-gpl-shared-9.0; gcc 16.2.0",
       "architecture": "x86_64",
       "source": {
-        "url": "PENDING_APPROVAL",
-        "retrievedAt": "PENDING_APPROVAL",
-        "provenance": "PENDING_APPROVAL"
+        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
+        "retrievedAt": "2026-11-06T21:42:11.202Z",
+        "provenance": "Unmodified BtbN monthly Windows x64 GPL shared build; archive verified against publisher GitHub release asset SHA-256 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df"
       },
       "licenses": [
         {
-          "name": "PENDING_APPROVAL",
-          "spdx": "PENDING_APPROVAL",
-          "noticeFile": "licenses/ffprobe.LICENSE.txt"
+          "name": "GNU General Public License version 3 or later",
+          "spdx": "GPL-3.0-or-later",
+          "noticeFile": "licenses/FFmpeg.GPL-3.0.txt"
         }
       ],
-      "sha256": "PENDING_APPROVAL",
+      "sha256": "18cc6c871af2494a4d917674327ebf31b48d113982b1c772bab13c0a292c2bca",
       "dependencies": [
         {
-          "name": "PENDING_APPROVAL",
-          "version": "PENDING_APPROVAL",
-          "license": "PENDING_APPROVAL",
-          "source": "PENDING_APPROVAL"
+          "name": "libavutil",
+          "version": "61.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavcodec",
+          "version": "63.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavformat",
+          "version": "63.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavdevice",
+          "version": "63.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libavfilter",
+          "version": "12.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libswscale",
+          "version": "10.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "libswresample",
+          "version": "7.1.102",
+          "license": "GPL-3.0-or-later (configured FFmpeg build)",
+          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+        },
+        {
+          "name": "BtbN external dependencies linked into the shared FFmpeg DLLs",
+          "version": "autobuild-2026-10-31-12-59 / 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
+          "license": "GPL-3.0-or-later (aggregate build; individual upstream licenses remain applicable)",
+          "source": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59/scripts.d"
+        },
+        {
+          "name": "Windows system runtime",
+          "version": "Windows 10/11 x64",
+          "license": "Microsoft Windows system components (provided by the OS)",
+          "source": "Windows installation; not redistributed with this package"
         }
       ]
+    }
+  ],
+  "runtimeFiles": [
+    {
+      "path": "avcodec-63.dll",
+      "sha256": "d1a06c0e117fd11ec11449aa2ca1c3d3970825b5c5e04da818e291c648237e0e"
+    },
+    {
+      "path": "avdevice-63.dll",
+      "sha256": "4e1a08a8fd03ac3fd1861048485c954dbccea2809b9e8f2416867934acaef7e5"
+    },
+    {
+      "path": "avfilter-12.dll",
+      "sha256": "2f815a0430505d8c55f9b4a702c0e8fcc6e01f3348ff4b873963a6e8f680506b"
+    },
+    {
+      "path": "avformat-63.dll",
+      "sha256": "54d31f2ba5fb53689635f876f188c3f82dd5493d9b5adb54b555ef029f5e3374"
+    },
+    {
+      "path": "avutil-61.dll",
+      "sha256": "87fd34e22aab2d2f8abc5b1b819e97f58fd817eb6cf92a2ea55cd25f4e7f7f13"
+    },
+    {
+      "path": "swresample-7.dll",
+      "sha256": "43a5ea4395a47967b57b82e7f28a0c29d4f48f413d0bd6998dcd5c00113d7ec3"
+    },
+    {
+      "path": "swscale-10.dll",
+      "sha256": "1a60407f390640666c75eee0cdbfbf7a32a2d5d37aac7a88d51eb3dc22f8048d"
     }
   ]
 }

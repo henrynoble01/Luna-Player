@@ -153,12 +153,26 @@ pub async fn list_directory(
 /// Return the globally indexed video catalog. The catalog is populated by the
 /// background scan command and can be read while that scan is still running.
 #[tauri::command(rename_all = "camelCase")]
-pub fn list_library_videos(
+pub async fn list_library_videos(
     database: State<'_, DatabaseState>,
     state: State<'_, MediaTools>,
 ) -> Result<DirectorySnapshot, CommandError> {
-    purge_invalid_ts_catalog(database.inner(), &state.ffprobe)?;
-    let media = database::load_library_videos(database.inner())?;
+    let database = database.inner().clone();
+    let ffprobe = state.ffprobe.clone();
+    // Availability checks can touch slow or disconnected drives. Keep them off
+    // the UI thread, and validate the catalog only once per request.
+    let media = tauri::async_runtime::spawn_blocking(move || {
+        let mut media = database::load_library_videos(&database)?;
+        filter_invalid_ts_catalog(&database, &ffprobe, &mut media)?;
+        Ok::<_, CommandError>(media)
+    })
+    .await
+    .map_err(|error| {
+        CommandError::new(
+            CommandErrorCode::Internal,
+            format!("library catalog worker failed: {error}"),
+        )
+    })??;
     let total_entries = media.len();
     let entries = media
         .into_iter()
@@ -180,22 +194,26 @@ pub fn list_library_videos(
     })
 }
 
-/// Remove `.ts` rows created by an older extension-only scanner. Real MPEG
+/// Hide `.ts` rows created by an older extension-only scanner. Real MPEG
 /// transport streams survive because they pass the same FFprobe-backed
-/// predicate used by fresh scans.
-fn purge_invalid_ts_catalog(
+/// predicate used by fresh scans. Rejected rows retain their playback history.
+fn filter_invalid_ts_catalog(
     database: &DatabaseState,
     ffprobe_path: &Path,
+    media: &mut Vec<MediaItem>,
 ) -> Result<(), CommandError> {
     let probe = library::FfprobeMediaProbe::new(ffprobe_path.to_owned());
-    let stale_ids = database::load_library_videos(database)?
-        .into_iter()
-        .filter(|media| media.extension.eq_ignore_ascii_case("ts"))
-        .filter(|media| !library::is_valid_video_file(Path::new(&media.canonical_path), &probe))
-        .map(|media| media.id)
-        .collect::<Vec<_>>();
+    let mut stale_ids = Vec::new();
+    media.retain(|media| {
+        let invalid = media.extension.eq_ignore_ascii_case("ts")
+            && !library::is_valid_video_file(Path::new(&media.canonical_path), &probe);
+        if invalid {
+            stale_ids.push(media.id.clone());
+        }
+        !invalid
+    });
 
-    database::remove_media_items(database, &stale_ids)
+    database::mark_media_unavailable(database, &stale_ids)
 }
 
 /// Start one detached, blocking-pool worker for all mounted drive roots. A
@@ -283,6 +301,21 @@ pub async fn read_media_metadata(
 
 fn emit_metadata_updated(app: &AppHandle, payload: MetadataUpdatedEvent) {
     let _ = app.emit("metadata_updated", payload);
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn recycle_media(
+    app: AppHandle,
+    media_reference: crate::contracts::MediaReference,
+) -> Result<(), CommandError> {
+    let parent = Path::new(&media_reference.canonical_path).parent().map(|path| path.to_string_lossy().into_owned());
+    tauri::async_runtime::spawn_blocking(move || library::recycle_media(&media_reference))
+        .await
+        .map_err(|error| CommandError::new(CommandErrorCode::Internal, format!("Recycle Bin worker failed: {error}")))??;
+    if let Some(path) = parent {
+        let _ = app.emit("directory_invalidated", crate::contracts::DirectoryInvalidatedEvent { path });
+    }
+    Ok(())
 }
 
 fn emit_scan_progress(app: &AppHandle, payload: ScanProgressEvent) {

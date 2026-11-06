@@ -1,18 +1,22 @@
-import { onPlaybackError, onPlaybackEvent } from "../../services/events";
+import { onPlaybackError, onPlaybackEvent, onPlaybackPointerActivity } from "../../services/events";
 import {
   getResumeState,
   playbackClose,
   playbackGetState,
   playbackOpen,
+  playbackPrepare,
   playbackPause,
   playbackPlay,
   playbackSeek,
   playbackSelectAudioTrack,
   playbackSelectSubtitleTrack,
   playbackSetSpeed,
+  playbackSetEqualizer,
   playbackSetVolume,
   playbackResize,
   playbackSetFullscreen,
+  playbackSetVideoSizing,
+  playbackSetPresentation,
   savePlaybackState,
 } from "../../services/tauriApi";
 import type {
@@ -34,17 +38,22 @@ export function createTauriPlaybackService(): PlaybackService {
     getResumeState,
     savePlaybackState,
     playbackOpen,
+    playbackPrepare,
     playbackPlay,
     playbackPause,
     playbackSeek,
     playbackSetVolume,
     playbackSetSpeed,
+    playbackSetEqualizer,
     playbackSelectAudioTrack,
     playbackSelectSubtitleTrack,
     playbackGetState,
     playbackClose,
     playbackResize,
     playbackSetFullscreen,
+    playbackSetVideoSizing,
+    playbackSetPresentation,
+    subscribeToPointerActivity: onPlaybackPointerActivity,
   };
 }
 

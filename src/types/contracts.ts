@@ -222,6 +222,15 @@ export interface PlaybackSurfaceBounds {
   height: number;
 }
 
+export type VideoSizingMode = "fit" | "fill" | "stretch";
+
+/** WebView controls to keep above the native video, in CSS viewport pixels. */
+export interface PlaybackPresentation {
+  fullscreen: boolean;
+  controlsHidden: boolean;
+  overlays: PlaybackSurfaceBounds[];
+}
+
 export interface ScanProgressEvent {
   path: string;
   scanned: number;

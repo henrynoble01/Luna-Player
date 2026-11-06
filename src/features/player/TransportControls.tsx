@@ -48,7 +48,7 @@ export function TransportControls({
         aria-label={`Skip backward ${skipSeconds} seconds`}
         title={`Skip backward ${skipSeconds} seconds`}
       >
-        <PlayerIcon name="skipBackward" />
+        <PlayerIcon name="skipBackward" size={24} />
         <span aria-hidden="true">{skipSeconds}</span>
       </button>
       <button
@@ -69,7 +69,7 @@ export function TransportControls({
         aria-label={`Skip forward ${skipSeconds} seconds`}
         title={`Skip forward ${skipSeconds} seconds`}
       >
-        <PlayerIcon name="skipForward" />
+        <PlayerIcon name="skipForward" size={24} />
         <span aria-hidden="true">{skipSeconds}</span>
       </button>
       <button

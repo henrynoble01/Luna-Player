@@ -1,4 +1,5 @@
 export { AppShell, type AppShellProps } from "./AppShell";
+export { BrandLogo, type BrandLogoProps } from "./BrandLogo";
 export { Breadcrumbs, type BreadcrumbItem, type BreadcrumbsProps } from "./Breadcrumbs";
 export { ContentFrame, type ContentFrameProps } from "./ContentFrame";
 export { DensitySlider, type DensitySliderProps } from "./DensitySlider";

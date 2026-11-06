@@ -20,6 +20,8 @@ export interface HtmlVideoFallbackProps {
   volume: number;
   speed: number;
   onTogglePlayback?: () => void;
+  onHideControls?: () => void;
+  isFullscreen?: boolean;
   onPlaybackEvent?: (event: PlaybackEvent) => void;
 }
 
@@ -50,6 +52,8 @@ export function HtmlVideoFallback({
   volume,
   speed,
   onTogglePlayback,
+  onHideControls,
+  isFullscreen = false,
   onPlaybackEvent,
 }: HtmlVideoFallbackProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -184,7 +188,7 @@ export function HtmlVideoFallback({
     }
 
     // Apply an explicit seek effect before starting playback. Without this
-    // ordering, choosing Resume can start the element at 0 and let its first
+    // ordering, automatic resume can start the element at 0 and let its first
     // `playing` event race the currentTime update.
     if (isPlaying && video.paused) {
       void video.play().catch((error: unknown) => {
@@ -216,7 +220,9 @@ export function HtmlVideoFallback({
       preload="auto"
       playsInline
       muted={volume === 0}
-      onClick={onTogglePlayback}
+      data-player-video
+      onClick={isFullscreen ? onHideControls : onTogglePlayback}
+      onDoubleClick={isFullscreen ? onTogglePlayback : undefined}
       onLoadedMetadata={(event) => {
         const video = event.currentTarget;
         applyPendingPosition(video);

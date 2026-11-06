@@ -100,7 +100,7 @@ export function Popover({
           aria-label={label}
           aria-labelledby={triggerId}
           className={cn(
-            "absolute top-[calc(100%+0.5rem)] z-40 min-w-56 rounded-xl border border-luna-border-strong bg-luna-surface p-3 text-luna-text shadow-[var(--luna-shadow)]",
+            "absolute top-[calc(100%+0.5rem)] z-40 min-w-56 rounded-xl border border-luna-border-strong bg-luna-surface p-3 text-luna-text shadow-(--luna-shadow)",
             alignClasses[align],
             className,
           )}

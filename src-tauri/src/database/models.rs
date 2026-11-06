@@ -259,7 +259,7 @@ pub(crate) fn file_matches_fingerprint(media: &MediaRow) -> bool {
         .map(|modified| modified == media.modified_at)
         .unwrap_or(false);
 
-    size_matches && modified_matches
+    metadata.is_file() && size_matches && modified_matches
 }
 
 pub(crate) fn to_db_integer<T>(value: T, field: &str) -> Result<i64, crate::contracts::CommandError>

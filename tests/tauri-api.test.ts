@@ -6,6 +6,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 const {
+  playbackOpen,
+  playbackPrepare,
   playbackClose,
   playbackGetState,
   playbackPause,
@@ -68,6 +70,19 @@ describe("Tauri playback command boundary", () => {
 
     await playbackSetFullscreen(true);
     expect(invokeMock).toHaveBeenLastCalledWith("playback_set_fullscreen", { enabled: true });
+  });
+
+  it("passes the initial resume position with the open request and resets fresh opens", async () => {
+    const mediaReference = {
+      id: "media", canonicalPath: "C:\\Media\\clip.mp4", sizeBytes: 1,
+      modifiedAt: "2026-11-06T00:00:00Z",
+    };
+    await playbackPrepare();
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_prepare", undefined);
+    await playbackOpen(mediaReference, 12_000);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_open", { mediaReference, initialPositionMs: 12_000 });
+    await playbackOpen(mediaReference);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_open", { mediaReference, initialPositionMs: 0 });
   });
 
   it("types snapshot-returning commands as snapshots, including idle state", async () => {

@@ -43,7 +43,7 @@ export function ProgressBar({
         aria-valuenow={Math.min(safeMax, Math.max(0, value))}
         style={progressStyle}
       >
-        <div className="h-full w-[var(--luna-progress-width)] rounded-full bg-luna-accent transition-[width] duration-300" />
+        <div className="h-full w-(--luna-progress-width) rounded-full bg-luna-accent transition-[width] duration-300" />
       </div>
     </div>
   );

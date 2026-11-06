@@ -13,6 +13,8 @@ import type {
   MediaReference,
   PlaybackSnapshot,
   PlaybackSurfaceBounds,
+  PlaybackPresentation,
+  VideoSizingMode,
   PlaybackState,
   SavePlaybackStateInput,
   ThumbnailPayload,
@@ -165,6 +167,11 @@ export function readMediaMetadata(path: string): Promise<MediaItem> {
   return invokeCommand<MediaItem>("read_media_metadata", { path });
 }
 
+/** Revalidate the selected file before moving it to the Windows Recycle Bin. */
+export function recycleMedia(mediaReference: MediaReference): Promise<void> {
+  return invokeCommand<void>("recycle_media", { mediaReference });
+}
+
 /** Rust revalidates the path, size, and modified timestamp in `mediaReference`. */
 export function getThumbnail(
   mediaReference: MediaReference,
@@ -231,8 +238,12 @@ export function ackExternalFileOpen(id: number): Promise<void> {
 }
 
 /** The reference comes from a Rust directory result and is opaque to React. */
-export function playbackOpen(mediaReference: MediaReference): Promise<PlaybackSnapshot> {
-  return invokeCommand<PlaybackSnapshot>("playback_open", { mediaReference });
+export function playbackOpen(mediaReference: MediaReference, initialPositionMs = 0): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_open", { mediaReference, initialPositionMs });
+}
+
+export function playbackPrepare(): Promise<void> {
+  return invokeCommand<void>("playback_prepare");
 }
 
 export function playbackPlay(): Promise<PlaybackSnapshot> {
@@ -255,6 +266,10 @@ export function playbackSetVolume(value: number): Promise<PlaybackSnapshot> {
 
 export function playbackSetSpeed(value: number): Promise<PlaybackSnapshot> {
   return invokeCommand<PlaybackSnapshot>("playback_set_speed", { value });
+}
+
+export function playbackSetEqualizer(gains: number[]): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_set_equalizer", { gains });
 }
 
 export function playbackSelectAudioTrack(id: number | null): Promise<PlaybackSnapshot> {
@@ -280,4 +295,12 @@ export function playbackResize(bounds: PlaybackSurfaceBounds): Promise<PlaybackS
 
 export function playbackSetFullscreen(enabled: boolean): Promise<PlaybackSnapshot> {
   return invokeCommand<PlaybackSnapshot>("playback_set_fullscreen", { enabled });
+}
+
+export function playbackSetVideoSizing(mode: VideoSizingMode): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_set_video_sizing", { mode });
+}
+
+export function playbackSetPresentation(presentation: PlaybackPresentation): Promise<void> {
+  return invokeCommand<void>("playback_set_presentation", { presentation });
 }

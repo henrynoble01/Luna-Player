@@ -137,11 +137,11 @@ pub(crate) fn load_library_videos(
     media_repository::list_videos(state)
 }
 
-pub(crate) fn remove_media_items(
+pub(crate) fn mark_media_unavailable(
     state: &DatabaseState,
     media_ids: &[String],
 ) -> Result<(), CommandError> {
-    media_repository::delete_by_ids(state, media_ids)
+    media_repository::mark_unavailable(state, media_ids)
 }
 
 #[cfg(test)]
@@ -243,15 +243,19 @@ mod tests {
 
     fn real_media(id: &str, duration_ms: u64) -> (PathBuf, MediaItem) {
         let path = temp_media_path("mp4");
-        fs::write(&path, b"luna media fixture").expect("fixture file");
-        let metadata = fs::metadata(&path).expect("fixture metadata");
+        let media = real_media_at(&path, id, duration_ms);
+        (path, media)
+    }
+
+    fn real_media_at(path: &Path, id: &str, duration_ms: u64) -> MediaItem {
+        fs::write(path, b"luna media fixture").expect("fixture file");
+        let metadata = fs::metadata(path).expect("fixture metadata");
         let modified_at = metadata
             .modified()
             .ok()
             .and_then(models::system_time_to_timestamp)
             .expect("fixture modified time");
-        let media = media(&path, id, metadata.len(), &modified_at, duration_ms);
-        (path, media)
+        media(path, id, metadata.len(), &modified_at, duration_ms)
     }
 
     fn cleanup_media(path: &Path) {
@@ -325,33 +329,158 @@ mod tests {
     }
 
     #[test]
-    fn stale_media_rows_can_be_removed_without_affecting_other_rows() {
+    fn marking_media_unavailable_preserves_history_and_other_rows() {
         let database = TestDatabase::new();
         let (stale_path, stale_media) = real_media("stale-id", 600_000);
         let (valid_path, valid_media) = real_media("valid-id", 600_000);
 
-        media_repository::save_many(database.state(), &[stale_media, valid_media])
-            .expect("media rows should be saved");
-        media_repository::delete_by_ids(database.state(), &["stale-id".to_owned()])
-            .expect("stale row should be deleted");
+        let playback = playback_repository::save(
+            database.state(),
+            &input(stale_media, 120_000, 600_000, false),
+        )
+        .expect("playback history");
+        media_repository::save_many(database.state(), &[valid_media]).expect("valid media");
+        media_repository::mark_unavailable(database.state(), &["stale-id".to_owned()])
+            .expect("stale row should be marked unavailable");
 
         assert_eq!(
             media_repository::count(database.state()).expect("media count"),
-            1
+            2
         );
-        assert!(database
+        let stale = playback_repository::get_resume_row(database.state(), "stale-id")
+            .expect("stored history")
+            .expect("history retained");
+        assert!(!stale.media.available);
+        assert_eq!(stale.playback.to_contract().unwrap(), playback);
+        let valid_available: bool = database
             .state()
             .connection()
             .expect("connection")
             .query_row(
-                "SELECT id FROM media_items WHERE id = 'valid-id'",
+                "SELECT available FROM media_items WHERE id = 'valid-id'",
                 [],
-                |row| row.get::<_, String>(0),
+                |row| row.get(0),
             )
-            .is_ok());
+            .expect("valid availability");
+        assert!(valid_available);
 
         cleanup_media(&stale_path);
         cleanup_media(&valid_path);
+    }
+
+    #[test]
+    fn library_hides_deleted_folders_and_preserves_history_and_sessions() {
+        let database = TestDatabase::new();
+        let folder = temp_media_path("folder");
+        fs::create_dir(&folder).expect("fixture folder");
+        let path = folder.join("episode.mp4");
+        let media = real_media_at(&path, "deleted-id", 600_000);
+        let playback =
+            playback_repository::save(database.state(), &input(media, 120_000, 600_000, false))
+                .expect("playback history");
+        let (valid_path, valid_media) = real_media("remaining-id", 600_000);
+        media_repository::save_many(database.state(), &[valid_media]).expect("remaining media");
+        assert_eq!(
+            super::load_library_videos(database.state()).unwrap().len(),
+            2
+        );
+
+        fs::remove_file(&path).expect("delete episode");
+        fs::remove_dir(&folder).expect("delete folder");
+
+        let library = super::load_library_videos(database.state()).expect("refresh library");
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].id, "remaining-id");
+        let stored = playback_repository::get_resume_row(database.state(), "deleted-id")
+            .unwrap()
+            .expect("history retained");
+        assert!(!stored.media.available);
+        let history = super::load_history(database.state()).expect("history after deletion");
+        assert_eq!(history.len(), 1);
+        assert!(!history[0].media.available);
+        assert_eq!(history[0].playback, playback);
+        let sessions: i64 = database
+            .state()
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM play_sessions WHERE media_id = 'deleted-id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sessions, 1);
+        assert_eq!(media_repository::count(database.state()).unwrap(), 2);
+        cleanup_media(&valid_path);
+    }
+
+    #[test]
+    fn library_hides_moved_folders_and_restores_returned_files_with_their_resume_state() {
+        let database = TestDatabase::new();
+        let folder = temp_media_path("folder");
+        let moved_folder = folder.with_extension("moved");
+        fs::create_dir(&folder).expect("fixture folder");
+        let path = folder.join("episode.mp4");
+        let media = real_media_at(&path, "original-id", 600_000);
+        let playback = playback_repository::save(
+            database.state(),
+            &input(media.clone(), 180_000, 600_000, false),
+        )
+        .expect("original playback");
+
+        fs::rename(&folder, &moved_folder).expect("move fixture folder");
+        assert!(super::load_library_videos(database.state())
+            .unwrap()
+            .is_empty());
+        let mut moved_media = media;
+        moved_media.id = "moved-id".to_owned();
+        moved_media.canonical_path = moved_folder
+            .join("episode.mp4")
+            .to_string_lossy()
+            .into_owned();
+        media_repository::save_many(database.state(), &[moved_media]).expect("scan new location");
+        let library = super::load_library_videos(database.state()).unwrap();
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].id, "moved-id");
+        let history = super::load_history(database.state()).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].media.id, "original-id");
+        assert!(!history[0].media.available);
+        assert_eq!(history[0].playback, playback);
+
+        fs::rename(&moved_folder, &folder).expect("restore original folder");
+        let restored = super::load_library_videos(database.state()).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, "original-id");
+        assert!(restored[0].available);
+        assert_eq!(
+            super::load_resume_state(database.state(), "original-id").unwrap(),
+            Some(playback)
+        );
+        fs::remove_file(path).expect("remove fixture episode");
+        fs::remove_dir(folder).expect("remove fixture folder");
+    }
+
+    #[test]
+    fn library_does_not_restore_a_different_file_at_an_unavailable_path() {
+        let database = TestDatabase::new();
+        let (path, media) = real_media("replaced-id", 600_000);
+        let playback =
+            playback_repository::save(database.state(), &input(media, 240_000, 600_000, false))
+                .expect("original playback");
+        fs::remove_file(&path).expect("delete original file");
+        assert!(super::load_library_videos(database.state())
+            .unwrap()
+            .is_empty());
+        fs::write(&path, b"a different video with a different size").expect("replacement file");
+        assert!(super::load_library_videos(database.state())
+            .unwrap()
+            .is_empty());
+        let history = super::load_history(database.state()).unwrap();
+        assert_eq!(history.len(), 1);
+        assert!(!history[0].media.available);
+        assert_eq!(history[0].playback, playback);
+        cleanup_media(&path);
     }
 
     #[test]

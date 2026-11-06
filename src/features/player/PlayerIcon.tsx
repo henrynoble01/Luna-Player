@@ -125,15 +125,15 @@ export function PlayerIcon({ name, size = 20, ...props }: PlayerIconProps) {
     case "skipBackward":
       return (
         <svg {...commonProps}>
-          <path d="M9 7 4 12l5 5" />
-          <path d="M4 12h10a5 5 0 1 1-3.54-4.8" />
+          <path d="M3 3v5h5" />
+          <path d="M3.5 8a9 9 0 1 1-.5 7" />
         </svg>
       );
     case "skipForward":
       return (
         <svg {...commonProps}>
-          <path d="m15 7 5 5-5 5" />
-          <path d="M20 12H10a5 5 0 1 1 3.54-4.8" />
+          <path d="M21 3v5h-5" />
+          <path d="M20.5 8a9 9 0 1 0 .5 7" />
         </svg>
       );
     case "volume":

@@ -9,7 +9,7 @@ export interface ContentFrameProps extends HTMLAttributes<HTMLDivElement> {
 
 const widthClasses: Record<NonNullable<ContentFrameProps["width"]>, string> = {
   standard: "max-w-7xl",
-  wide: "max-w-[100rem]",
+  wide: "max-w-400",
   full: "max-w-none",
 };
 

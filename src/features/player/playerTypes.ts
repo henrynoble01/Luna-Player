@@ -8,6 +8,8 @@ import type {
   PlaybackEventType as SharedPlaybackEventType,
   PlaybackSnapshot as SharedPlaybackSnapshot,
   PlaybackSurfaceBounds,
+  PlaybackPresentation,
+  VideoSizingMode,
   PlaybackState,
   PlaybackTrack,
   PlaybackLifecycle,
@@ -77,7 +79,8 @@ export type PlaybackSnapshot = SharedPlaybackSnapshot;
 export interface PlaybackService {
   getResumeState(mediaId: string): Promise<PlaybackResumeState | null>;
   savePlaybackState(input: SavePlaybackStateInput): Promise<void>;
-  playbackOpen(reference: PlaybackMediaReference): Promise<PlaybackSnapshot>;
+  playbackOpen(reference: PlaybackMediaReference, initialPositionMs?: number): Promise<PlaybackSnapshot>;
+  playbackPrepare?(): Promise<void>;
   playbackPlay(): Promise<PlaybackSnapshot>;
   playbackPause(): Promise<PlaybackSnapshot>;
   playbackSeek(positionMs: number): Promise<PlaybackSnapshot>;
@@ -90,6 +93,11 @@ export interface PlaybackService {
   /** Optional for lightweight test adapters; native Tauri service implements it. */
   playbackResize?(bounds: PlaybackSurfaceBounds): Promise<PlaybackSnapshot>;
   playbackSetFullscreen?(enabled: boolean): Promise<PlaybackSnapshot>;
+  playbackSetVideoSizing?(mode: VideoSizingMode): Promise<PlaybackSnapshot>;
+  /** Five gains in dB, ordered 100 Hz, 300 Hz, 1 kHz, 3 kHz, 10 kHz. */
+  playbackSetEqualizer?(gains: number[]): Promise<PlaybackSnapshot>;
+  playbackSetPresentation?(presentation: PlaybackPresentation): Promise<void>;
+  subscribeToPointerActivity?(listener: (activity: "move" | "press") => void): MaybePromise<Unsubscribe>;
 }
 
 export type Unsubscribe = () => void;
@@ -102,6 +110,8 @@ export type PlaybackErrorSubscriber = (
 ) => MaybePromise<Unsubscribe>;
 
 export interface PlaybackControllerState {
+  /** Media whose playback state this snapshot describes. */
+  mediaId: string;
   status: PlayerPlaybackStatus;
   positionMs: number;
   durationMs: number;
@@ -112,7 +122,8 @@ export interface PlaybackControllerState {
   speed: number;
   isPlaying: boolean;
   error: PlaybackCommandError | null;
-  resumePrompt: {
+  /** Informational banner; playback has already resumed at this position. */
+  resumeNotice: {
     positionMs: number;
     durationMs: number;
   } | null;

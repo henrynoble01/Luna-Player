@@ -60,24 +60,24 @@ export function LibraryEmptyState({
   return (
     <section
       aria-labelledby="library-empty-title"
-      className="flex min-h-[18rem] flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--luna-border)] bg-[var(--luna-surface)] px-6 py-12 text-center"
+      className="flex min-h-72 flex-col items-center justify-center rounded-2xl border border-dashed border-luna-border bg-luna-surface px-6 py-12 text-center"
     >
-      <span className="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-[var(--luna-accent)]/12 text-[var(--luna-accent)]">
+      <span className="mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-luna-accent/12 text-luna-accent">
         <LibraryIcon name={text.icon} size={24} />
       </span>
       <h2
-        className="text-base font-semibold text-[var(--luna-text)]"
+        className="text-base font-semibold text-luna-text"
         id="library-empty-title"
       >
         {text.title}
       </h2>
-      <p className="mt-2 max-w-lg text-sm leading-6 text-[var(--luna-muted)]">
+      <p className="mt-2 max-w-lg text-sm leading-6 text-luna-muted">
         {text.description}
       </p>
       {kind === "query-no-matches" && query
         ? (
           <code
-            className="mt-3 max-w-full truncate rounded-lg bg-[var(--luna-bg)] px-3 py-1.5 text-xs text-[var(--luna-subtle)]"
+            className="mt-3 max-w-full truncate rounded-lg bg-luna-canvas px-3 py-1.5 text-xs text-luna-dim"
             title={query}
           >
             {query}
@@ -88,7 +88,7 @@ export function LibraryEmptyState({
         {(kind === "no-folder-selected" || kind === "no-videos-found") && onChooseFolder
           ? (
             <button
-              className="inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--luna-accent)] px-3.5 text-sm font-medium text-[var(--luna-text)] transition hover:bg-[var(--luna-accent-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--luna-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--luna-bg)]"
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-luna-accent px-3.5 text-sm font-medium text-luna-text transition hover:bg-luna-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent focus-visible:ring-offset-2 focus-visible:ring-offset-luna-canvas"
               onClick={onChooseFolder}
               type="button"
             >
@@ -100,7 +100,7 @@ export function LibraryEmptyState({
         {kind === "query-no-matches" && onClearQuery
           ? (
             <button
-              className="inline-flex h-9 items-center rounded-lg border border-[var(--luna-border)] bg-[var(--luna-bg)] px-3.5 text-sm font-medium text-[var(--luna-text)] transition hover:border-[var(--luna-accent)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--luna-accent)]"
+              className="inline-flex h-9 items-center rounded-lg border border-luna-border bg-luna-canvas px-3.5 text-sm font-medium text-luna-text transition hover:border-luna-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent"
               onClick={onClearQuery}
               type="button"
             >

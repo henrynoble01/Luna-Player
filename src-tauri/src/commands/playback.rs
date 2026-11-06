@@ -56,6 +56,9 @@ fn ensure_event_forwarder(app: &AppHandle, playback: &PlaybackManager) {
                         }
                     }
                     PlaybackInternalEvent::Shutdown => break,
+                    PlaybackInternalEvent::PointerActivity(activity) => {
+                        let _ = app.emit("playback_pointer_activity", activity);
+                    }
                 }
             }
         });
@@ -66,10 +69,21 @@ pub fn playback_open(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
     media_reference: MediaReference,
+    initial_position_ms: Option<u64>,
 ) -> Result<PlaybackSnapshot, PlaybackError> {
     prepare_native_surface(&app, &playback);
     ensure_event_forwarder(&app, &playback);
-    playback.open(media_reference)
+    playback.open_at(media_reference, initial_position_ms.unwrap_or(0))
+}
+
+#[tauri::command]
+pub fn playback_prepare(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+) -> Result<(), PlaybackError> {
+    prepare_native_surface(&app, &playback);
+    ensure_event_forwarder(&app, &playback);
+    playback.prepare()
 }
 
 #[tauri::command(async)]
@@ -131,6 +145,14 @@ pub fn playback_select_audio_track(
 }
 
 #[tauri::command(rename_all = "camelCase", async)]
+pub fn playback_set_equalizer(
+    playback: State<'_, PlaybackManager>,
+    gains: [f32; 5],
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    playback.set_equalizer(gains)
+}
+
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_select_subtitle_track(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -163,10 +185,28 @@ pub fn playback_set_fullscreen(
     playback.set_fullscreen(enabled)
 }
 
-// Runs off the main thread. `close` joins the playback worker, and libmpv's
-// teardown of its `wid`-embedded D3D11 output needs the main thread to keep
-// pumping window messages. Blocking the main thread on that join deadlocks the
-// application when switching media.
+#[tauri::command(rename_all = "camelCase", async)]
+pub fn playback_set_video_sizing(
+    playback: State<'_, PlaybackManager>,
+    mode: crate::player::surface::VideoSizingMode,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    playback.set_video_sizing(mode)
+}
+
+// Region/cursor changes belong to the UI thread that owns the native host.
+#[tauri::command]
+pub fn playback_set_presentation(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+    presentation: crate::player::surface::SurfacePresentation,
+) -> Result<(), PlaybackError> {
+    prepare_native_surface(&app, &playback);
+    ensure_event_forwarder(&app, &playback);
+    playback.set_presentation(presentation)
+}
+
+// Keep pumping native window messages while the worker stops this file.
+// The native player stays initialized until application shutdown.
 #[tauri::command(async)]
 pub fn playback_close(
     app: AppHandle,

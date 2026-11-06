@@ -20,6 +20,7 @@ import {
   Skeleton,
 } from "../../components/ui";
 import { PageHeader, SectionHeader } from "../../components/layout";
+import { displayFolderName } from "../library/libraryFormatters";
 import {
   formatDuration,
   formatLastPlayedAt,
@@ -115,7 +116,7 @@ function HistoryCard({
           </h3>
           <p
             className="mt-1 truncate text-sm text-luna-muted"
-            title={item.media.canonicalPath}
+            title={item.media.fileName}
           >
             {item.media.canonicalPath}
           </p>
@@ -456,7 +457,7 @@ export function HomeView(
                 <h3 className="font-medium">Your saved library location</h3>
                 <p
                   className="mt-1 truncate text-sm text-luna-muted"
-                  title={sections.lastOpenedFolder}
+                  title={displayFolderName(sections.lastOpenedFolder)}
                 >
                   {sections.lastOpenedFolder}
                 </p>

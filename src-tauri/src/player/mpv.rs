@@ -7,7 +7,7 @@
 
 use super::engine::{PlaybackBackendFactory, PlaybackEngine};
 use super::runtime::NativeRuntimeLocator;
-use super::surface::NativeSurfaceTarget;
+use super::surface::{NativeSurfaceTarget, VideoSizingMode};
 use super::types::{
     idle_snapshot, loaded_snapshot, no_media_error, validate_media_file, CommandErrorCode,
     MediaReference, PlaybackError, PlaybackEventType, PlaybackSnapshot, PlaybackStatus,
@@ -15,7 +15,8 @@ use super::types::{
 };
 use std::path::PathBuf;
 #[cfg(windows)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MpvFactory;
@@ -51,6 +52,9 @@ pub struct MpvBackend {
     surface: NativeSurfaceTarget,
     path: Option<String>,
     gpu_validated: bool,
+    equalizer_active: bool,
+    logger: Option<crate::diagnostics::DiagnosticLogger>,
+    open_started: Option<Instant>,
     #[cfg(windows)]
     runtime: Option<MpvRuntime>,
     #[cfg(windows)]
@@ -75,6 +79,9 @@ impl MpvBackend {
             surface: NativeSurfaceTarget::default(),
             path: None,
             gpu_validated: false,
+            equalizer_active: false,
+            logger: None,
+            open_started: None,
             #[cfg(windows)]
             runtime: None,
             #[cfg(windows)]
@@ -100,6 +107,15 @@ impl MpvBackend {
         }
         Ok(())
     }
+
+    fn log_timing(&self, stage: &str, started: Instant) {
+        if let Some(logger) = &self.logger {
+            logger.record(
+                "playback.timing",
+                &format!("{stage}={}", started.elapsed().as_millis()),
+            );
+        }
+    }
 }
 
 impl Default for MpvBackend {
@@ -110,46 +126,49 @@ impl Default for MpvBackend {
 
 impl PlaybackEngine for MpvBackend {
     fn set_surface_target(&mut self, target: NativeSurfaceTarget) -> Result<(), PlaybackError> {
+        if self.surface.child != 0 && self.surface.child != target.child {
+            self.close()?;
+        }
         self.surface = target;
         Ok(())
     }
 
-    fn open(&mut self, media: &MediaReference) -> Result<(), PlaybackError> {
-        let _ = validate_media_file(media)?;
-        self.path = Some(media.canonical_path.clone());
+    fn begin_open(
+        &mut self,
+        started: Instant,
+        logger: Option<crate::diagnostics::DiagnosticLogger>,
+    ) {
+        self.open_started = Some(started);
+        self.logger = logger;
+    }
 
-        #[cfg(not(windows))]
-        {
-            return Err(
-                self.error("Native libmpv playback is available only in the Windows x64 build.")
-            );
-        }
+    fn reusable(&self) -> bool {
+        true
+    }
 
+    fn prepare(&mut self) -> Result<(), PlaybackError> {
         #[cfg(windows)]
         {
+            if self.handle.is_some() {
+                return Ok(());
+            }
             if self.surface.child == 0 || !super::surface::is_valid(self.surface.child) {
                 return Err(self.error("The native playback rendering surface was not created."));
             }
-
-            // The child surface is created at 1x1 and is only sized by an
-            // explicit resize command, which the manager drops while no worker
-            // exists -- i.e. for the very first measurement the player sends,
-            // before this open. Without applying the bounds we already hold,
-            // libmpv would render into a 1x1 window: audible but invisible.
-            if self.surface.width > 0 && self.surface.height > 0 {
-                super::surface::apply(self.surface).map_err(|message| self.error(message))?;
-            }
-
+            let validation_started = Instant::now();
             let runtime_path = self
                 .runtime_locator
                 .libmpv_path()
                 .map_err(|message| self.error(message))?;
+            self.log_timing("runtime_validation_ms", validation_started);
+            let runtime_started = Instant::now();
             let runtime = MpvRuntime::load(&runtime_path)
                 .map_err(|message| self.error(format!("Unable to load libmpv: {message}")))?;
             let handle = runtime
                 .create()
                 .map_err(|message| self.error(format!("Unable to create libmpv: {message}")))?;
-
+            self.log_timing("runtime_load_ms", runtime_started);
+            let init_started = Instant::now();
             let configure_result = (|| {
                 runtime.set_option(handle, "terminal", "no")?;
                 runtime.set_option(handle, "msg-level", "all=error")?;
@@ -168,6 +187,9 @@ impl PlaybackEngine for MpvBackend {
                 runtime.set_option(handle, "pause", "yes")?;
                 runtime.set_option(handle, "keep-open", "yes")?;
                 runtime.set_option(handle, "idle", "yes")?;
+                runtime.set_option(handle, "force-window", "yes")?;
+                runtime.set_option(handle, "config", "no")?;
+                runtime.set_option(handle, "resume-playback", "no")?;
                 runtime.set_option(handle, "osc", "no")?;
                 runtime.set_option(handle, "input-default-bindings", "no")?;
                 runtime.initialize(handle)?;
@@ -176,13 +198,6 @@ impl PlaybackEngine for MpvBackend {
                 runtime.observe(handle, "pause", MPV_FORMAT_FLAG)?;
                 runtime.observe(handle, "volume", MPV_FORMAT_DOUBLE)?;
                 runtime.observe(handle, "speed", MPV_FORMAT_DOUBLE)?;
-                runtime.load_file(handle, &media.canonical_path)?;
-                // `loadfile` is asynchronous.  Do not let the manager publish
-                // a ready snapshot until libmpv has finished creating the
-                // media timeline; a seek issued immediately after `open`
-                // otherwise races the file-loaded transition and is reset to
-                // zero by libmpv.
-                Self::wait_for_file_loaded(&runtime, handle)?;
                 Ok::<(), String>(())
             })();
 
@@ -191,12 +206,55 @@ impl PlaybackEngine for MpvBackend {
                 return Err(self.error(message));
             }
 
+            self.log_timing("engine_init_ms", init_started);
             self.runtime = Some(runtime);
             self.handle = Some(handle);
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, media: &MediaReference) -> Result<(), PlaybackError> {
+        self.open_at(media, 0)
+    }
+
+    fn open_at(&mut self, media: &MediaReference, position_ms: u64) -> Result<(), PlaybackError> {
+        let _ = validate_media_file(media)?;
+        self.path = Some(media.canonical_path.clone());
+        #[cfg(not(windows))]
+        {
+            return Err(
+                self.error("Native libmpv playback is available only in the Windows x64 build.")
+            );
+        }
+        #[cfg(windows)]
+        {
+            self.prepare()?;
+            if self.surface.width > 0 && self.surface.height > 0 {
+                super::surface::apply(self.surface).map_err(|message| self.error(message))?;
+            }
+            let load_started = Instant::now();
+            let runtime = self.runtime.as_ref().unwrap();
+            let handle = self.handle.unwrap();
+            runtime
+                .set_property(handle, "pause", "yes")
+                .map_err(|message| self.error(message))?;
+            // Set before loadfile, and reset for every file. This avoids a
+            // decode at zero followed by a separate seek to saved progress.
+            runtime
+                .set_property(handle, "start", &(position_ms as f64 / 1000.0).to_string())
+                .map_err(|message| self.error(message))?;
+            runtime
+                .load_file(handle, &media.canonical_path)
+                .map_err(|message| self.error(message))?;
+            Self::wait_for_file_loaded(runtime, handle).map_err(|message| self.error(message))?;
+            self.log_timing("file_load_ms", load_started);
             self.snapshot = loaded_snapshot(media);
+            self.snapshot.position_ms = position_ms;
             self.snapshot.status = PlaybackStatus::Paused;
             self.snapshot.error = None;
             self.gpu_validated = false;
+            // Ignore clicks from a previous file or while this file loaded.
+            super::surface::take_clicks(self.surface.child);
             self.refresh_state()?;
             self.refresh_tracks();
             Ok(())
@@ -256,6 +314,69 @@ impl PlaybackEngine for MpvBackend {
         Ok(())
     }
 
+    fn set_video_sizing(&mut self, mode: VideoSizingMode) -> Result<(), PlaybackError> {
+        self.require_media()?;
+        #[cfg(windows)]
+        {
+            self.set_property("video-unscaled", "no")?;
+            self.set_property("video-zoom", "0")?;
+            self.set_property(
+                "keepaspect",
+                if matches!(mode, VideoSizingMode::Stretch) {
+                    "no"
+                } else {
+                    "yes"
+                },
+            )?;
+            self.set_property(
+                "panscan",
+                if matches!(mode, VideoSizingMode::Fill) {
+                    "1"
+                } else {
+                    "0"
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn set_equalizer(&mut self, gains: [f32; 5]) -> Result<(), PlaybackError> {
+        self.require_media()?;
+        #[cfg(windows)]
+        {
+            let runtime = self
+                .runtime
+                .as_ref()
+                .ok_or_else(|| self.error("libmpv is not initialized."))?;
+            let handle = self
+                .handle
+                .ok_or_else(|| self.error("libmpv has no active player."))?;
+            if gains.iter().all(|gain| *gain == 0.0) {
+                if self.equalizer_active {
+                    runtime.run_command(handle, &["af", "remove", "@luna-equalizer"])
+                        .map_err(|message| self.error(message))?;
+                    self.equalizer_active = false;
+                }
+                return Ok(());
+            }
+            let filters = [100, 300, 1000, 3000, 10000]
+                .iter()
+                .zip(gains)
+                .map(|(frequency, gain)| format!("equalizer=f={frequency}:t=o:w=1:g={gain}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            // A labeled add replaces only our EQ, preserving other audio filters.
+            let filter = format!("@luna-equalizer:lavfi=[{filters}]");
+            runtime
+                .run_command(handle, &["af", "add", &filter])
+                .map_err(|message| self.error(message))?;
+            self.equalizer_active = true;
+        }
+        #[cfg(not(windows))]
+        let _ = gains;
+        Ok(())
+    }
+
     fn select_audio_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError> {
         self.require_media()?;
         #[cfg(windows)]
@@ -292,7 +413,11 @@ impl PlaybackEngine for MpvBackend {
     fn resize_surface(&mut self, target: NativeSurfaceTarget) -> Result<(), PlaybackError> {
         self.surface = target;
         #[cfg(windows)]
-        if target.child != 0 && target.width > 0 && target.height > 0 {
+        if self.snapshot.media_id.is_some()
+            && target.child != 0
+            && target.width > 0
+            && target.height > 0
+        {
             super::surface::apply(target).map_err(|message| self.error(message))?;
         }
         Ok(())
@@ -300,7 +425,7 @@ impl PlaybackEngine for MpvBackend {
 
     fn set_fullscreen(&mut self, enabled: bool) -> Result<(), PlaybackError> {
         #[cfg(windows)]
-        if enabled && self.surface.child != 0 {
+        if self.snapshot.media_id.is_some() && enabled && self.surface.child != 0 {
             super::surface::apply(self.surface).map_err(|message| self.error(message))?;
         }
         if self.snapshot.media_id.is_some() {
@@ -323,31 +448,68 @@ impl PlaybackEngine for MpvBackend {
 
         #[cfg(windows)]
         {
-            let event_id = self
-                .runtime
-                .as_ref()
-                .zip(self.handle)
-                .and_then(|(runtime, handle)| runtime.poll(handle));
+            // The embedded mpv HWND is disabled for input on Windows. Its
+            // parent host queues clicks for this serialized playback worker.
+            let clicks = super::surface::take_clicks(self.surface.child);
+            if clicks > 0 {
+                if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
+                    for _ in 0..clicks {
+                        if runtime.property_string(handle, "eof-reached").as_deref() == Some("yes")
+                        {
+                            runtime
+                                .run_command(handle, &["seek", "0", "absolute+exact"])
+                                .map_err(|message| self.error(message))?;
+                            runtime
+                                .set_property(handle, "pause", "no")
+                                .map_err(|message| self.error(message))?;
+                        } else {
+                            runtime
+                                .run_command(handle, &["cycle", "pause"])
+                                .map_err(|message| self.error(message))?;
+                        }
+                    }
+                }
+            }
+            let mut ended = false;
+            let mut loaded = false;
+            let mut video_reconfigured = false;
+            // Property notifications often arrive in a burst. Reading one per
+            // 50 ms worker tick makes readiness and end events visibly late.
+            if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
+                for _ in 0..256 {
+                    let Some(event) = runtime.poll(handle) else {
+                        break;
+                    };
+                    match event {
+                        MPV_EVENT_END_FILE => ended = true,
+                        MPV_EVENT_FILE_LOADED => loaded = true,
+                        MPV_EVENT_VIDEO_RECONFIG => video_reconfigured = true,
+                        MPV_EVENT_PLAYBACK_RESTART => {
+                            if let Some(started) = self.open_started.take() {
+                                self.log_timing("first_frame_ready_ms", started);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let previous_status = self.snapshot.status;
             let previous_position = self.snapshot.position_ms;
             self.refresh_state()?;
 
-            if event_id == Some(MPV_EVENT_END_FILE) {
+            if ended {
                 self.snapshot.status = PlaybackStatus::Ended;
                 return Ok(Some(PlaybackEventType::Ended));
             }
-            if event_id == Some(MPV_EVENT_FILE_LOADED) {
+            if loaded {
                 self.refresh_tracks();
                 return Ok(Some(PlaybackEventType::Loaded));
             }
-            if event_id == Some(MPV_EVENT_VIDEO_RECONFIG) && self.gpu_validated {
+            if video_reconfigured && self.gpu_validated {
                 self.refresh_tracks();
                 return Ok(Some(PlaybackEventType::Loaded));
             }
-            if event_id == Some(MPV_EVENT_VIDEO_RECONFIG)
-                && self.snapshot.duration_ms > 0
-                && !self.gpu_validated
-            {
+            if video_reconfigured && self.snapshot.duration_ms > 0 && !self.gpu_validated {
                 return Err(self.error(
                     "libmpv opened the file without a validated D3D11 GPU output surface.",
                 ));
@@ -368,11 +530,41 @@ impl PlaybackEngine for MpvBackend {
         }
     }
 
+    fn stop(&mut self) -> Result<(), PlaybackError> {
+        #[cfg(windows)]
+        if self.snapshot.media_id.is_some() {
+            if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
+                runtime
+                    .set_property(handle, "pause", "yes")
+                    .map_err(|message| self.error(message))?;
+                runtime
+                    .run_command(handle, &["stop"])
+                    .map_err(|message| self.error(message))?;
+                // The warm engine outlives the controls. A new player view
+                // starts flat; its selected curve is reapplied after opening.
+                if self.equalizer_active {
+                    runtime.run_command(handle, &["af", "remove", "@luna-equalizer"])
+                        .map_err(|message| self.error(message))?;
+                    self.equalizer_active = false;
+                }
+            }
+        }
+        if self.surface.child != 0 {
+            super::surface::hide(self.surface.child);
+        }
+        self.snapshot = idle_snapshot();
+        self.path = None;
+        self.open_started = None;
+        self.gpu_validated = false;
+        Ok(())
+    }
+
     fn close(&mut self) -> Result<(), PlaybackError> {
         #[cfg(windows)]
         if let (Some(runtime), Some(handle)) = (self.runtime.take(), self.handle.take()) {
             runtime.terminate(handle);
         }
+        self.equalizer_active = false;
         if self.surface.child != 0 {
             super::surface::hide(self.surface.child);
         }
@@ -380,6 +572,7 @@ impl PlaybackEngine for MpvBackend {
         self.path = None;
         self.surface = NativeSurfaceTarget::default();
         self.gpu_validated = false;
+        self.open_started = None;
         Ok(())
     }
 }
@@ -389,11 +582,18 @@ impl MpvBackend {
     fn wait_for_file_loaded(runtime: &MpvRuntime, handle: MpvHandle) -> Result<(), String> {
         const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
         let deadline = Instant::now() + OPEN_TIMEOUT;
+        let mut started = false;
 
         loop {
+            if Instant::now() >= deadline {
+                return Err("libmpv did not finish loading the media in time.".to_owned());
+            }
             match runtime.wait_event(handle, 0.1) {
-                Some(MPV_EVENT_FILE_LOADED) => return Ok(()),
-                Some(MPV_EVENT_END_FILE) => {
+                // A reused player can still have END_FILE queued for the old
+                // file. Only events after this load's START_FILE belong to it.
+                Some(MPV_EVENT_START_FILE) => started = true,
+                Some(MPV_EVENT_FILE_LOADED) if started => return Ok(()),
+                Some(MPV_EVENT_END_FILE) if started => {
                     return Err("libmpv ended the media before it finished loading.".to_owned())
                 }
                 Some(_) => {}
@@ -545,6 +745,10 @@ const MPV_FORMAT_FLAG: i32 = 3;
 const MPV_FORMAT_DOUBLE: i32 = 5;
 #[cfg(windows)]
 const MPV_EVENT_FILE_LOADED: i32 = 8;
+#[cfg(windows)]
+const MPV_EVENT_START_FILE: i32 = 6;
+#[cfg(windows)]
+const MPV_EVENT_PLAYBACK_RESTART: i32 = 21;
 #[cfg(windows)]
 const MPV_EVENT_END_FILE: i32 = 7;
 #[cfg(windows)]
@@ -706,6 +910,25 @@ impl MpvRuntime {
         }
     }
 
+    fn run_command(&self, handle: MpvHandle, args: &[&str]) -> Result<(), String> {
+        let strings = args
+            .iter()
+            .map(|arg| std::ffi::CString::new(*arg))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "The mpv command contains a NUL byte.".to_owned())?;
+        let mut pointers: Vec<_> = strings.iter().map(|arg| arg.as_ptr()).collect();
+        pointers.push(std::ptr::null());
+        let result = unsafe { (self.command)(handle, pointers.as_ptr()) };
+        if result < 0 {
+            Err(format!(
+                "mpv command {:?} failed with code {result}.",
+                args.first()
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     fn set_property(&self, handle: MpvHandle, name: &str, value: &str) -> Result<(), String> {
         let name = std::ffi::CString::new(name).map_err(|_| "Invalid property name.".to_owned())?;
         let value =
@@ -776,3 +999,103 @@ extern "system" {
 
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+
+#[cfg(all(test, windows))]
+mod startup_tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    /// Exercises the bundled decoder without opening a desktop window. Run
+    /// explicitly on Windows with the provisioned libmpv and FFmpeg runtimes.
+    #[test]
+    #[ignore = "requires bundled Windows libmpv and FFmpeg"]
+    fn real_runtime_resumes_and_reopens_without_reinitializing() {
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let path = std::env::temp_dir().join(format!("luna-startup-{}.mp4", uuid::Uuid::new_v4()));
+        let output = std::process::Command::new(resources.join("media-tools/ffmpeg.exe"))
+            .creation_flags(0x08000000)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=160x90:r=24",
+                "-t",
+                "30",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "48",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&path)
+            .output()
+            .expect("FFmpeg must generate the seek fixture");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let dll = NativeRuntimeLocator::new(Some(resources))
+            .libmpv_path()
+            .unwrap();
+        let runtime = MpvRuntime::load(&dll).unwrap();
+        let handle = runtime.create().unwrap();
+        let result = (|| -> Result<(), String> {
+            for (key, value) in [
+                ("config", "no"),
+                ("vo", "null"),
+                ("ao", "null"),
+                ("pause", "yes"),
+                ("idle", "yes"),
+                ("keep-open", "yes"),
+                ("resume-playback", "no"),
+                ("terminal", "no"),
+            ] {
+                runtime.set_option(handle, key, value)?;
+            }
+            runtime.initialize(handle)?;
+            for target in [12.0, 0.0, 5.25, 22.0] {
+                let started = Instant::now();
+                runtime.set_property(handle, "pause", "yes")?;
+                runtime.set_property(handle, "start", &target.to_string())?;
+                runtime.load_file(handle, &path.to_string_lossy())?;
+                MpvBackend::wait_for_file_loaded(&runtime, handle)?;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if runtime.wait_event(handle, 0.05) == Some(MPV_EVENT_PLAYBACK_RESTART) {
+                        break;
+                    }
+                    if Instant::now() > deadline {
+                        return Err("No first frame after initial seek".into());
+                    }
+                }
+                let actual = runtime
+                    .property_f64(handle, "time-pos")
+                    .ok_or("No resumed position")?;
+                if (actual - target).abs() > 0.1 {
+                    return Err(format!(
+                        "Requested {target}s but decoder started at {actual}s"
+                    ));
+                }
+                eprintln!(
+                    "resume_s={target} first_frame_ready_ms={}",
+                    started.elapsed().as_millis()
+                );
+                runtime.set_property(handle, "pause", "no")?;
+                runtime.run_command(handle, &["stop"])?;
+                // Deliberately do not drain END_FILE: the next open must
+                // distinguish old-file events from its own startup events.
+            }
+            Ok(())
+        })();
+        runtime.terminate(handle);
+        let _ = std::fs::remove_file(path);
+        result.unwrap();
+    }
+}

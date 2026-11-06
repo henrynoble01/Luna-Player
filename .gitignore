@@ -31,3 +31,8 @@ artifacts/windows-validation-smoke*/
 # committed; the binary itself is fetched by scripts/windows/Get-LibmpvRuntime.ps1.
 src-tauri/resources/playback/*
 !src-tauri/resources/playback/libmpv.lock.json
+
+# Pinned FFmpeg/FFprobe binaries are provisioned by Get-MediaTools.ps1.
+# Keep the lock, release manifest and upstream license/source records tracked.
+src-tauri/resources/media-tools/*.exe
+src-tauri/resources/media-tools/*.dll

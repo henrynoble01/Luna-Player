@@ -5,7 +5,7 @@
 //! touch a concrete backend.  In particular, opening/probing a file never
 //! happens on the Tauri command thread.
 
-use super::surface::NativeSurfaceTarget;
+use super::surface::{NativeSurfaceTarget, SurfacePresentation, VideoSizingMode};
 use super::types::{
     event_from_snapshot, failed_snapshot, idle_snapshot, invalid_argument, loading_snapshot,
     no_media_error, validate_media_shape, worker_error, MediaReference, PlaybackError,
@@ -15,18 +15,50 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub trait PlaybackEngine: Send {
+    fn prepare(&mut self) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn begin_open(
+        &mut self,
+        _started: Instant,
+        _logger: Option<crate::diagnostics::DiagnosticLogger>,
+    ) {
+    }
+    fn reusable(&self) -> bool {
+        false
+    }
+    /// Release this file while retaining the native runtime, if supported.
+    fn stop(&mut self) -> Result<(), PlaybackError> {
+        self.close()
+    }
     /// Implementations may do file probing and native initialization here.
     /// The manager invokes this only on its worker thread.
     fn open(&mut self, media: &MediaReference) -> Result<(), PlaybackError>;
+    fn open_at(&mut self, media: &MediaReference, position_ms: u64) -> Result<(), PlaybackError> {
+        self.open(media)?;
+        if position_ms > 0 {
+            self.seek(position_ms)?;
+        }
+        Ok(())
+    }
 
     fn play(&mut self) -> Result<(), PlaybackError>;
     fn pause(&mut self) -> Result<(), PlaybackError>;
     fn seek(&mut self, position_ms: u64) -> Result<(), PlaybackError>;
     fn set_volume(&mut self, value: f32) -> Result<(), PlaybackError>;
     fn set_speed(&mut self, value: f32) -> Result<(), PlaybackError>;
+    fn set_equalizer(&mut self, _gains: [f32; 5]) -> Result<(), PlaybackError> {
+        Err(invalid_argument(
+            "Equalizer is available with native playback.",
+        ))
+    }
+    /// The HTML compatibility renderer applies the same mode in CSS.
+    fn set_video_sizing(&mut self, _mode: VideoSizingMode) -> Result<(), PlaybackError> {
+        Ok(())
+    }
     fn select_audio_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError>;
     fn select_subtitle_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError>;
     fn resize(&mut self, width: u32, height: u32) -> Result<(), PlaybackError>;
@@ -54,15 +86,19 @@ pub trait PlaybackBackendFactory: Send + Sync {
 
 pub enum PlaybackInternalEvent {
     Playback(PlaybackEvent),
+    PointerActivity(super::surface::PointerActivity),
     Shutdown,
 }
 
 type PlaybackResponse = Sender<Result<PlaybackSnapshot, PlaybackError>>;
 
 enum WorkerCommand {
+    Prepare(Instant),
     Open {
         generation: u64,
         media: MediaReference,
+        position_ms: u64,
+        requested_at: Instant,
     },
     Play(PlaybackResponse),
     Pause(PlaybackResponse),
@@ -76,6 +112,14 @@ enum WorkerCommand {
     },
     SetSpeed {
         value: f32,
+        response: PlaybackResponse,
+    },
+    SetVideoSizing {
+        mode: VideoSizingMode,
+        response: PlaybackResponse,
+    },
+    SetEqualizer {
+        gains: [f32; 5],
         response: PlaybackResponse,
     },
     SelectAudioTrack {
@@ -249,18 +293,36 @@ impl PlaybackManager {
     /// Opens asynchronously.  The returned `Loading` snapshot is followed by
     /// `loaded` or `error` on the playback event stream.
     pub fn open(&self, media: MediaReference) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.open_at(media, 0)
+    }
+
+    /// Queue initialization while the frontend reads saved progress.
+    pub fn prepare(&self) -> Result<(), PlaybackError> {
+        self.ensure_worker()?
+            .send(WorkerCommand::Prepare(Instant::now()))
+            .map_err(|_| worker_error("The playback worker is unavailable."))
+    }
+
+    pub fn open_at(
+        &self,
+        media: MediaReference,
+        position_ms: u64,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
         validate_media_shape(&media)?;
         self.ensure_not_shutdown()?;
 
         let sender = self.ensure_worker()?;
         let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let opening = loading_snapshot(&media);
+        let mut opening = loading_snapshot(&media);
+        opening.position_ms = position_ms;
         self.publish_snapshot(opening.clone(), PlaybackEventType::Buffering);
 
         if sender
             .send(WorkerCommand::Open {
                 generation,
                 media: media.clone(),
+                position_ms,
+                requested_at: Instant::now(),
             })
             .is_err()
         {
@@ -305,6 +367,35 @@ impl PlaybackManager {
             ));
         }
         self.request(|response| WorkerCommand::SetSpeed { value, response })
+    }
+
+    pub fn set_equalizer(&self, gains: [f32; 5]) -> Result<PlaybackSnapshot, PlaybackError> {
+        if gains
+            .iter()
+            .any(|gain| !gain.is_finite() || !(-12.0..=12.0).contains(gain))
+        {
+            return Err(invalid_argument(
+                "Equalizer gains must be finite values between -12 and 12 dB.",
+            ));
+        }
+        self.request(|response| WorkerCommand::SetEqualizer { gains, response })
+    }
+
+    pub fn set_video_sizing(
+        &self,
+        mode: VideoSizingMode,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.request(|response| WorkerCommand::SetVideoSizing { mode, response })
+    }
+
+    pub fn set_presentation(&self, presentation: SurfacePresentation) -> Result<(), PlaybackError> {
+        let target = self
+            .shared
+            .surface
+            .lock()
+            .map(|target| *target)
+            .map_err(|_| worker_error("Native playback surface state was poisoned."))?;
+        super::surface::set_presentation(target, presentation).map_err(worker_error)
     }
 
     pub fn select_audio_track(&self, id: Option<i32>) -> Result<PlaybackSnapshot, PlaybackError> {
@@ -374,7 +465,6 @@ impl PlaybackManager {
         }
 
         let result = receive_response(response_receiver);
-        self.join_worker();
         // The child surface is deliberately NOT destroyed here. `DestroyWindow`
         // only succeeds on the thread that created the window, and tearing the
         // window down between media also forces libmpv to rebuild its D3D11
@@ -387,6 +477,13 @@ impl PlaybackManager {
     /// close operation and its native resources are released before this
     /// method returns.
     pub fn shutdown(&self) {
+        self.shutdown_worker();
+        // DestroyWindow must run on the UI thread which created the host.
+        self.destroy_native_surface();
+    }
+
+    /// Join off the UI thread: D3D11 teardown can send window messages.
+    pub fn shutdown_worker(&self) {
         if self.shutdown.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -396,7 +493,6 @@ impl PlaybackManager {
             self.join_worker();
         }
 
-        self.destroy_native_surface();
         self.replace_snapshot(idle_snapshot());
         // The manager emits this only after the worker has joined.  Keeping
         // shutdown notification ownership here avoids duplicate termination
@@ -518,11 +614,42 @@ fn run_worker(
     shared: Arc<SharedPlaybackState>,
 ) {
     let mut engine: Option<Box<dyn PlaybackEngine>> = None;
+    let mut prepared_at = None;
 
     loop {
-        match receiver.recv_timeout(Duration::from_millis(200)) {
+        match receiver.recv_timeout(Duration::from_millis(50)) {
             Ok(command) => match command {
-                WorkerCommand::Open { generation, media } => {
+                WorkerCommand::Prepare(started) => {
+                    prepared_at = Some(started);
+                    if engine.is_none() {
+                        let mut candidate = factory.create();
+                        let surface = shared
+                            .surface
+                            .lock()
+                            .map(|target| *target)
+                            .unwrap_or_default();
+                        candidate.begin_open(
+                            started,
+                            shared.logger.lock().ok().and_then(|logger| logger.clone()),
+                        );
+                        match candidate
+                            .set_surface_target(surface)
+                            .and_then(|_| candidate.prepare())
+                        {
+                            Ok(()) => engine = Some(candidate),
+                            Err(error) => {
+                                shared.log("playback.prepare", &error.message);
+                                let _ = candidate.close();
+                            }
+                        }
+                    }
+                }
+                WorkerCommand::Open {
+                    generation,
+                    media,
+                    position_ms,
+                    requested_at,
+                } => {
                     handle_open(
                         &mut engine,
                         &factory,
@@ -530,6 +657,8 @@ fn run_worker(
                         &shared,
                         generation,
                         media,
+                        position_ms,
+                        prepared_at.take().unwrap_or(requested_at),
                     );
                 }
                 WorkerCommand::Play(response) => execute_engine_command(
@@ -566,6 +695,20 @@ fn run_worker(
                         engine.set_speed(value)
                     })
                 }
+                WorkerCommand::SetVideoSizing { mode, response } => {
+                    execute_engine_command(&mut engine, &shared, response, None, move |engine| {
+                        engine.set_video_sizing(mode)
+                    })
+                }
+                WorkerCommand::SetEqualizer { gains, response } => {
+                    // Audio settings failures belong to their popover. They
+                    // must not turn otherwise healthy playback into an error.
+                    let result = engine
+                        .as_mut()
+                        .ok_or_else(no_media_error)
+                        .and_then(|engine| engine.set_equalizer(gains).map(|()| engine.state()));
+                    let _ = response.send(result);
+                }
                 WorkerCommand::SelectAudioTrack { id, response } => execute_engine_command(
                     &mut engine,
                     &shared,
@@ -591,9 +734,9 @@ fn run_worker(
                     })
                 }
                 WorkerCommand::Close(response) => {
-                    let result = close_engine(&mut engine, &shared);
+                    prepared_at = None;
+                    let result = stop_engine(&mut engine, &shared);
                     let _ = response.send(result);
-                    break;
                 }
                 WorkerCommand::Shutdown => {
                     let _ = close_engine(&mut engine, &shared);
@@ -601,7 +744,10 @@ fn run_worker(
                 }
             },
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(engine) = engine.as_mut() {
+                if let Some(engine) = engine
+                    .as_mut()
+                    .filter(|engine| engine.state().media_id.is_some())
+                {
                     match engine.poll() {
                         Ok(Some(event_type)) => {
                             let snapshot = engine.state();
@@ -621,6 +767,16 @@ fn run_worker(
                 break;
             }
         }
+        let child = shared
+            .surface
+            .lock()
+            .map(|surface| surface.child)
+            .unwrap_or(0);
+        if let Some(activity) = super::surface::take_activity(child) {
+            let _ = shared
+                .events
+                .send(PlaybackInternalEvent::PointerActivity(activity));
+        }
     }
 }
 
@@ -631,20 +787,39 @@ fn handle_open(
     shared: &Arc<SharedPlaybackState>,
     generation: u64,
     media: MediaReference,
+    position_ms: u64,
+    started: Instant,
 ) {
     if shared.generation.load(Ordering::SeqCst) != generation {
         return;
     }
 
-    if let Some(mut previous) = engine.take() {
-        let _ = previous.close();
-    }
+    let mut candidate = match engine.take() {
+        Some(mut previous) if previous.reusable() => {
+            if let Err(error) = previous.stop() {
+                shared.log("playback.stop", &error.message);
+                let _ = previous.close();
+                factory.create()
+            } else {
+                previous
+            }
+        }
+        Some(mut previous) => {
+            let _ = previous.close();
+            factory.create()
+        }
+        None => factory.create(),
+    };
 
     if shared.generation.load(Ordering::SeqCst) != generation {
+        let _ = candidate.close();
         return;
     }
 
-    let mut candidate = factory.create();
+    candidate.begin_open(
+        started,
+        shared.logger.lock().ok().and_then(|logger| logger.clone()),
+    );
     let surface = shared
         .surface
         .lock()
@@ -653,15 +828,23 @@ fn handle_open(
     if let Err(error) = candidate.set_surface_target(surface) {
         let snapshot = failed_snapshot(&media, error);
         publish_snapshot(shared, snapshot, Some(PlaybackEventType::Error));
+        let _ = candidate.close();
         return;
     }
-    match candidate.open(&media) {
+    match candidate.open_at(&media, position_ms) {
         Ok(()) => {
             if shared.generation.load(Ordering::SeqCst) != generation {
                 let _ = candidate.close();
                 return;
             }
             shared.log("playback.backend", "native libmpv backend opened the media");
+            shared.log(
+                "playback.timing",
+                &format!(
+                    "open_ready_ms={} resume_ms={position_ms}",
+                    started.elapsed().as_millis()
+                ),
+            );
             let snapshot = candidate.state();
             *engine = Some(candidate);
             publish_snapshot(shared, snapshot, Some(PlaybackEventType::Loaded));
@@ -694,7 +877,7 @@ fn handle_open(
                     return;
                 };
                 let mut fallback = fallback_factory.create();
-                if fallback.open(&media).is_ok() {
+                if fallback.open_at(&media, position_ms).is_ok() {
                     if shared.generation.load(Ordering::SeqCst) != generation {
                         let _ = fallback.close();
                         return;
@@ -770,6 +953,23 @@ fn close_engine(
     Ok(snapshot)
 }
 
+fn stop_engine(
+    engine: &mut Option<Box<dyn PlaybackEngine>>,
+    shared: &Arc<SharedPlaybackState>,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    if engine.as_ref().is_some_and(|engine| engine.reusable()) {
+        if let Err(error) = engine.as_mut().unwrap().stop() {
+            let _ = close_engine(engine, shared);
+            return Err(error);
+        }
+        let snapshot = idle_snapshot();
+        replace_shared_snapshot(shared, snapshot.clone());
+        Ok(snapshot)
+    } else {
+        close_engine(engine, shared)
+    }
+}
+
 fn replace_shared_snapshot(shared: &Arc<SharedPlaybackState>, snapshot: PlaybackSnapshot) {
     if let Ok(mut current) = shared.snapshot.lock() {
         *current = snapshot;
@@ -799,6 +999,119 @@ mod tests {
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    #[derive(Default)]
+    struct WarmCounts {
+        created: std::sync::atomic::AtomicUsize,
+        closed: std::sync::atomic::AtomicUsize,
+    }
+    struct WarmFactory(Arc<WarmCounts>);
+    struct WarmEngine {
+        inner: WebView2FallbackBackend,
+        counts: Arc<WarmCounts>,
+    }
+    impl PlaybackBackendFactory for WarmFactory {
+        fn create(&self) -> Box<dyn PlaybackEngine> {
+            self.0
+                .created
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::new(WarmEngine {
+                inner: WebView2FallbackBackend::new(FallbackMediaRegistry::new()),
+                counts: self.0.clone(),
+            })
+        }
+    }
+    impl PlaybackEngine for WarmEngine {
+        fn reusable(&self) -> bool {
+            true
+        }
+        fn stop(&mut self) -> Result<(), super::PlaybackError> {
+            self.inner.close()
+        }
+        fn close(&mut self) -> Result<(), super::PlaybackError> {
+            self.counts
+                .closed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.close()
+        }
+        fn open(&mut self, media: &MediaReference) -> Result<(), super::PlaybackError> {
+            self.inner.open(media)
+        }
+        fn play(&mut self) -> Result<(), super::PlaybackError> {
+            self.inner.play()
+        }
+        fn pause(&mut self) -> Result<(), super::PlaybackError> {
+            self.inner.pause()
+        }
+        fn seek(&mut self, ms: u64) -> Result<(), super::PlaybackError> {
+            self.inner.seek(ms)
+        }
+        fn set_volume(&mut self, value: f32) -> Result<(), super::PlaybackError> {
+            self.inner.set_volume(value)
+        }
+        fn set_speed(&mut self, value: f32) -> Result<(), super::PlaybackError> {
+            self.inner.set_speed(value)
+        }
+        fn select_audio_track(&mut self, id: Option<i32>) -> Result<(), super::PlaybackError> {
+            self.inner.select_audio_track(id)
+        }
+        fn select_subtitle_track(&mut self, id: Option<i32>) -> Result<(), super::PlaybackError> {
+            self.inner.select_subtitle_track(id)
+        }
+        fn resize(&mut self, w: u32, h: u32) -> Result<(), super::PlaybackError> {
+            self.inner.resize(w, h)
+        }
+        fn set_fullscreen(&mut self, enabled: bool) -> Result<(), super::PlaybackError> {
+            self.inner.set_fullscreen(enabled)
+        }
+        fn state(&self) -> PlaybackSnapshot {
+            self.inner.state()
+        }
+    }
+
+    #[test]
+    fn warm_player_survives_close_and_resets_each_files_start_position() {
+        use std::sync::atomic::Ordering;
+        let counts = Arc::new(WarmCounts::default());
+        let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts.clone())));
+        let (path, reference) = media_fixture("mp4", b"test");
+        for position in [12_000, 0, 23_000] {
+            manager.prepare().unwrap();
+            let opening = manager.open_at(reference.clone(), position).unwrap();
+            assert_eq!(opening.position_ms, position);
+            // Play is queued behind open, so the returned position is ready.
+            assert_eq!(manager.play().unwrap().position_ms, position);
+            manager.close().unwrap();
+            assert_eq!(manager.state().status, PlaybackStatus::Idle);
+            assert_eq!(counts.created.load(Ordering::SeqCst), 1);
+            assert_eq!(counts.closed.load(Ordering::SeqCst), 0);
+        }
+        manager.shutdown_worker();
+        assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
+        // The later UI-thread phase must not terminate the runtime twice.
+        manager.shutdown();
+        assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
+        assert!(manager.play().is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn warm_player_recovers_after_an_invalid_file() {
+        use std::sync::atomic::Ordering;
+        let counts = Arc::new(WarmCounts::default());
+        let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts.clone())));
+        manager.prepare().unwrap();
+        manager.open_at(missing_media_reference(), 12_000).unwrap();
+        wait_for_status(&manager, PlaybackStatus::Error);
+        assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
+        let (path, reference) = media_fixture("mp4", b"test");
+        manager.open_at(reference, 6_000).unwrap();
+        assert_eq!(manager.play().unwrap().position_ms, 6_000);
+        manager.shutdown();
+        assert_eq!(counts.created.load(Ordering::SeqCst), 2);
+        assert_eq!(counts.closed.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_file(path);
+    }
 
     fn media_fixture(extension: &str, contents: &[u8]) -> (std::path::PathBuf, MediaReference) {
         let unique = SystemTime::now()
@@ -857,7 +1170,7 @@ mod tests {
                 .expect("playback event should arrive before timeout");
             match event {
                 PlaybackInternalEvent::Playback(event) if event.event_type == expected => return,
-                PlaybackInternalEvent::Playback(_) => {}
+                PlaybackInternalEvent::Playback(_) | PlaybackInternalEvent::PointerActivity(_) => {}
                 PlaybackInternalEvent::Shutdown => {
                     panic!("playback worker shut down before {expected:?} event")
                 }
@@ -878,6 +1191,28 @@ mod tests {
         manager.play().expect("play should reach worker");
         manager.close().expect("close should stop worker");
         assert_eq!(manager.state().status, PlaybackStatus::Idle);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn equalizer_validates_gains_and_does_not_interrupt_unsupported_playback() {
+        let manager = PlaybackManager::new_with_factory(Arc::new(FallbackFactory::new(
+            FallbackMediaRegistry::new(),
+        )));
+        for invalid in [f32::NAN, f32::INFINITY, -13.0, 13.0] {
+            let error = manager
+                .set_equalizer([invalid, 0.0, 0.0, 0.0, 0.0])
+                .unwrap_err();
+            assert!(error.message.contains("between -12 and 12"));
+        }
+        let (path, reference) = media_fixture("mp4", b"test");
+        manager.open(reference).unwrap();
+        wait_for_status(&manager, PlaybackStatus::Loaded);
+        manager.play().unwrap();
+        assert!(manager.set_equalizer([0.0; 5]).is_err());
+        assert_eq!(manager.state().status, PlaybackStatus::Playing);
+        assert!(manager.state().error.is_none());
+        manager.close().unwrap();
         let _ = std::fs::remove_file(path);
     }
 

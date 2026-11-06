@@ -60,13 +60,43 @@ export function formatResolution(
   return `${width} × ${height}`;
 }
 
-export function formatDate(value: string | null | undefined): string {
+export function formatDate(
+  value: string | null | undefined,
+  includeTime = true,
+): string {
   if (!value) return "Date unavailable";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "Date unavailable";
 
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
-    timeStyle: "short",
+    timeStyle: includeTime ? "short" : undefined,
   }).format(date);
 }
+
+/**
+ * Remove Windows' extended-length prefix from paths shown to users or used in navigation.
+ * (`\\?\C:\...` -> `C:\...`, `\\?\UNC\server\share` -> `\\server\share`)
+ */
+export function formatDisplayPath(path: string | null | undefined): string {
+  if (!path) return "";
+  return path
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\/i, "");
+}
+
+/**
+ * Extract the user-facing folder name from a folder or file path,
+ * stripping Windows extended-length prefixes.
+ */
+export function displayFolderName(path: string | null | undefined): string {
+  if (!path) return "";
+  const clean = formatDisplayPath(path).replace(/[\\/]+$/, "");
+  if (!clean) return path.startsWith("/") ? "/" : "";
+  if (/^[A-Za-z]:$/.test(clean)) return `${clean}\\`;
+  const separator = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  if (separator < 0) return clean;
+  const name = clean.slice(separator + 1);
+  return name || clean;
+}
+

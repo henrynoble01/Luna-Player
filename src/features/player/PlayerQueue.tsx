@@ -27,8 +27,7 @@ export function PlayerQueue({
     <aside className="lp-player-queue" aria-label="Playback queue">
       <div className="lp-player-queue-header">
         <div>
-          <p className="lp-player-eyebrow">Up next</p>
-          <h2>Queue</h2>
+          <h2>In this folder</h2>
         </div>
         <span>{queue.length}</span>
       </div>

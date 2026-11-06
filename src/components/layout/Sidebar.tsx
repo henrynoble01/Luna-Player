@@ -1,11 +1,9 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { cn } from "../ui/cn";
-import { Icon, type IconName } from "../ui/Icon";
+import { Icon } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
-import { NavItem } from "./NavItem";
-import { SidebarSection } from "./SidebarSection";
+import { SidebarMenu } from "./SidebarMenu";
 import type { NavigationRoute } from "../../types";
-import { ROUTE_PATHS } from "../../app/navigationPaths";
 
 export interface SidebarProps {
   onBeforeRouteChange?: (route: NavigationRoute) => void;
@@ -14,13 +12,10 @@ export interface SidebarProps {
   onToggleCollapse?: () => void;
   footer?: ReactNode;
   className?: string;
+  playerMode?: boolean;
+  playerQueueRef?: Ref<HTMLDivElement>;
+  controlsHidden?: boolean;
 }
-
-const navigationItems: ReadonlyArray<{ route: NavigationRoute; label: string; icon: IconName }> = [
-  { route: "library", label: "Library", icon: "layoutGrid" },
-  { route: "folders", label: "Folders", icon: "folder" },
-  { route: "settings", label: "Settings", icon: "settings" },
-];
 
 export function Sidebar({
   onBeforeRouteChange,
@@ -29,67 +24,51 @@ export function Sidebar({
   onToggleCollapse,
   footer,
   className,
+  playerMode = false,
+  playerQueueRef,
+  controlsHidden = false,
 }: SidebarProps) {
   return (
     <aside
-      aria-label="Primary navigation"
+      inert={controlsHidden}
+      data-player-overlay={playerMode || undefined}
+      aria-label={playerMode ? "Player sidebar" : "Primary navigation"}
       className={cn(
-        "flex h-full w-64 min-w-64 flex-col border-r border-luna-border bg-luna-surface px-3 py-4 transition-[width,min-width] duration-200",
+        "flex h-full w-64 min-w-64 flex-col border-r border-luna-border bg-luna-surface px-3 py-3 transition-[width,min-width,padding] duration-280 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
+        playerMode && !collapsed ? "w-72 min-w-72" : null,
         collapsed ? "w-16 min-w-16 px-2" : null,
         className,
       )}
     >
-      <div className="mb-6 flex min-h-10 items-center gap-3 px-2">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-luna-accent text-luna-text shadow-sm">
-          <Icon name="layoutGrid" className="size-5" />
-        </span>
-        <span className={cn("min-w-0 flex-1 truncate text-base font-semibold tracking-[-0.02em] text-luna-text", collapsed ? "hidden" : null)}>
-          Luna
-        </span>
-        {onToggleCollapse && !collapsed ? (
+      {playerMode && onToggleCollapse && (
+        <div
+          className={cn(
+            "mb-4 flex min-h-10 items-center px-1",
+            collapsed ? "justify-center" : "justify-end",
+          )}
+        >
           <IconButton
             label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             size="sm"
-            className="hidden lg:inline-flex"
             onClick={onToggleCollapse}
-          >
-            <Icon name={collapsed ? "panelLeftOpen" : "panelLeftClose"} className="size-4" />
-          </IconButton>
-        ) : null}
-      </div>
-
-      <nav className="min-h-0 flex-1 overflow-y-auto" aria-label="Library">
-        <SidebarSection title="Library" collapsed={collapsed}>
-          {navigationItems.map((item) => (
-            <NavItem
-              key={item.route}
-              route={item.route}
-              to={ROUTE_PATHS[item.route]}
-              label={item.label}
-              icon={item.icon}
-              collapsed={collapsed}
-              disabled={disabled}
-              onSelect={onBeforeRouteChange}
-            />
-          ))}
-        </SidebarSection>
-      </nav>
-
-      {footer ? <div className={cn("mt-4 border-t border-luna-border pt-4", collapsed ? "hidden" : null)}>{footer}</div> : null}
-      {onToggleCollapse ? (
-        <div className={cn("mt-4", collapsed ? "flex justify-center" : "lg:hidden")}>
-          <IconButton
-            label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            size="sm"
-            className={collapsed ? undefined : "w-full"}
-            onClick={onToggleCollapse}
+            aria-expanded={!collapsed}
           >
             <Icon name={collapsed ? "panelLeftOpen" : "panelLeftClose"} className="size-4" />
           </IconButton>
         </div>
-      ) : null}
+      )}
+
+      {playerMode ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div ref={playerQueueRef} className="min-h-0 flex-1 overflow-hidden" hidden={collapsed} />
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1" />
+      )}
+
+      {footer ? <div className={cn("mt-4 border-t border-luna-border pt-4", collapsed ? "hidden" : null)}>{footer}</div> : null}
+      <SidebarMenu collapsed={collapsed} disabled={disabled} onBeforeRouteChange={onBeforeRouteChange} />
     </aside>
   );
 }

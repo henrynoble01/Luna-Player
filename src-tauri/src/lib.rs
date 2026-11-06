@@ -65,6 +65,7 @@ fn initialize_application_state(
         ))
     })?;
     let resource_dir = app.path().resource_dir().ok();
+    player::runtime::prewarm(resource_dir.clone(), logger.clone());
     let media_tools =
         media_tools::MediaTools::for_application(resource_dir.as_deref()).map_err(|error| {
             std::io::Error::other(format!("media tools are not release-ready: {error}"))
@@ -109,6 +110,12 @@ fn shutdown_application(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    use std::sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    };
+    // 0 = running, 1 = releasing native resources, 2 = ready to exit.
+    let exit_stage = Arc::new(AtomicU8::new(0));
     let fallback_registry = FallbackMediaRegistry::new();
     let protocol_registry = fallback_registry.clone();
     tauri::Builder::default()
@@ -144,6 +151,7 @@ pub fn run() {
             commands::library::list_library_videos,
             commands::library::start_library_scan,
             commands::library::read_media_metadata,
+            commands::library::recycle_media,
             commands::library::watch_directory,
             commands::thumbnails::get_thumbnail,
             commands::media::get_resume_state,
@@ -155,15 +163,19 @@ pub fn run() {
             commands::settings::get_preferences,
             commands::settings::save_preferences,
             commands::playback::playback_open,
+            commands::playback::playback_prepare,
             commands::playback::playback_play,
             commands::playback::playback_pause,
             commands::playback::playback_seek,
             commands::playback::playback_set_volume,
             commands::playback::playback_set_speed,
+            commands::playback::playback_set_equalizer,
             commands::playback::playback_select_audio_track,
             commands::playback::playback_select_subtitle_track,
             commands::playback::playback_resize,
             commands::playback::playback_set_fullscreen,
+            commands::playback::playback_set_video_sizing,
+            commands::playback::playback_set_presentation,
             commands::playback::playback_close,
             commands::playback::playback_get_state,
             commands::system::open_containing_folder,
@@ -173,8 +185,38 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Luna Player")
-        .run(|app, event| match event {
-            RunEvent::ExitRequested { .. } | RunEvent::Exit => shutdown_application(app),
+        .run(move |app, event| match event {
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "main" => {
+                // Keep the host HWND and its message pump alive for teardown.
+                api.prevent_close();
+                app.exit(0);
+            }
+            RunEvent::ExitRequested { api, code, .. } => {
+                if exit_stage.load(Ordering::SeqCst) == 2 {
+                    shutdown_application(app);
+                } else {
+                    api.prevent_exit();
+                    if exit_stage
+                        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        let app = app.clone();
+                        let exit_stage = exit_stage.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Some(playback) = app.try_state::<player::PlaybackManager>() {
+                                playback.shutdown_worker();
+                            }
+                            exit_stage.store(2, Ordering::SeqCst);
+                            app.exit(code.unwrap_or(0));
+                        });
+                    }
+                }
+            }
+            RunEvent::Exit => shutdown_application(app),
             _ => {}
         })
 }
