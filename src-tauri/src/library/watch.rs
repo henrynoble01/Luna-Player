@@ -22,31 +22,34 @@ pub struct DirectoryWatchers {
 }
 
 impl DirectoryWatchers {
-    pub fn watch(&self, app: &AppHandle, path: String) -> Result<(), CommandError> {
+    pub fn watch(
+        &self,
+        app: &AppHandle,
+        path: String,
+        index_folder: impl Fn(&str) + Send + 'static,
+    ) -> Result<(), CommandError> {
         let (canonical_path, fingerprint) = directory_fingerprint(&path)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let previous_stop = self
-            .handles
-            .lock()
-            .map_err(|_| {
-                CommandError::new(
-                    CommandErrorCode::Internal,
-                    "directory watcher state is unavailable",
-                )
-            })?
-            .insert(canonical_path.clone(), WatchHandle { stop: stop.clone() });
-        if let Some(previous) = previous_stop {
-            previous.stop.store(true, Ordering::Release);
+        let mut handles = self.handles.lock().map_err(|_| {
+            CommandError::new(
+                CommandErrorCode::Internal,
+                "directory watcher state is unavailable",
+            )
+        })?;
+        if handles.contains_key(&canonical_path) {
+            return Ok(());
         }
-
+        let stop = Arc::new(AtomicBool::new(false));
+        let watched_path = canonical_path.clone();
+        let watch_stop = stop.clone();
         let app = app.clone();
         thread::Builder::new()
             .name("luna-directory-watcher".to_owned())
             .spawn(move || {
                 let mut fingerprint = fingerprint;
-                while !stop.load(Ordering::Acquire) {
+                index_folder(&canonical_path);
+                while !watch_stop.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_secs(1));
-                    if stop.load(Ordering::Acquire) {
+                    if watch_stop.load(Ordering::Acquire) {
                         break;
                     }
                     let Ok((_, next_fingerprint)) = directory_fingerprint(&canonical_path) else {
@@ -60,6 +63,7 @@ impl DirectoryWatchers {
                                 path: canonical_path.clone(),
                             },
                         );
+                        index_folder(&canonical_path);
                     }
                 }
             })
@@ -69,6 +73,7 @@ impl DirectoryWatchers {
                     format!("directory watcher could not start: {error}"),
                 )
             })?;
+        handles.insert(watched_path, WatchHandle { stop });
         Ok(())
     }
 }

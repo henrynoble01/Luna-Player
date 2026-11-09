@@ -19,6 +19,7 @@ import { usePlayerSession } from "./app/usePlayerSession";
 import { AppShell } from "./components/layout";
 import { Button, ErrorState, LoadingState } from "./components/ui";
 import { displayFolderName } from "./features/library/libraryFormatters";
+import { useLibraryCatalogUpdates } from "./features/library/useLibraryCatalogUpdates";
 
 function App() {
   const location = useLocation();
@@ -30,13 +31,16 @@ function App() {
   const theme = useAtomValue(themeAtom);
   const clearCommandError = useSetAtom(clearCommandErrorAtom);
 
+  useLibraryCatalogUpdates();
   useAppStartup();
   usePlayerSession();
   const navigation = useNavigationCommands({
     subscribeToExternalFileOpen: true,
   });
+  const isLibraryPage = location.pathname === ROUTE_PATHS.library;
+  const isFolderVideosPage = location.pathname === FOLDER_VIDEOS_PATH;
   const showFolderBackButton = new URLSearchParams(location.search).has("path") &&
-    (location.pathname === FOLDER_VIDEOS_PATH ||
+    (isFolderVideosPage ||
       location.pathname === ROUTE_PATHS.folders);
   const topBarBack = navigation.isPlayerRoute
     ? navigation.closePlayer
@@ -48,7 +52,7 @@ function App() {
     : showFolderBackButton
     ? "Back to library"
     : undefined;
-  const folderVideosTitle = location.pathname === FOLDER_VIDEOS_PATH
+  const folderVideosTitle = isFolderVideosPage
     ? displayFolderName(new URLSearchParams(location.search).get("path") ?? currentFolder) || "Choose a folder"
     : undefined;
 
@@ -80,8 +84,8 @@ function App() {
     <AppShell
       onBeforeRouteChange={navigation.handleBeforeRouteChange}
       playerMode={navigation.isPlayerRoute}
-      customHeader={location.pathname === ROUTE_PATHS.library}
-      contentClassName={location.pathname === FOLDER_VIDEOS_PATH ? "flex h-full min-h-0 flex-col" : undefined}
+      customHeader={isLibraryPage}
+      contentClassName={isLibraryPage || isFolderVideosPage ? "flex h-full min-h-0 flex-col" : undefined}
       title={navigation.isPlayerRoute && selectedMedia
         ? selectedMedia.fileName
         : folderVideosTitle}

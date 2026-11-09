@@ -59,12 +59,15 @@ export interface PlaybackController extends PlaybackControllerState {
 }
 
 interface ControllerSnapshot extends PlaybackControllerState {
+  /** Watched status is independent of the current resume position. */
+  completed: boolean;
   /** Never persist placeholder positions before opening at saved progress. */
   progressReady: boolean;
 }
 
 function createInitialState(media: PlayerMedia): ControllerSnapshot {
   return {
+    completed: false,
     progressReady: false,
     mediaId: media.id,
     status: "idle",
@@ -139,14 +142,20 @@ export function usePlaybackController({
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transitionRef = useRef<Promise<void>>(Promise.resolve());
   const openOperationRef = useRef<Promise<void>>(Promise.resolve());
-  const completedPlaybackRef = useRef(false);
   const previousNonZeroVolumeRef = useRef(DEFAULT_VOLUME);
   const seekRequestRef = useRef(0);
   const seekGuardRef = useRef<{ targetMs: number; startedAt: number } | null>(null);
 
   const commitState = useCallback((nextState: ControllerSnapshot) => {
-    stateRef.current = nextState;
-    setState(nextState);
+    const snapshot = {
+      ...nextState,
+      completed: nextState.completed || (nextState.progressReady && (
+        nextState.status === "ended" ||
+        isPlaybackComplete(nextState.positionMs, nextState.durationMs)
+      )),
+    };
+    stateRef.current = snapshot;
+    setState(snapshot);
   }, []);
 
   const savePlaybackStateNow = useCallback(
@@ -170,7 +179,7 @@ export function usePlaybackController({
           media: mediaSnapshot,
           positionMs,
           durationMs,
-          completed: completedPlaybackRef.current ||
+          completed: stateSnapshot.completed ||
             stateSnapshot.status === "ended" ||
             isPlaybackComplete(positionMs, durationMs),
           lifecycle: stateSnapshot.isPlaying
@@ -310,7 +319,6 @@ export function usePlaybackController({
           };
           break;
         case "playing":
-          completedPlaybackRef.current = false;
           nextState = { ...nextState, status: "playing", isPlaying: true };
           break;
         case "paused":
@@ -415,7 +423,6 @@ export function usePlaybackController({
     lifecycleRef.current = lifecycle;
     closedLifecycleRef.current = null;
     mediaRef.current = media;
-    completedPlaybackRef.current = false;
     previousNonZeroVolumeRef.current = DEFAULT_VOLUME;
     // Invalidate seek promises from the previous media lifecycle without
     // reusing their request IDs.
@@ -520,13 +527,11 @@ export function usePlaybackController({
           resumeState.completed,
         )
         : false;
-      completedPlaybackRef.current = completed;
-      const initialPositionMs = completed
-        ? 0
-        : savedPositionMs;
+      const initialPositionMs = savedPositionMs;
 
       commitState({
         ...stateRef.current,
+        completed,
         status: "loading",
         positionMs: initialPositionMs,
         durationMs: savedDurationMs,
@@ -564,9 +569,7 @@ export function usePlaybackController({
           previousNonZeroVolumeRef.current = snapshotVolume;
         }
 
-        const openPositionMs = completed
-          ? 0
-          : initialPositionMs > 0
+        const openPositionMs = initialPositionMs > 0
           ? snapshotDurationMs > 0
             ? clampPosition(initialPositionMs, snapshotDurationMs)
             : initialPositionMs
@@ -576,9 +579,6 @@ export function usePlaybackController({
             snapshot.status === "loading"
           ? "loading"
           : snapshot.status;
-        if (snapshotStatus === "playing") {
-          completedPlaybackRef.current = false;
-        }
 
         commitState({
           ...stateRef.current,
@@ -613,7 +613,6 @@ export function usePlaybackController({
           ? { positionMs: openPositionMs, durationMs: snapshotDurationMs }
           : null;
         if (autoPlay) {
-          completedPlaybackRef.current = false;
           await service.playbackPlay();
           if (isCurrentLifecycle()) {
             if (openPositionMs > 0) {
@@ -715,7 +714,6 @@ export function usePlaybackController({
 
   const play = useCallback(async () => {
     const previous = stateRef.current;
-    completedPlaybackRef.current = false;
     const optimisticState = {
       ...previous,
       status: "playing" as const,
@@ -772,7 +770,6 @@ export function usePlaybackController({
     async (requestedPositionMs: number) => {
       const requestId = seekRequestRef.current + 1;
       seekRequestRef.current = requestId;
-      completedPlaybackRef.current = false;
       const current = stateRef.current;
       const positionMs = clampPosition(requestedPositionMs, current.durationMs);
       seekGuardRef.current = { targetMs: positionMs, startedAt: Date.now() };
@@ -923,7 +920,6 @@ export function usePlaybackController({
     const requestId = seekRequestRef.current + 1;
     seekRequestRef.current = requestId;
     seekGuardRef.current = { targetMs: 0, startedAt: Date.now() };
-    completedPlaybackRef.current = false;
     const optimisticState = {
       ...stateRef.current,
       positionMs: 0,

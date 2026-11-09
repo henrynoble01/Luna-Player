@@ -4,7 +4,7 @@ use crate::contracts::CommandError;
 
 use super::database_error;
 
-pub(crate) const CURRENT_VERSION: u32 = 2;
+pub(crate) const CURRENT_VERSION: u32 = 3;
 
 pub(crate) struct Migration {
     pub(crate) version: u32,
@@ -19,6 +19,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 2,
         sql: include_str!("migrations/0002_directory_cache.sql"),
+    },
+    Migration {
+        version: 3,
+        sql: include_str!("migrations/0003_library_probe_cache.sql"),
     },
 ];
 

@@ -124,12 +124,11 @@ export function isPlaybackComplete(
 export function shouldOfferResume(
   state: PlaybackResumeState | null,
 ): boolean {
-  if (!state || state.completed) {
+  if (!state) {
     return false;
   }
 
-  return state.positionMs > RESUME_THRESHOLD_MS &&
-    !isPlaybackComplete(state.positionMs, state.durationMs, state.completed);
+  return state.positionMs > RESUME_THRESHOLD_MS;
 }
 
 export function formatStatus(status: string): string {

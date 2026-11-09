@@ -1,17 +1,20 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { Provider } from "jotai";
 import { expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
 import { groupMediaByDirectFolder } from "../../src/features/library/mediaGrouping";
 import { useLibraryController } from "../../src/features/library/useLibraryController";
-import { onLibraryScanProgress, onMetadataUpdated, onThumbnailReady } from "../../src/services/events";
+import { useLibraryCatalogUpdates } from "../../src/features/library/useLibraryCatalogUpdates";
+import { onDirectoryInvalidated, onLibraryCatalogBatch, onLibraryScanProgress, onMetadataUpdated } from "../../src/services/events";
 import { listLibraryVideos } from "../../src/services/tauriApi";
 import type { DirectorySnapshot, MediaItem } from "../../src/types";
 
-it.each(["focus", "scan completion"])("removes missing Library folders after %s", async (trigger) => {
+it.each(["focus", "scan completion", "directory change"])("removes missing Library folders after %s", async (trigger) => {
+  vi.mocked(onDirectoryInvalidated).mockResolvedValue(() => undefined);
+  vi.mocked(onLibraryCatalogBatch).mockResolvedValue(() => undefined);
   vi.mocked(onLibraryScanProgress).mockResolvedValue(() => undefined);
   vi.mocked(onMetadataUpdated).mockResolvedValue(() => undefined);
-  vi.mocked(onThumbnailReady).mockResolvedValue(() => undefined);
   const media: MediaItem = {
     id: "episode",
     canonicalPath: "C:\\Library\\Series\\episode.mp4",
@@ -36,12 +39,15 @@ it.each(["focus", "scan completion"])("removes missing Library folders after %s"
     scannedAt: "2026-08-01T00:00:00.000Z",
   };
   vi.mocked(listLibraryVideos).mockResolvedValue(snapshot);
-  const { result, unmount } = renderHook(() => useLibraryController({
-    globalLibrary: true,
-    routeContext: "videos",
-    settings: DEFAULT_SETTINGS,
-    onSettingsChange: vi.fn(),
-  }));
+  const { result, unmount } = renderHook(() => {
+    useLibraryCatalogUpdates();
+    return useLibraryController({
+      globalLibrary: true,
+      routeContext: "videos",
+      settings: DEFAULT_SETTINGS,
+      onSettingsChange: vi.fn(),
+    });
+  }, { wrapper: Provider });
   await waitFor(() => expect(result.current.status).toBe("ready"));
   expect(groupMediaByDirectFolder(result.current.playableMedia).map((group) => group.folderName))
     .toEqual(["Series"]);
@@ -52,6 +58,8 @@ it.each(["focus", "scan completion"])("removes missing Library folders after %s"
   await act(async () => {
     if (trigger === "focus") {
       window.dispatchEvent(new Event("focus"));
+    } else if (trigger === "directory change") {
+      vi.mocked(onDirectoryInvalidated).mock.calls[0][0]({ path: "C:\\Library\\Series" });
     } else {
       vi.mocked(onLibraryScanProgress).mock.calls[0][0]({
         scannedEntries: 1,

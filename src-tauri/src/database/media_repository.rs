@@ -96,6 +96,7 @@ pub(crate) fn upsert(transaction: &Transaction<'_>, media: &MediaRow) -> Result<
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn save_many(
     state: &DatabaseState,
     media_items: &[MediaItem],
@@ -109,11 +110,141 @@ pub(crate) fn save_many(
     })
 }
 
+pub(crate) struct IndexedVideos {
+    pub published: Vec<MediaItem>,
+    pub needs_probe: Vec<MediaItem>,
+    pub recognized_count: usize,
+}
+
+pub(crate) fn index_videos(
+    state: &DatabaseState,
+    candidates: Vec<MediaItem>,
+) -> Result<IndexedVideos, CommandError> {
+    state.transaction(|transaction| {
+        let mut result = IndexedVideos {
+            published: Vec::new(),
+            needs_probe: Vec::new(),
+            recognized_count: 0,
+        };
+        let sql = format!("SELECT {MEDIA_COLUMNS} FROM media_items WHERE id = ?1");
+        let mut lookup = transaction
+            .prepare_cached(&sql)
+            .map_err(|_| database_error("The media catalog could not be read."))?;
+        for candidate in candidates {
+            let existing = lookup
+                .query_row([&candidate.id], |row| MediaRow::from_row_at(row, 0))
+                .optional()
+                .map_err(|_| database_error("The media catalog could not be read."))?;
+            let probe = read_probe_result(transaction, &candidate)?;
+            if candidate.extension == "ts" && probe != Some(true) {
+                if probe.is_none() {
+                    result.needs_probe.push(candidate);
+                }
+                continue;
+            }
+            result.recognized_count += 1;
+
+            // Metadata already present in a pre-cache catalog can be reused.
+            let has_metadata = existing.as_ref().is_some_and(|row| {
+                row.duration_ms.is_some() || row.width.is_some() || row.height.is_some()
+            });
+            if probe.is_none() && !has_metadata {
+                result.needs_probe.push(candidate.clone());
+            }
+            if existing.as_ref().is_some_and(|row| row.available) {
+                continue;
+            }
+            let mut row = match existing {
+                Some(row) => row,
+                None => MediaRow::from_contract(&candidate, candidate.updated_at.clone())?,
+            };
+            row.available = true;
+            row.updated_at = candidate.updated_at;
+            upsert(transaction, &row)?;
+            result.published.push(row.to_contract()?);
+        }
+        Ok(result)
+    })
+}
+
+pub(crate) fn read_probe_result(
+    connection: &rusqlite::Connection,
+    media: &MediaItem,
+) -> Result<Option<bool>, CommandError> {
+    connection.prepare_cached(
+        "SELECT recognized_video FROM library_probe_cache WHERE canonical_path = ?1 AND media_id = ?2",
+    ).and_then(|mut query| query.query_row(params![media.canonical_path, media.id], |row| row.get(0)).optional())
+        .map_err(|_| database_error("The video probe cache could not be read."))
+}
+
+pub(crate) fn record_probe_result(
+    state: &DatabaseState,
+    media: &MediaItem,
+    recognized: bool,
+) -> Result<Option<MediaItem>, CommandError> {
+    state.transaction(|transaction| {
+        let row = MediaRow::from_contract(media, current_timestamp())?;
+        let mut published = None;
+        if recognized && media.extension.eq_ignore_ascii_case("ts") {
+            upsert(transaction, &row)?;
+            published = Some(row.to_contract()?);
+        } else if media.extension.eq_ignore_ascii_case("ts") {
+            transaction
+                .execute(
+                    "UPDATE media_items SET available = 0, updated_at = ?1 WHERE id = ?2",
+                    params![row.updated_at, row.id],
+                )
+                .map_err(|_| database_error("The media availability could not be updated."))?;
+        } else if recognized
+            && (row.duration_ms.is_some() || row.width.is_some() || row.height.is_some())
+        {
+            // Update the same file identity only. A replacement may already
+            // have a new row, and playback can have populated optional fields.
+            let sql = format!(
+                "UPDATE media_items SET duration_ms = COALESCE(?1, duration_ms),
+                     width = COALESCE(?2, width), height = COALESCE(?3, height), updated_at = ?4
+                 WHERE id = ?5 AND available = 1 RETURNING {MEDIA_COLUMNS}"
+            );
+            published = transaction
+                .query_row(
+                    &sql,
+                    params![
+                        row.duration_ms,
+                        row.width,
+                        row.height,
+                        row.updated_at,
+                        row.id
+                    ],
+                    |row| MediaRow::from_row_at(row, 0),
+                )
+                .optional()
+                .map_err(|_| database_error("Video metadata could not be updated."))?
+                .map(|row| row.to_contract())
+                .transpose()?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO library_probe_cache (canonical_path, media_id, recognized_video)
+             VALUES (?1, ?2, ?3) ON CONFLICT(canonical_path) DO UPDATE SET
+                 media_id = excluded.media_id, recognized_video = excluded.recognized_video",
+                params![media.canonical_path, media.id, recognized],
+            )
+            .map_err(|_| database_error("The video probe cache could not be saved."))?;
+        Ok(published)
+    })
+}
+
 pub(crate) fn list_videos(state: &DatabaseState) -> Result<Vec<MediaItem>, CommandError> {
     let mut rows = {
         let connection = state.connection()?;
         // Include unavailable rows so restored files can reappear without a full scan.
-        let sql = format!("SELECT {MEDIA_COLUMNS} FROM media_items WHERE media_type = 'video'");
+        let sql = format!(
+            "SELECT {MEDIA_COLUMNS} FROM media_items WHERE media_type = 'video' AND NOT EXISTS (
+                SELECT 1 FROM library_probe_cache AS probe
+                WHERE media_items.extension = 'ts' COLLATE NOCASE AND probe.canonical_path = media_items.canonical_path
+                    AND probe.media_id = media_items.id AND probe.recognized_video = 0
+            )"
+        );
         let mut statement = connection
             .prepare(&sql)
             .map_err(|_| database_error("The media catalog could not be read."))?;
@@ -158,6 +289,7 @@ pub(crate) fn list_videos(state: &DatabaseState) -> Result<Vec<MediaItem>, Comma
 
 /// Hide unplayable catalog entries without deleting their playback history or
 /// sessions, including files that disappear while a catalog refresh is running.
+#[cfg(test)]
 pub(crate) fn mark_unavailable(
     state: &DatabaseState,
     media_ids: &[String],

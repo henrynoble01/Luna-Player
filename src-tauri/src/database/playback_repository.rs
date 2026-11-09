@@ -99,18 +99,16 @@ pub(crate) fn save(
         let active_session = query_active_session(transaction, &media.id)?;
         let start_over = previous.as_ref().is_some_and(|row| {
             row.completed
-                && !input.completed
                 && !threshold_completed
                 && position_ms <= START_OVER_TOLERANCE_MS
+                && row.position_ms > START_OVER_TOLERANCE_MS
         });
 
-        let completed = if start_over {
-            false
-        } else if input.completed || threshold_completed {
-            true
-        } else {
-            previous.as_ref().is_some_and(|row| row.completed)
-        };
+        // Rewatching changes the resume point, not whether this video has
+        // already been watched. Even an explicit restart keeps that marker.
+        let completed = input.completed
+            || threshold_completed
+            || previous.as_ref().is_some_and(|row| row.completed);
 
         let start_new_session = if start_over {
             session_is_active

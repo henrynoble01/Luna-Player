@@ -16,6 +16,7 @@ import {
 import type { ExternalFileOpenedEvent, MediaItem, NavigationRoute } from "../types";
 import { directoryOptions } from "./appConstants";
 import {
+  FOLDER_VIDEOS_PATH,
   folderRoute,
   folderVideosRoute,
   PLAYER_PATH,
@@ -93,21 +94,18 @@ export function useNavigationCommands({
     clearPlayer();
   }, [clearPlayer, selectedMedia]);
 
-  const navigateToRoute = useCallback((nextRoute: NavigationRoute) => {
-    const resolvedRoute = nextRoute === "home" ? "library" : nextRoute;
-    closeActivePlayer();
-    navigate(ROUTE_PATHS[resolvedRoute]);
-    if (resolvedRoute === "library") {
-      void startLibraryScan().catch(() => undefined);
-    }
-  }, [closeActivePlayer, navigate]);
-
   const handleBeforeRouteChange = useCallback((nextRoute: NavigationRoute) => {
     closeActivePlayer();
-    if (nextRoute === "library") {
+    if (nextRoute === "library" && location.pathname !== FOLDER_VIDEOS_PATH) {
       void startLibraryScan().catch(() => undefined);
     }
-  }, [closeActivePlayer]);
+  }, [closeActivePlayer, location.pathname]);
+
+  const navigateToRoute = useCallback((nextRoute: NavigationRoute) => {
+    const resolvedRoute = nextRoute === "home" ? "library" : nextRoute;
+    handleBeforeRouteChange(resolvedRoute);
+    navigate(ROUTE_PATHS[resolvedRoute]);
+  }, [handleBeforeRouteChange, navigate]);
 
   const navigateToFolder = useCallback((path: string) => {
     void selectFolder(path);

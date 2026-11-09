@@ -1,5 +1,6 @@
 import type {
   DirectoryEntry,
+  DirectorySnapshot,
   MediaItem,
   SortDirection,
   SortField,
@@ -11,6 +12,20 @@ const nameCollator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: "base",
 });
+
+export function updateSnapshotMedia(
+  snapshot: DirectorySnapshot | null,
+  media: MediaItem,
+): DirectorySnapshot | null {
+  if (!snapshot) return snapshot;
+  let changed = false;
+  const entries = snapshot.entries.map((entry) => {
+    if (entry.kind !== "media" || entry.media.id !== media.id) return entry;
+    changed = true;
+    return { kind: "media" as const, media };
+  });
+  return changed ? { ...snapshot, entries } : snapshot;
+}
 
 type SortValue = string | number | null;
 

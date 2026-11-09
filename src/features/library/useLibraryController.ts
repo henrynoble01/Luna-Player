@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import * as tauriApi from "../../services/tauriApi";
 import {
   onDirectoryInvalidated,
-  onLibraryScanProgress,
   onMetadataUpdated,
   onThumbnailReady,
 } from "../../services/events";
@@ -31,7 +31,14 @@ import {
 import {
   selectPlayableMedia,
   selectVisibleDirectoryEntries,
+  updateSnapshotMedia,
 } from "./librarySelectors";
+import {
+  libraryCatalogAtom,
+  libraryQueryAtom,
+  libraryScanProgressAtom,
+  loadLibraryCatalogAtom,
+} from "./libraryState";
 
 export interface UseLibraryControllerOptions {
   initialFolderPath?: string | null;
@@ -143,11 +150,18 @@ export function useLibraryController({
   const [path, setPath] = useState<string | null>(() =>
     globalLibrary ? null : normalizePath(initialFolderPath)
   );
-  const [snapshot, setSnapshot] = useState<DirectorySnapshot | null>(null);
-  const [status, setStatus] = useState<LibraryRequestStatus>("idle");
-  const [error, setError] = useState<LibraryFailure | null>(null);
-  const [scanProgress, setScanProgress] = useState<LibraryScanProgressEvent | null>(null);
-  const [query, setQueryState] = useState("");
+  const [folderSnapshot, setSnapshot] = useState<DirectorySnapshot | null>(null);
+  const [folderStatus, setStatus] = useState<LibraryRequestStatus>("idle");
+  const [folderError, setError] = useState<LibraryFailure | null>(null);
+  const [folderQuery, setFolderQuery] = useState("");
+  const [libraryQuery, setLibraryQuery] = useAtom(libraryQueryAtom);
+  const catalog = useAtomValue(libraryCatalogAtom);
+  const scanProgress = useAtomValue(libraryScanProgressAtom);
+  const loadCatalog = useSetAtom(loadLibraryCatalogAtom);
+  const snapshot = globalLibrary ? catalog.snapshot : folderSnapshot;
+  const status = globalLibrary ? catalog.status : folderStatus;
+  const error = globalLibrary ? catalog.error : folderError;
+  const query = globalLibrary ? libraryQuery : folderQuery;
   const [reloadNonce, setReloadNonce] = useState(0);
   const [thumbnailStates, setThumbnailStates] = useState<
     Record<string, ThumbnailState>
@@ -175,31 +189,26 @@ export function useLibraryController({
   useEffect(() => {
     if (globalLibrary) {
       setPath(null);
-      setQueryState("");
       return;
     }
     const nextPath = normalizePath(initialFolderPath);
     setPath((
       currentPath,
     ) => (currentPath === nextPath ? currentPath : nextPath));
-    setQueryState("");
+    setFolderQuery("");
   }, [globalLibrary, initialFolderPath]);
 
   useEffect(() => {
-    if (!globalLibrary) return;
-
-    // Pick up moves/deletions made in Explorer while the app was in the background.
-    const refreshOnFocus = () => setReloadNonce((current) => current + 1);
-    window.addEventListener("focus", refreshOnFocus);
-    return () => window.removeEventListener("focus", refreshOnFocus);
-  }, [globalLibrary]);
+    if (globalLibrary) void loadCatalog("initial");
+  }, [globalLibrary, loadCatalog]);
 
   useEffect(() => {
+    if (globalLibrary) return;
+
     let disposed = false;
     let unsubscribeMetadata: (() => void) | undefined;
     let unsubscribeThumbnail: (() => void) | undefined;
     let unsubscribeDirectory: (() => void) | undefined;
-    let unsubscribeLibraryScan: (() => void) | undefined;
 
     if (path) {
       void tauriApi.watchDirectory(path).catch(() => undefined);
@@ -213,33 +222,9 @@ export function useLibraryController({
       }).catch(() => undefined);
     }
 
-    if (globalLibrary) {
-      void onLibraryScanProgress((event) => {
-        if (disposed) return;
-        setScanProgress(event);
-        if (event.completed) {
-          setReloadNonce((current) => current + 1);
-        }
-      }).then((unsubscribe) => {
-        if (disposed) unsubscribe();
-        else unsubscribeLibraryScan = unsubscribe;
-      }).catch(() => undefined);
-    }
-
     void onMetadataUpdated((updatedMedia) => {
       if (disposed) return;
-      setSnapshot((currentSnapshot) => {
-        if (!currentSnapshot) return currentSnapshot;
-        let changed = false;
-        const entries = currentSnapshot.entries.map((entry) => {
-          if (entry.kind !== "media" || entry.media.id !== updatedMedia.id) {
-            return entry;
-          }
-          changed = true;
-          return { kind: "media" as const, media: updatedMedia };
-        });
-        return changed ? { ...currentSnapshot, entries } : currentSnapshot;
-      });
+      setSnapshot((current) => updateSnapshotMedia(current, updatedMedia));
     }).then((unsubscribe) => {
       if (disposed) unsubscribe();
       else unsubscribeMetadata = unsubscribe;
@@ -267,7 +252,6 @@ export function useLibraryController({
       unsubscribeMetadata?.();
       unsubscribeThumbnail?.();
       unsubscribeDirectory?.();
-      unsubscribeLibraryScan?.();
     };
   }, [globalLibrary, path, preferences.thumbnailSize]);
 
@@ -307,38 +291,10 @@ export function useLibraryController({
   );
 
   useEffect(() => {
+    if (globalLibrary) return;
+
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
-
-    if (globalLibrary) {
-      setError(null);
-      setStatus("loading");
-      setSnapshot((currentSnapshot) =>
-        currentSnapshot?.canonicalPath === "luna://all-videos"
-          ? currentSnapshot
-          : null,
-      );
-
-      let disposed = false;
-      void tauriApi
-        .listLibraryVideos()
-        .then((nextSnapshot) => {
-          if (disposed || requestIdRef.current !== requestId) return;
-          setSnapshot(nextSnapshot);
-          setStatus("ready");
-          setError(null);
-        })
-        .catch((requestError: unknown) => {
-          if (disposed || requestIdRef.current !== requestId) return;
-          setSnapshot(null);
-          setStatus("error");
-          setError(normalizeFailure(requestError, null));
-        });
-
-      return () => {
-        disposed = true;
-      };
-    }
 
     if (!path) {
       setSnapshot(null);
@@ -354,7 +310,7 @@ export function useLibraryController({
     );
 
     const options: DirectoryOptions = {
-      query,
+      query: folderQuery,
       sortField,
       sortDirection,
       includeImages: routeContext !== "videos",
@@ -383,7 +339,7 @@ export function useLibraryController({
     globalLibrary,
     path,
     preferencesReady,
-    query,
+    folderQuery,
     reloadNonce,
     routeContext,
     sortDirection,
@@ -392,16 +348,13 @@ export function useLibraryController({
 
   const navigateTo = useCallback((nextPath: string | null) => {
     setPath(normalizePath(nextPath));
-    setQueryState("");
+    setFolderQuery("");
   }, []);
 
   const retry = useCallback(() => {
-    setReloadNonce((current) => current + 1);
-  }, []);
-
-  const setQuery = useCallback((nextQuery: string) => {
-    setQueryState(nextQuery);
-  }, []);
+    if (globalLibrary) void loadCatalog("refresh");
+    else setReloadNonce((current) => current + 1);
+  }, [globalLibrary, loadCatalog]);
 
   const thumbnailStateFor = useCallback(
     (media: MediaItem): ThumbnailState => {
@@ -503,7 +456,7 @@ export function useLibraryController({
     status,
     error,
     globalLibrary,
-    scanProgress,
+    scanProgress: globalLibrary ? scanProgress : null,
     preferencesReady,
     query,
     sortField,
@@ -513,7 +466,7 @@ export function useLibraryController({
     thumbnailSize: preferences.thumbnailSize,
     visibleEntries,
     playableMedia,
-    setQuery,
+    setQuery: globalLibrary ? setLibraryQuery : setFolderQuery,
     setSortField,
     setSortDirection,
     setViewMode,

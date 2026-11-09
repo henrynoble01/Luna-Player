@@ -77,13 +77,20 @@ fn initialize_application_state(
     )
     .map_err(|error| std::io::Error::other(error.message))?;
 
+    let scan_app = app.handle().clone();
+    app.manage(library::LibraryScanState::new(
+        database.clone(),
+        media_tools.ffprobe.clone(),
+        move |videos| {
+            let _ = scan_app.emit("library_catalog_batch", videos);
+        },
+    )?);
     app.manage(database);
     app.manage(logger.clone());
     app.manage(thumbnails);
     app.manage(media_tools);
     app.manage(windows::ExternalOpenBroker::new());
     app.manage(library::DirectoryWatchers::default());
-    app.manage(library::LibraryScanState::default());
     let playback = player::PlaybackManager::new_with_registry_and_resource_dir(
         fallback_registry,
         resource_dir,

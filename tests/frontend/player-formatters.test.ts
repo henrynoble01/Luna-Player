@@ -23,11 +23,12 @@ const resumeState = {
 };
 
 describe("player playback contracts", () => {
-  it("offers resume only beyond the threshold and not after completion", () => {
+  it("offers resume beyond the threshold regardless of watched status", () => {
     expect(shouldOfferResume(resumeState)).toBe(true);
     expect(shouldOfferResume({ ...resumeState, positionMs: 10_000 })).toBe(false);
     expect(shouldOfferResume({ ...resumeState, positionMs: 3_500_000 })).toBe(true);
-    expect(shouldOfferResume({ ...resumeState, completed: true })).toBe(false);
+    expect(shouldOfferResume({ ...resumeState, completed: true })).toBe(true);
+    expect(shouldOfferResume({ ...resumeState, positionMs: 3_560_000 })).toBe(true);
   });
 
   it("marks long media complete by percentage or remaining tail", () => {

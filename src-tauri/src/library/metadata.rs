@@ -1,8 +1,10 @@
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -14,6 +16,7 @@ use super::models::{make_command_error, MediaItem, MediaType};
 use super::paths::{io_error, normalize_existing_file, path_to_string, system_time_to_rfc3339};
 
 const MAX_IMAGE_HEADER_BYTES: u64 = 1_048_576;
+const FFPROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProbeMetadata {
@@ -171,7 +174,7 @@ impl MediaProbe for FfprobeMediaProbe {
             return BasicMediaProbe.probe(path, media_type);
         }
 
-        let output = Command::new(&self.program)
+        let mut child = Command::new(&self.program)
             .args([
                 "-v",
                 "error",
@@ -184,9 +187,29 @@ impl MediaProbe for FfprobeMediaProbe {
             ])
             .arg(path)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .map_err(ProbeError::io)?;
+        let deadline = Instant::now() + FFPROBE_TIMEOUT;
+        // Only one stream's numeric fields are printed. Discard stderr so a
+        // large diagnostic cannot fill a pipe while waiting for the child.
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProbeError::io(result.err().unwrap_or_else(|| {
+                        io::Error::new(io::ErrorKind::TimedOut, "ffprobe timed out")
+                    })));
+                }
+            }
+        }
+        let output = child.wait_with_output().map_err(ProbeError::io)?;
         if !output.status.success() {
+            File::open(path).map_err(ProbeError::io)?;
             return Err(ProbeError::unsupported("ffprobe could not read the media"));
         }
 
@@ -251,27 +274,10 @@ pub fn read_media_metadata_with_probe(
     let canonical_path = normalize_existing_file(input_path)?;
     let metadata =
         std::fs::metadata(&canonical_path).map_err(|error| io_error(input_path, error))?;
-    let media_type = classify_media_extension(&canonical_path, true).ok_or_else(|| {
-        make_command_error(
-            CommandErrorCode::UnsupportedMedia,
-            "the file extension is not supported by the library filter",
-            Some(input_path.to_owned()),
-        )
-    })?;
-    let modified_at = metadata
-        .modified()
-        .map_err(|error| io_error(input_path, error))?;
-    let canonical_string = path_to_string(&canonical_path);
-    let id = media_id(&canonical_path, metadata.len(), modified_at)?;
-    let file_name = canonical_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| canonical_string.clone());
-    let extension = extension_for(&canonical_path).unwrap_or_default();
-
-    let probe_metadata = match probe.probe(&canonical_path, media_type) {
-        Ok(probe_metadata) => sanitize_probe_metadata(probe_metadata),
-        Err(error) if media_type == MediaType::Video && extension == "ts" => {
+    let mut media = media_from_file(&canonical_path, &metadata, true)?;
+    match probe.probe(&canonical_path, media.media_type) {
+        Ok(metadata) => apply_probe_metadata(&mut media, metadata),
+        Err(error) if media.extension == "ts" => {
             return Err(make_command_error(
                 CommandErrorCode::UnsupportedMedia,
                 format!(
@@ -281,27 +287,54 @@ pub fn read_media_metadata_with_probe(
                 Some(input_path.to_owned()),
             ));
         }
-        Err(_) => ProbeMetadata::default(),
-    };
+        Err(_) => {}
+    }
+    Ok(MetadataRead { media })
+}
 
-    let updated_at = system_time_to_rfc3339(std::time::SystemTime::now());
-    Ok(MetadataRead {
-        media: MediaItem {
-            id: id.clone(),
-            canonical_path: canonical_string,
-            file_name,
-            extension,
-            media_type,
-            size_bytes: metadata.len(),
-            modified_at: system_time_to_rfc3339(modified_at),
-            duration_ms: probe_metadata.duration_ms,
-            width: probe_metadata.width,
-            height: probe_metadata.height,
-            thumbnail_key: Some(thumbnail_key(&id)),
-            available: true,
-            updated_at,
-        },
+pub(crate) fn media_from_file(
+    canonical_path: &Path,
+    metadata: &Metadata,
+    include_images: bool,
+) -> Result<MediaItem, CommandError> {
+    let canonical_string = path_to_string(canonical_path);
+    let media_type = classify_media_extension(canonical_path, include_images).ok_or_else(|| {
+        make_command_error(
+            CommandErrorCode::UnsupportedMedia,
+            "the file extension is not supported by the library filter",
+            Some(canonical_string.clone()),
+        )
+    })?;
+    let modified_at = metadata
+        .modified()
+        .map_err(|error| io_error(&canonical_string, error))?;
+    let id = media_id(canonical_path, metadata.len(), modified_at)?;
+    let file_name = canonical_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| canonical_string.clone());
+    Ok(MediaItem {
+        thumbnail_key: Some(thumbnail_key(&id)),
+        id,
+        canonical_path: canonical_string,
+        file_name,
+        extension: extension_for(canonical_path).unwrap_or_default(),
+        media_type,
+        size_bytes: metadata.len(),
+        modified_at: system_time_to_rfc3339(modified_at),
+        duration_ms: None,
+        width: None,
+        height: None,
+        available: true,
+        updated_at: system_time_to_rfc3339(std::time::SystemTime::now()),
     })
+}
+
+pub(crate) fn apply_probe_metadata(media: &mut MediaItem, metadata: ProbeMetadata) {
+    let metadata = sanitize_probe_metadata(metadata);
+    media.duration_ms = metadata.duration_ms;
+    media.width = metadata.width;
+    media.height = metadata.height;
 }
 
 fn sanitize_probe_metadata(metadata: ProbeMetadata) -> ProbeMetadata {

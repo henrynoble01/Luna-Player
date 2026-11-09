@@ -1,4 +1,5 @@
-import { useCallback, useContext, useMemo, useRef } from "react";
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { createPortal } from "react-dom";
 import { TopBarContentContext } from "../../components/layout/TopBarContentContext";
 import type {
@@ -20,6 +21,7 @@ import { MediaList } from "./MediaList";
 import { groupMediaByDirectFolder } from "./mediaGrouping";
 import { displayFolderName } from "./libraryFormatters";
 import type { LibraryRouteContext } from "./libraryTypes";
+import { libraryScrollOffsetAtom } from "./libraryState";
 import { useLibraryController } from "./useLibraryController";
 import { useMediaActions } from "./useMediaActions";
 import { MediaActions } from "./MediaActions";
@@ -104,6 +106,14 @@ export function LibraryView({
 }: LibraryViewProps) {
   const topBarContent = useContext(TopBarContentContext);
   const libraryScrollRef = useRef<HTMLDivElement>(null);
+  const store = useStore();
+  const [initialScrollOffset] = useState(() => globalLibrary ? store.get(libraryScrollOffsetAtom) : 0);
+  useLayoutEffect(() => {
+    const scrollRoot = libraryScrollRef.current;
+    if (!globalLibrary || !scrollRoot) return;
+    return () => store.set(libraryScrollOffsetAtom, scrollRoot.scrollTop);
+  }, [globalLibrary, store]);
+
   const controller = useLibraryController({
     initialFolderPath,
     routeContext,
@@ -192,10 +202,12 @@ export function LibraryView({
   const showInitialLoading =
     !controller.snapshot &&
     (controller.status === "loading" ||
+      (globalLibrary && controller.status === "idle") ||
       (Boolean(controller.path) && !controller.preferencesReady));
-  const showEmptyState =
+  const showEntries =
+    (globalLibrary && Boolean(controller.snapshot)) ||
     controller.status === "ready" ||
-    (controller.status === "idle" && !controller.path);
+    (!globalLibrary && controller.status === "idle" && !controller.path);
   const title = globalLibrary
     ? "Library"
     : routeContext === "videos"
@@ -237,13 +249,13 @@ export function LibraryView({
   return (
     <section
       className={"flex flex-col text-luna-text " +
-        (fillAvailableHeight ? "min-h-0 flex-1" : "min-h-full")}
+        (globalLibrary || fillAvailableHeight ? "min-h-0 flex-1" : "min-h-full")}
       aria-label={showPageHeader ? title : pageTitle}
     >
       <div
         className={
           globalLibrary
-            ? "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto"
+            ? "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto [overflow-anchor:none]"
             : fillAvailableHeight
             ? "flex min-h-0 flex-1 flex-col gap-4"
             : "flex flex-col gap-4"
@@ -271,7 +283,7 @@ export function LibraryView({
         <MediaActions actions={mediaActions} />
 
         <div className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-4" : "min-h-0 flex-1 space-y-4"}>
-          {controller.status === "loading" && controller.snapshot ? (
+          {!globalLibrary && controller.status === "loading" && controller.snapshot ? (
             <LibraryLoadingState compact />
           ) : null}
 
@@ -300,7 +312,7 @@ export function LibraryView({
             />
           ) : null}
 
-          {showEmptyState && !hasVisibleEntries ? (
+          {showEntries && !hasVisibleEntries ? (
             <LibraryEmptyState
               kind={emptyKind}
               onChooseFolder={onChooseFolder}
@@ -309,14 +321,15 @@ export function LibraryView({
             />
           ) : null}
 
-          {showEmptyState && hasVisibleEntries ? (
+          {showEntries && hasVisibleEntries ? (
             <div className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-5" : "space-y-5"}>
               {globalLibrary ? (
                 <FolderGrid
                   density={controller.density}
                   folders={videoFolders}
+                  initialScrollOffset={initialScrollOffset}
                   onOpenFolder={handleOpenVideoFolder}
-                  scrollRootRef={globalLibrary ? libraryScrollRef : undefined}
+                  scrollRootRef={libraryScrollRef}
                   viewMode={controller.viewMode}
                 />
               ) : (

@@ -5,6 +5,7 @@ import {
   getDefaultMediaFolder,
   listDirectory,
   startLibraryScan,
+  watchDirectory,
 } from "../services/tauriApi";
 import {
   acceptSettingsAtom,
@@ -55,6 +56,7 @@ export function useAppStartup(): void {
 
         if (initialFolder) {
           try {
+            void watchDirectory(initialFolder).catch(() => undefined);
             await listDirectory(initialFolder, directoryOptions(loadedSettings));
             setCurrentFolder(initialFolder);
 

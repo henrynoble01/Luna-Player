@@ -1,7 +1,9 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { useStore } from "jotai";
 import type { Density, FolderItem, ViewMode } from "../../types";
 import { FolderCard } from "./FolderCard";
+import { libraryGridMeasurementsAtom } from "./libraryState";
 import { useScrollMargin } from "./useScrollMargin";
 
 export interface FolderGridProps {
@@ -9,11 +11,12 @@ export interface FolderGridProps {
   viewMode: ViewMode;
   density: Density;
   scrollRootRef?: RefObject<HTMLDivElement | null>;
+  initialScrollOffset?: number;
   onOpenFolder: (folder: FolderItem) => void;
 }
 
-function useElementWidth(ref: RefObject<HTMLDivElement | null>): number {
-  const [width, setWidth] = useState(0);
+function useElementWidth(ref: RefObject<HTMLDivElement | null>, initialWidth = 0): number {
+  const [width, setWidth] = useState(initialWidth);
 
   useEffect(() => {
     const element = ref.current;
@@ -59,20 +62,30 @@ export function FolderGrid({
   viewMode,
   density,
   scrollRootRef,
+  initialScrollOffset,
   onOpenFolder,
 }: FolderGridProps) {
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = scrollRootRef ?? localScrollRef;
-  const width = useElementWidth(scrollRef);
+  const store = useStore();
+  const rememberScroll = initialScrollOffset !== undefined;
+  const [savedMeasurements] = useState(() =>
+    rememberScroll ? store.get(libraryGridMeasurementsAtom) : null,
+  );
+  const width = useElementWidth(scrollRef, savedMeasurements?.width);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
   const columns = columnCount(width, density);
+  const layout = `${viewMode}:${density}:${columns}`;
+  const previousLayout = useRef(layout);
   const rowCount = viewMode === "list"
     ? folders.length
     : Math.ceil(folders.length / columns);
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
+    initialOffset: initialScrollOffset ?? 0,
+    initialMeasurementsCache: savedMeasurements?.layout === layout ? savedMeasurements.rows : [],
     estimateSize: () => rowEstimate(viewMode, density),
     scrollMargin,
     getItemKey: (index) =>
@@ -83,8 +96,20 @@ export function FolderGrid({
   });
 
   useEffect(() => {
+    if (previousLayout.current === layout) return;
+    previousLayout.current = layout;
     virtualizer.measure();
-  }, [columns, density, viewMode, virtualizer]);
+  }, [layout, virtualizer]);
+
+  useLayoutEffect(() => {
+    if (!rememberScroll) return;
+    // Reuse measured row heights so the virtualizer doesn't adjust the saved offset on return.
+    return () => store.set(libraryGridMeasurementsAtom, {
+      width,
+      layout,
+      rows: virtualizer.takeSnapshot(),
+    });
+  }, [layout, rememberScroll, store, virtualizer, width]);
 
   if (folders.length === 0) return null;
 

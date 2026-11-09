@@ -4,6 +4,7 @@ import type {
   ExternalFileOpenedEvent,
   DirectoryInvalidatedEvent,
   LibraryScanProgressEvent,
+  MediaItem,
   MetadataUpdatedEvent,
   PlaybackErrorEvent,
   PlaybackEvent,
@@ -40,6 +41,10 @@ export function onLibraryScanProgress(
   handler: EventHandler<LibraryScanProgressEvent>,
 ): Promise<Unsubscribe> {
   return subscribe("library_scan_progress", handler);
+}
+
+export function onLibraryCatalogBatch(handler: EventHandler<MediaItem[]>): Promise<Unsubscribe> {
+  return subscribe("library_catalog_batch", handler);
 }
 
 export function onMetadataUpdated(handler: EventHandler<MetadataUpdatedEvent>): Promise<Unsubscribe> {

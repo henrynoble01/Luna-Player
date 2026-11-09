@@ -1,17 +1,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { Provider } from "jotai";
 import { expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
 import { groupMediaByDirectFolder } from "../../src/features/library/mediaGrouping";
 import { useLibraryController } from "../../src/features/library/useLibraryController";
 import { listLibraryVideos } from "../../src/services/tauriApi";
-import { onLibraryScanProgress, onMetadataUpdated, onThumbnailReady } from "../../src/services/events";
 import type { MediaItem } from "../../src/types";
 
 it("keeps matching Library folders and videos when the search changes", async () => {
-  vi.mocked(onLibraryScanProgress).mockResolvedValue(() => undefined);
-  vi.mocked(onMetadataUpdated).mockResolvedValue(() => undefined);
-  vi.mocked(onThumbnailReady).mockResolvedValue(() => undefined);
   const media: MediaItem[] = [
     ["one", "C:\\Library\\Holiday\\clip001.mp4", "clip001.mp4"],
     ["two", "C:\\Library\\Holiday\\clip002.mp4", "clip002.mp4"],
@@ -43,7 +40,7 @@ it("keeps matching Library folders and videos when the search changes", async ()
     routeContext: "videos",
     settings: DEFAULT_SETTINGS,
     onSettingsChange: vi.fn(),
-  }));
+  }), { wrapper: Provider });
   await waitFor(() => expect(result.current.status).toBe("ready"));
 
   await act(async () => result.current.setQuery("holiday"));
@@ -60,4 +57,5 @@ it("keeps matching Library folders and videos when the search changes", async ()
 
   await act(async () => result.current.setQuery(""));
   expect(result.current.playableMedia).toHaveLength(4);
+  expect(listLibraryVideos).toHaveBeenCalledTimes(1);
 });

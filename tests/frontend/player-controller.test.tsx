@@ -330,7 +330,7 @@ describe("player controller behavior", () => {
     expect(service.savePlaybackState).toHaveBeenLastCalledWith(expect.objectContaining({ positionMs: 12_000 }));
   });
 
-  it("treats a near-end saved position as completed and starts at zero", async () => {
+  it("resumes a near-end saved position while retaining completed status", async () => {
     const service = createService({
       mediaId: media.id,
       positionMs: 59_000,
@@ -347,8 +347,96 @@ describe("player controller behavior", () => {
     );
     await flushPlaybackEffects();
 
-    expect(result.current.resumeNotice).toBeNull();
-    expect(result.current.positionMs).toBe(0);
+    expect(result.current.resumeNotice?.positionMs).toBe(59_000);
+    expect(result.current.positionMs).toBe(59_000);
+    expect(service.playbackOpen).toHaveBeenCalledWith(expect.objectContaining({ id: media.id }), 59_000);
+    await act(async () => { await result.current.close(); });
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ positionMs: 59_000, completed: true }),
+    );
+  });
+
+  it.each([true, false])("resumes finished videos without clearing their marker (autoplay=%s)", async (autoPlay) => {
+    const service = createService({
+      mediaId: media.id, positionMs: 12_000, durationMs: 60_000, completed: true,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    });
+    const { result } = renderHook(() => usePlaybackController({ media, service, autoPlay }));
+    await flushPlaybackEffects();
+    expect(service.playbackOpen).toHaveBeenCalledWith(expect.objectContaining({ id: media.id }), 12_000);
+    expect(result.current.resumeNotice?.positionMs).toBe(12_000);
+    expect(result.current.positionMs).toBe(12_000);
+    expect(result.current.isPlaying).toBe(autoPlay);
+    await act(async () => { await result.current.close(); });
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ positionMs: 12_000, completed: true }),
+    );
+  });
+
+  it.each(["seek", "startOver"] as const)("keeps a finished video marked when %s restarts it", async (action) => {
+    const service = createService({
+      mediaId: media.id, positionMs: 12_000, durationMs: 60_000, completed: true,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    });
+    const { result } = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    await act(async () => {
+      if (action === "seek") await result.current.seek(0);
+      else await result.current.startOver();
+      await result.current.pause();
+      await result.current.play();
+    });
+    act(() => result.current.handlePlaybackEvent({
+      type: "playing", mediaId: media.id, positionMs: 0, durationMs: 60_000,
+      volume: 100, speed: 1, error: null,
+    }));
+    await act(async () => { await result.current.close(); });
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ positionMs: 0, completed: true }),
+    );
+  });
+
+  it("reopens a finished video at its latest rewatch position", async () => {
+    let saved = {
+      mediaId: media.id, positionMs: 12_000, durationMs: 60_000, completed: true,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    };
+    const service = createService();
+    vi.mocked(service.getResumeState).mockImplementation(async () => saved);
+    vi.mocked(service.savePlaybackState).mockImplementation(async (input) => {
+      saved = { ...saved, positionMs: input.positionMs, completed: input.completed };
+    });
+    const first = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    await act(async () => { await first.result.current.seek(25_000); await first.result.current.close(); });
+    first.unmount();
+    const second = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    expect(service.playbackOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: media.id }), 25_000);
+    expect(second.result.current.positionMs).toBe(25_000);
+    expect(saved.completed).toBe(true);
+  });
+
+  it("preserves the old video's completed flag during a switch without applying it to the next video", async () => {
+    const service = createService({
+      mediaId: media.id, positionMs: 500, durationMs: 60_000, completed: true,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    });
+    const next = { ...media, id: "unwatched-video" };
+    const { result, rerender } = renderHook(({ selected }) => usePlaybackController({ media: selected, service }), {
+      initialProps: { selected: media },
+    });
+    await flushPlaybackEffects();
+    vi.mocked(service.getResumeState).mockResolvedValue(null);
+    rerender({ selected: next });
+    await flushPlaybackEffects();
+    expect(service.savePlaybackState).toHaveBeenCalledWith(expect.objectContaining({
+      media: expect.objectContaining({ id: media.id }), positionMs: 500, completed: true,
+    }));
+    await act(async () => { await result.current.close(); });
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(expect.objectContaining({
+      media: expect.objectContaining({ id: next.id }), completed: false,
+    }));
   });
 
   it("retains saved progress when duration is not available until the file opens", async () => {

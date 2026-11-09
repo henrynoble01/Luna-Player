@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::contracts::{
     CommandError, CommandErrorCode, DirectoryEntry, DirectoryEntryKind, DirectorySnapshot,
@@ -162,9 +162,8 @@ pub async fn list_library_videos(
     // Availability checks can touch slow or disconnected drives. Keep them off
     // the UI thread, and validate the catalog only once per request.
     let media = tauri::async_runtime::spawn_blocking(move || {
-        let mut media = database::load_library_videos(&database)?;
-        filter_invalid_ts_catalog(&database, &ffprobe, &mut media)?;
-        Ok::<_, CommandError>(media)
+        let media = database::load_library_videos(&database)?;
+        filter_invalid_ts_catalog(&database, &ffprobe, media)
     })
     .await
     .map_err(|error| {
@@ -200,20 +199,28 @@ pub async fn list_library_videos(
 fn filter_invalid_ts_catalog(
     database: &DatabaseState,
     ffprobe_path: &Path,
-    media: &mut Vec<MediaItem>,
-) -> Result<(), CommandError> {
+    media: Vec<MediaItem>,
+) -> Result<Vec<MediaItem>, CommandError> {
     let probe = library::FfprobeMediaProbe::new(ffprobe_path.to_owned());
-    let mut stale_ids = Vec::new();
-    media.retain(|media| {
-        let invalid = media.extension.eq_ignore_ascii_case("ts")
-            && !library::is_valid_video_file(Path::new(&media.canonical_path), &probe);
-        if invalid {
-            stale_ids.push(media.id.clone());
+    let mut visible = Vec::with_capacity(media.len());
+    for video in media {
+        if !video.extension.eq_ignore_ascii_case("ts") {
+            visible.push(video);
+            continue;
         }
-        !invalid
-    });
-
-    database::mark_media_unavailable(database, &stale_ids)
+        match database::library_probe_result(database, &video)? {
+            Some(true) => visible.push(video),
+            Some(false) => {}
+            None => {
+                if let Some(validated) = library::probe_indexed_video(database, &probe, video.clone())? {
+                    visible.push(validated);
+                } else if database::library_probe_result(database, &video)? == Some(true) {
+                    visible.push(video);
+                }
+            }
+        }
+    }
+    Ok(visible)
 }
 
 /// Start one detached, blocking-pool worker for all mounted drive roots. A
@@ -221,8 +228,6 @@ fn filter_invalid_ts_catalog(
 #[tauri::command(rename_all = "camelCase")]
 pub fn start_library_scan(
     app: AppHandle,
-    database: State<'_, DatabaseState>,
-    media_tools: State<'_, MediaTools>,
     scan_state: State<'_, library::LibraryScanState>,
 ) -> Result<(), CommandError> {
     if !scan_state.try_start() {
@@ -230,11 +235,9 @@ pub fn start_library_scan(
     }
 
     let app = app.clone();
-    let database = database.inner().clone();
-    let ffprobe = media_tools.ffprobe.clone();
     let scan_state = scan_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let result = library::scan_all_drives(&database, ffprobe, |progress| {
+        let result = scan_state.scan_all_drives(|progress| {
             emit_library_scan_progress(
                 &app,
                 LibraryScanProgressEvent {
@@ -327,10 +330,19 @@ fn emit_library_scan_progress(app: &AppHandle, payload: LibraryScanProgressEvent
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn watch_directory(
+pub async fn watch_directory(
     app: AppHandle,
-    watchers: State<'_, DirectoryWatchers>,
+    scan_state: State<'_, library::LibraryScanState>,
     path: String,
 ) -> Result<(), CommandError> {
-    watchers.watch(&app, path)
+    let scan_state = scan_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<DirectoryWatchers>().watch(&app, path, move |path| {
+            let _ = scan_state.scan_folder(path);
+        })
+    })
+    .await
+    .map_err(|error| {
+        CommandError::new(CommandErrorCode::Internal, format!("directory watcher failed: {error}"))
+    })?
 }

@@ -290,8 +290,8 @@ impl PlaybackManager {
         self.request(|response| WorkerCommand::Resize { target, response })
     }
 
-    /// Opens asynchronously.  The returned `Loading` snapshot is followed by
-    /// `loaded` or `error` on the playback event stream.
+    /// Test convenience for opening at the beginning. Production uses `open_at`.
+    #[cfg(test)]
     pub fn open(&self, media: MediaReference) -> Result<PlaybackSnapshot, PlaybackError> {
         self.open_at(media, 0)
     }
@@ -303,6 +303,8 @@ impl PlaybackManager {
             .map_err(|_| worker_error("The playback worker is unavailable."))
     }
 
+    /// Opens asynchronously. The returned `Loading` snapshot is followed by
+    /// `loaded` or `error` on the playback event stream.
     pub fn open_at(
         &self,
         media: MediaReference,

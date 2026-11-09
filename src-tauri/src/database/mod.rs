@@ -14,6 +14,7 @@ mod playback_repository;
 mod settings_repository;
 
 pub use connection::DatabaseState;
+pub(crate) use media_repository::IndexedVideos;
 
 use crate::contracts::{CommandError, CommandErrorCode};
 
@@ -124,24 +125,32 @@ pub(crate) fn save_directory_cache(
     directory_cache_repository::put(state, canonical_path, options_json, fingerprint, snapshot)
 }
 
-pub(crate) fn save_media_items(
-    state: &DatabaseState,
-    media_items: &[crate::contracts::MediaItem],
-) -> Result<(), CommandError> {
-    media_repository::save_many(state, media_items)
-}
-
 pub(crate) fn load_library_videos(
     state: &DatabaseState,
 ) -> Result<Vec<crate::contracts::MediaItem>, CommandError> {
     media_repository::list_videos(state)
 }
 
-pub(crate) fn mark_media_unavailable(
+pub(crate) fn index_library_videos(
     state: &DatabaseState,
-    media_ids: &[String],
-) -> Result<(), CommandError> {
-    media_repository::mark_unavailable(state, media_ids)
+    candidates: Vec<crate::contracts::MediaItem>,
+) -> Result<IndexedVideos, CommandError> {
+    media_repository::index_videos(state, candidates)
+}
+
+pub(crate) fn library_probe_result(
+    state: &DatabaseState,
+    media: &crate::contracts::MediaItem,
+) -> Result<Option<bool>, CommandError> {
+    media_repository::read_probe_result(&*state.connection()?, media)
+}
+
+pub(crate) fn record_library_probe(
+    state: &DatabaseState,
+    media: &crate::contracts::MediaItem,
+    recognized: bool,
+) -> Result<Option<crate::contracts::MediaItem>, CommandError> {
+    media_repository::record_probe_result(state, media, recognized)
 }
 
 #[cfg(test)]
@@ -278,7 +287,7 @@ mod tests {
                 row.get(0)
             })
             .expect("migration count");
-        assert_eq!(migration_count, 2);
+        assert_eq!(migration_count, i64::from(super::migrations::CURRENT_VERSION));
         drop(reopened);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(format!("{}-wal", path.display()));
@@ -518,8 +527,40 @@ mod tests {
         let restarted =
             playback_repository::save(database.state(), &input(media, 0, 600_000, false))
                 .expect("start over save");
-        assert!(!restarted.completed);
+        assert!(restarted.completed);
+        assert_eq!(restarted.position_ms, 0);
         assert_eq!(restarted.play_count, 2);
+        cleanup_media(&path);
+    }
+
+    #[test]
+    fn finished_videos_keep_their_marker_and_latest_rewatch_position() {
+        let database = TestDatabase::new();
+        let (path, media) = real_media("rewatched-id", 600_000);
+        playback_repository::save(
+            database.state(),
+            &input(media.clone(), 575_000, 600_000, true),
+        )
+        .expect("completed video");
+
+        for position in [120_000, 0, 500, 240_000] {
+            // Even an older client sending completed=false must not erase
+            // the watched marker while updating the independent resume point.
+            let saved = playback_repository::save(
+                database.state(),
+                &input(media.clone(), position, 600_000, false),
+            )
+            .expect("rewatch progress");
+            let resumed = playback_repository::get_resume_state(database.state(), "rewatched-id")
+                .unwrap()
+                .unwrap();
+            assert!(resumed.completed);
+            assert_eq!(resumed.position_ms, position);
+            assert_eq!(saved, resumed);
+            if position <= 1_000 {
+                assert_eq!(resumed.play_count, 2);
+            }
+        }
         cleanup_media(&path);
     }
 
