@@ -353,7 +353,8 @@ impl PlaybackEngine for MpvBackend {
                 .ok_or_else(|| self.error("libmpv has no active player."))?;
             if gains.iter().all(|gain| *gain == 0.0) {
                 if self.equalizer_active {
-                    runtime.run_command(handle, &["af", "remove", "@luna-equalizer"])
+                    runtime
+                        .run_command(handle, &["af", "remove", "@luna-equalizer"])
                         .map_err(|message| self.error(message))?;
                     self.equalizer_active = false;
                 }
@@ -543,7 +544,8 @@ impl PlaybackEngine for MpvBackend {
                 // The warm engine outlives the controls. A new player view
                 // starts flat; its selected curve is reapplied after opening.
                 if self.equalizer_active {
-                    runtime.run_command(handle, &["af", "remove", "@luna-equalizer"])
+                    runtime
+                        .run_command(handle, &["af", "remove", "@luna-equalizer"])
                         .map_err(|message| self.error(message))?;
                     self.equalizer_active = false;
                 }
@@ -809,14 +811,31 @@ unsafe impl Send for MpvRuntime {}
 impl MpvRuntime {
     fn load(path: &std::path::Path) -> Result<Self, String> {
         use std::ffi::c_void;
-        let wide: Vec<u16> = path
+        let absolute = path
+            .canonicalize()
+            .map_err(|error| format!("Unable to resolve {}: {error}", path.display()))?;
+        let wide: Vec<u16> = absolute
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        // Resolve transitive FFmpeg DLLs beside libmpv, never through the working
+        // directory or global PATH. The runtime manifest has verified this set.
+        const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x00000100;
+        const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x00001000;
+        let module = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+        };
         if module.is_null() {
-            return Err(format!("Windows could not load {}.", path.display()));
+            return Err(format!(
+                "Windows could not load {}: {}.",
+                path.display(),
+                std::io::Error::last_os_error()
+            ));
         }
 
         macro_rules! symbol {
@@ -992,7 +1011,11 @@ impl Drop for MpvRuntime {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
-    fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+    fn LoadLibraryExW(
+        name: *const u16,
+        file: *mut std::ffi::c_void,
+        flags: u32,
+    ) -> *mut std::ffi::c_void;
     fn GetProcAddress(module: *mut std::ffi::c_void, name: *const u8) -> *mut std::ffi::c_void;
     fn FreeLibrary(module: *mut std::ffi::c_void) -> i32;
 }
@@ -1007,12 +1030,17 @@ mod startup_tests {
 
     /// Exercises the bundled decoder without opening a desktop window. Run
     /// explicitly on Windows with the provisioned libmpv and FFmpeg runtimes.
+    /// Set LUNA_TEST_FFMPEG to a full FFmpeg build for fixture generation;
+    /// production core packages intentionally omit the H.264 encoder.
     #[test]
     #[ignore = "requires bundled Windows libmpv and FFmpeg"]
     fn real_runtime_resumes_and_reopens_without_reinitializing() {
         let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
         let path = std::env::temp_dir().join(format!("luna-startup-{}.mp4", uuid::Uuid::new_v4()));
-        let output = std::process::Command::new(resources.join("media-tools/ffmpeg.exe"))
+        let fixture_ffmpeg = std::env::var_os("LUNA_TEST_FFMPEG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| resources.join("media-tools/ffmpeg.exe"));
+        let output = std::process::Command::new(fixture_ffmpeg)
             .creation_flags(0x08000000)
             .args([
                 "-hide_banner",

@@ -1,3 +1,10 @@
 # Preserve the exact upstream bytes recorded in the FFmpeg package lock.
 src-tauri/resources/media-tools/licenses/FFmpeg.GPL-3.0.txt -text
 src-tauri/resources/media-tools/licenses/FFmpeg.BUILD.txt -text
+src-tauri/resources/media-tools/licenses/bzip2.LICENSE.txt -text
+src-tauri/resources/media-tools/licenses/zvbi.COPYING.md -text
+scripts/media-tools/*.sh text eol=lf
+scripts/media-tools/*.def text eol=lf
+scripts/media-tools/core-build.lock.json text eol=lf
+scripts/media-tools/shared-build.lock.json text eol=lf
+src-tauri/resources/media-tools/licenses/* -text

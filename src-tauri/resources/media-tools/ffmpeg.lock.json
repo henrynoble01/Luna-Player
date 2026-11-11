@@ -1,65 +1,137 @@
 {
-  "schemaVersion": 1,
-  "version": "n9.0.2-39-g7adfbe40dc-20261031",
+  "schemaVersion": 3,
+  "profile": "core",
+  "version": "9.0.2-luna-shared-2",
   "architecture": "x86_64",
   "linkage": "shared",
-  "asset": "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
-  "directory": "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0",
-  "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
-  "releaseUrl": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59",
-  "checksumUrl": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/checksums.sha256",
-  "archiveSha256": "1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
-  "sourceCommit": "7adfbe40dc",
+  "asset": "luna-shared-player-win64-r2-d6ab3a6f.zip",
+  "directory": "luna-shared-player-win64-r2-d6ab3a6f",
+  "archiveSha256": "3e771961daf962b392ab7947e4edfaee271994a7e2310a874c9bbd361488ecc0",
+  "sourceCommit": "7adfbe40dcde598f93a6963d2f7b22cd75202ccc",
+  "buildRecipeSha256": "b6146649c9c5d138cc9c20d360c707e7fcddd54c027c19c9ea4c80421e385c37",
+  "mpvBuildRecipeSha256": "e978541f296f4a082beb6b8b3023ec7e9e5840947f73bd94c721177e4e58e0d4",
+  "supportBuildRecipeSha256": "4a5f79f5f778290622bb378e682064a61e8d89212a9e91c1893323b960d77f09",
+  "buildLockSha256": "2175b2e9658bf454af9ef164d491450d1509b3fb0d6fb710178b84e0f1bb558c",
   "files": [
-    {
-      "path": "ffmpeg.exe",
-      "archivePath": "bin/ffmpeg.exe",
-      "sha256": "e808e7afdf013284a8541d798251bf644ccba9da19cbb70dc5d2618dee17a534"
-    },
-    {
-      "path": "ffprobe.exe",
-      "archivePath": "bin/ffprobe.exe",
-      "sha256": "18cc6c871af2494a4d917674327ebf31b48d113982b1c772bab13c0a292c2bca"
-    },
     {
       "path": "avcodec-63.dll",
       "archivePath": "bin/avcodec-63.dll",
-      "sha256": "d1a06c0e117fd11ec11449aa2ca1c3d3970825b5c5e04da818e291c648237e0e"
-    },
-    {
-      "path": "avdevice-63.dll",
-      "archivePath": "bin/avdevice-63.dll",
-      "sha256": "4e1a08a8fd03ac3fd1861048485c954dbccea2809b9e8f2416867934acaef7e5"
+      "sha256": "011fbe9351c881e232fdc517b4d6dc9d460dcd90c5f3eb6978f7e182b14cae0f"
     },
     {
       "path": "avfilter-12.dll",
       "archivePath": "bin/avfilter-12.dll",
-      "sha256": "2f815a0430505d8c55f9b4a702c0e8fcc6e01f3348ff4b873963a6e8f680506b"
+      "sha256": "3c3af6342ad941f15f3529fa918e3da64cb378b7d911605cbd22b08853dea10e"
     },
     {
       "path": "avformat-63.dll",
       "archivePath": "bin/avformat-63.dll",
-      "sha256": "54d31f2ba5fb53689635f876f188c3f82dd5493d9b5adb54b555ef029f5e3374"
+      "sha256": "468f57a550b1a4772a45d4fc3d9288a404e7eccadb1d50eac9aec2fb28d852eb"
     },
     {
       "path": "avutil-61.dll",
       "archivePath": "bin/avutil-61.dll",
-      "sha256": "87fd34e22aab2d2f8abc5b1b819e97f58fd817eb6cf92a2ea55cd25f4e7f7f13"
+      "sha256": "02bf8206d081b85ed085a45bb72e72e63c206a7dc706e52435bb345c3caba009"
+    },
+    {
+      "path": "ffmpeg.exe",
+      "archivePath": "bin/ffmpeg.exe",
+      "sha256": "3a427e1b7730073633387c8c9ea192b33ce075829936b8f62b35b3d68c5a3548"
+    },
+    {
+      "path": "ffprobe.exe",
+      "archivePath": "bin/ffprobe.exe",
+      "sha256": "f2eada107788775f2c629608b3b7e5a4e2b5fa25d0bb69cf4e023517aaaa52d2"
+    },
+    {
+      "path": "libmpv-2.dll",
+      "archivePath": "bin/libmpv-2.dll",
+      "sha256": "1a15ea61b2a0055fa4aa5fe74e5e43fb9d0d205579e7b2d54a904e5b977d03e2"
+    },
+    {
+      "path": "luna-support-1.dll",
+      "archivePath": "bin/luna-support-1.dll",
+      "sha256": "9c561ed46a8e6bea68169b5094adc845bc34ee55f5ef08bba7dd7e437454d1c3"
     },
     {
       "path": "swresample-7.dll",
       "archivePath": "bin/swresample-7.dll",
-      "sha256": "43a5ea4395a47967b57b82e7f28a0c29d4f48f413d0bd6998dcd5c00113d7ec3"
+      "sha256": "bd3e4fccbea7108ea2d29cdf8e9a9f064ce62e898b0b3932bce926b3086df5e4"
     },
     {
       "path": "swscale-10.dll",
       "archivePath": "bin/swscale-10.dll",
-      "sha256": "1a60407f390640666c75eee0cdbfbf7a32a2d5d37aac7a88d51eb3dc22f8048d"
+      "sha256": "7366dfcf1daefb303ba16aea154ac10fac51f2cba95236c7352fa1de597a56de"
+    },
+    {
+      "path": "native-runtime.json",
+      "archivePath": "native-runtime.json",
+      "sha256": "1f1868c963cc597df10696b335986359f24c30025a3243c5735297d3bc1ab789"
     },
     {
       "path": "licenses/FFmpeg.GPL-3.0.txt",
       "archivePath": "LICENSE.txt",
       "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    },
+    {
+      "path": "licenses/LuaJIT.COPYRIGHT.txt",
+      "archivePath": "licenses/LuaJIT.COPYRIGHT.txt",
+      "sha256": "6cda3076a8c09b31bb1f90da614ea89e7ee194589626eeac613e522849604e47"
+    },
+    {
+      "path": "licenses/MuJS.COPYING.txt",
+      "archivePath": "licenses/MuJS.COPYING.txt",
+      "sha256": "0ca9b4fbfbcab8ac7d32475890d866efc02f4cffb6b6da5c0e9a0615cc3d82fe"
+    },
+    {
+      "path": "licenses/bzip2.LICENSE.txt",
+      "archivePath": "licenses/bzip2.LICENSE.txt",
+      "sha256": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3"
+    },
+    {
+      "path": "licenses/libarchive.COPYING.txt",
+      "archivePath": "licenses/libarchive.COPYING.txt",
+      "sha256": "30e556b3959e3985d66efefec5eaac51d4995053caa1d3cffe6eb916f146f229"
+    },
+    {
+      "path": "licenses/libjpeg.LICENSE.md",
+      "archivePath": "licenses/libjpeg.LICENSE.md",
+      "sha256": "2189dc45a8fe96204069f8124caa53a148dfdc193f50f584c6ca7849a6072872"
+    },
+    {
+      "path": "licenses/libmpv.Copyright.txt",
+      "archivePath": "licenses/libmpv.Copyright.txt",
+      "sha256": "bfe9ee4cceabcb8ecbfadf208d04156f73d801e6a57369a5606bb8341e204a23"
+    },
+    {
+      "path": "licenses/libmpv.GPL.txt",
+      "archivePath": "licenses/libmpv.GPL.txt",
+      "sha256": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
+    },
+    {
+      "path": "licenses/libsixel.LICENSE.txt",
+      "archivePath": "licenses/libsixel.LICENSE.txt",
+      "sha256": "647797d086ea4184da0b3dfa2949125949e73a2391f9a2e2bced69ab0dab9362"
+    },
+    {
+      "path": "licenses/luna-support.NOTICE.txt",
+      "archivePath": "licenses/luna-support.NOTICE.txt",
+      "sha256": "7925fc0dfbbf6180eaa314189f43df6059c210aa745236521726813bd13bb4bd"
+    },
+    {
+      "path": "licenses/subrandr.LICENSE.txt",
+      "archivePath": "licenses/subrandr.LICENSE.txt",
+      "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04"
+    },
+    {
+      "path": "licenses/uchardet.COPYING.txt",
+      "archivePath": "licenses/uchardet.COPYING.txt",
+      "sha256": "107a29ccdd2d778aa2df5462f85dddfa099059abd22e064e07ec2cc9bafc37cd"
+    },
+    {
+      "path": "licenses/zvbi.COPYING.md",
+      "archivePath": "licenses/zvbi.COPYING.md",
+      "sha256": "6d679539253897582d38fcd1eabfa670c01c0ece73d8cd3dc97869fcf723f106"
     }
   ]
 }

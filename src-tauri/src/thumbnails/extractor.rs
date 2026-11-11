@@ -1,10 +1,11 @@
 use super::error::{self, CommandError, CommandErrorCode};
 use super::types::{MediaKind, ThumbnailSize, MAX_DECODE_DIMENSION, MAX_SOURCE_BYTES};
+use crate::media_tools::hidden_command;
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -91,7 +92,7 @@ impl FfmpegFrameDecoder {
 
     fn probe(&self, path: &Path) -> Result<ProbedMedia, CommandError> {
         validate_source_size(path)?;
-        let output = Command::new(&self.ffprobe_program)
+        let output = hidden_command(&self.ffprobe_program)
             .args([
                 "-v",
                 "error",
@@ -191,7 +192,7 @@ impl FfmpegFrameDecoder {
             .filter(|position| *position > 0)
             .map(|position| format!("{:.3}", position as f64 / 1000.0));
 
-        let mut command = Command::new(&self.ffmpeg_program);
+        let mut command = hidden_command(&self.ffmpeg_program);
         command
             .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
             .stdin(Stdio::null());
@@ -773,11 +774,11 @@ mod tests {
 
     #[test]
     fn ffmpeg_image_decoder_decodes_a_windows_fixture_when_available() {
-        let ffmpeg_available = Command::new(DEFAULT_FFMPEG_PROGRAM)
+        let ffmpeg_available = hidden_command(DEFAULT_FFMPEG_PROGRAM)
             .args(["-hide_banner", "-version"])
             .output()
             .is_ok();
-        let ffprobe_available = Command::new(DEFAULT_FFPROBE_PROGRAM)
+        let ffprobe_available = hidden_command(DEFAULT_FFPROBE_PROGRAM)
             .args(["-hide_banner", "-version"])
             .output()
             .is_ok();
@@ -800,11 +801,11 @@ mod tests {
 
     #[test]
     fn ffmpeg_video_decoder_extracts_a_representative_frame_when_available() {
-        let ffmpeg_available = Command::new(DEFAULT_FFMPEG_PROGRAM)
+        let ffmpeg_available = hidden_command(DEFAULT_FFMPEG_PROGRAM)
             .args(["-hide_banner", "-version"])
             .output()
             .is_ok();
-        let ffprobe_available = Command::new(DEFAULT_FFPROBE_PROGRAM)
+        let ffprobe_available = hidden_command(DEFAULT_FFPROBE_PROGRAM)
             .args(["-hide_banner", "-version"])
             .output()
             .is_ok();
@@ -817,7 +818,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let path = root.join("fixture.mp4");
-        let status = Command::new(DEFAULT_FFMPEG_PROGRAM)
+        let status = hidden_command(DEFAULT_FFMPEG_PROGRAM)
             .args([
                 "-hide_banner",
                 "-loglevel",

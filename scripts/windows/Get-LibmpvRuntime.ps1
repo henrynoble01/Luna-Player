@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Provisions the approved x64 libmpv runtime into src-tauri/resources/playback.
+    Provisions the approved x64 libmpv runtime and its shared FFmpeg package.
 
 .DESCRIPTION
     Luna Player resolves libmpv-2.dll at runtime through NativeRuntimeLocator
@@ -10,12 +10,12 @@
 
     The pinned release lives in resources/playback/libmpv.lock.json and is
     committed. Normal builds reuse that pin, so the download is reproducible
-    and auditable. -Update re-resolves the newest upstream release and rewrites
-    the pin; that change is expected to be reviewed and committed.
+    and auditable. Schema-2 locks delegate to the atomic media-tools package.
+    For legacy schema-1 locks, -Update resolves the newest upstream release.
 
 .PARAMETER Update
-    Resolve the latest upstream release, download it, and rewrite the pin in
-    libmpv.lock.json.
+    Legacy schema-1 only: resolve a newer upstream release. Shared schema-2
+    packages must be rebuilt, tested and pinned together instead.
 
 .PARAMETER Frozen
     Fail instead of resolving anything over the network beyond the pinned URL.
@@ -181,6 +181,27 @@ if (-not (Test-Path -LiteralPath $lockPath)) {
 }
 
 $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+if ($lock.schemaVersion -eq 2) {
+    if ($Update) { throw 'The shared runtime must be updated as one package using scripts/media-tools/record-shared-package.mjs.' }
+    & (Join-Path $PSScriptRoot 'Get-MediaTools.ps1') -Force:$Force
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $sharedLibrary = Join-Path $repositoryRoot 'src-tauri\resources\media-tools\libmpv-2.dll'
+    if ((Get-FileSha256 $sharedLibrary) -ne $lock.pinned.librarySha256) {
+        throw 'The libmpv pin and shared media-tools package disagree.'
+    }
+    # Preserve the superseded monolithic engine outside installer resources.
+    foreach ($name in @('libmpv-2.dll', 'native-runtime.json')) {
+        $old = Join-Path $playbackDir $name
+        if (Test-Path -LiteralPath $old) {
+            $backupDir = [IO.Path]::GetFullPath((Join-Path $repositoryRoot ('src-tauri\target\media-tools-provision\obsolete-playback\' + (Get-FileSha256 $old))))
+            if (-not $backupDir.StartsWith($repositoryRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Backup path escaped workspace.' }
+            $null = New-Item -ItemType Directory -Path $backupDir -Force
+            Move-Item -LiteralPath $old -Destination (Join-Path $backupDir $name) -Force
+        }
+    }
+    Write-Step 'Shared libmpv runtime provisioned beside FFmpeg and FFprobe'
+    exit 0
+}
 $hasPin = ($null -ne $lock.pinned)
 
 if ($Update -and $Frozen) {

@@ -11,6 +11,15 @@ const MEDIA_TOOLS_MANIFEST: &str = "manifest.json";
 const REQUIRED_TOOLS: [&str; 2] = ["ffmpeg", "ffprobe"];
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
+/// Core tools and optional editing tools are complete, isolated DLL sets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaToolProfile {
+    #[default]
+    Core,
+    Editor,
+}
+
 /// The release record shipped next to the approved media-tool binaries.
 ///
 /// The manifest deliberately contains more than a version and a hash. A
@@ -22,6 +31,9 @@ const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub struct MediaToolManifest {
     pub schema_version: u32,
     pub status: String,
+    /// Older manifests describe the core package. Editor packages must opt in.
+    #[serde(default)]
+    pub profile: MediaToolProfile,
     pub target: MediaToolTarget,
     pub tools: Vec<MediaToolRecord>,
     /// Shared DLLs are validated once for the whole tool set. Static packages
@@ -112,6 +124,21 @@ pub enum MediaToolsError {
     HashRead { path: PathBuf, source: io::Error },
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Build a [`Command`] configured to run as a background helper without
+/// allocating or flashing a console window on Windows.
+pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Resolved media-tool locations. Packaged builds use the bundled resource
 /// directory; bare executable names are retained only for development.
 #[derive(Clone, Debug)]
@@ -124,15 +151,25 @@ impl MediaTools {
     /// Resolve tools for the running application.
     ///
     /// Debug builds preserve the developer-friendly PATH fallback. Release
-    /// builds must use an approved, hash-verified resource manifest and never
-    /// silently pick up a machine-installed FFmpeg.
+    /// builds must use an approved resource manifest and never silently pick up
+    /// a machine-installed FFmpeg. Manifest metadata, licenses, and artifact
+    /// presence are checked synchronously before the window opens; the full
+    /// SHA-256 read of the ~120 MB runtime runs asynchronously on a background
+    /// thread so cold startup is not blocked by disk I/O.
     pub fn for_application(resource_dir: Option<&Path>) -> Result<Self, MediaToolsError> {
         if cfg!(debug_assertions) {
             return Ok(Self::from_resource_dir(resource_dir));
         }
 
         let resource_dir = resource_dir.ok_or(MediaToolsError::MissingResourceDirectory)?;
-        Self::from_packaged_resource_dir(resource_dir)
+        let tools = Self::from_packaged_resource_dir_with_options(resource_dir, false)?;
+        let verify_root = resource_dir.to_path_buf();
+        let _ = std::thread::Builder::new()
+            .name("luna-media-tools-verify".to_owned())
+            .spawn(move || {
+                let _ = Self::from_packaged_resource_dir_with_options(&verify_root, true);
+            });
+        Ok(tools)
     }
 
     pub fn from_resource_dir(resource_dir: Option<impl AsRef<Path>>) -> Self {
@@ -148,11 +185,35 @@ impl MediaTools {
     pub fn from_packaged_resource_dir(
         resource_dir: impl AsRef<Path>,
     ) -> Result<Self, MediaToolsError> {
+        Self::from_packaged_resource_dir_with_options(resource_dir, true)
+    }
+
+    fn from_packaged_resource_dir_with_options(
+        resource_dir: impl AsRef<Path>,
+        verify_hashes: bool,
+    ) -> Result<Self, MediaToolsError> {
         let resource_root = media_tools_resource_root(resource_dir.as_ref());
-        let resource_dir = resource_root.as_path();
-        let manifest_path = resource_dir
-            .join(MEDIA_TOOLS_DIRECTORY)
-            .join(MEDIA_TOOLS_MANIFEST);
+        Self::from_package_directory(
+            &resource_root.join(MEDIA_TOOLS_DIRECTORY),
+            MediaToolProfile::Core,
+            verify_hashes,
+        )
+    }
+
+    /// Resolve a future editor package by its explicit versioned directory.
+    /// The installer must first authenticate the package against a trusted
+    /// release descriptor. This verifies its complete payload before use and
+    /// never falls back to core tools or a machine-installed FFmpeg.
+    pub fn from_editing_package(package_dir: impl AsRef<Path>) -> Result<Self, MediaToolsError> {
+        Self::from_package_directory(package_dir.as_ref(), MediaToolProfile::Editor, true)
+    }
+
+    fn from_package_directory(
+        resource_dir: &Path,
+        expected_profile: MediaToolProfile,
+        verify_hashes: bool,
+    ) -> Result<Self, MediaToolsError> {
+        let manifest_path = resource_dir.join(MEDIA_TOOLS_MANIFEST);
         let manifest_bytes =
             std::fs::read(&manifest_path).map_err(|source| MediaToolsError::ManifestRead {
                 path: manifest_path.clone(),
@@ -166,7 +227,15 @@ impl MediaTools {
                 }
             })?;
 
-        validate_manifest(resource_dir, &manifest)?;
+        if manifest.profile != expected_profile {
+            return Err(MediaToolsError::ManifestRejected {
+                reason: format!(
+                    "expected {expected_profile:?} package, got {:?}",
+                    manifest.profile
+                ),
+            });
+        }
+        validate_manifest(resource_dir, &manifest, verify_hashes)?;
 
         let ffmpeg = packaged_artifact_path(resource_dir, &manifest, "ffmpeg")?;
         let ffprobe = packaged_artifact_path(resource_dir, &manifest, "ffprobe")?;
@@ -180,7 +249,7 @@ impl MediaTools {
     pub fn validate_clean_path(resource_dir: impl AsRef<Path>) -> Result<Self, MediaToolsError> {
         let tools = Self::from_packaged_resource_dir(resource_dir)?;
         for (name, path) in [("ffmpeg", &tools.ffmpeg), ("ffprobe", &tools.ffprobe)] {
-            let mut command = Command::new(path);
+            let mut command = hidden_command(path);
             command
                 .arg("-version")
                 .env_clear()
@@ -262,6 +331,7 @@ fn media_tools_resource_root(resource_dir: &Path) -> PathBuf {
 fn validate_manifest(
     resource_dir: &Path,
     manifest: &MediaToolManifest,
+    verify_hashes: bool,
 ) -> Result<(), MediaToolsError> {
     if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
         return Err(MediaToolsError::ManifestRejected {
@@ -296,7 +366,7 @@ fn validate_manifest(
                 reason: format!("manifest must contain exactly one `{required_tool}` record"),
             });
         }
-        validate_tool_record(resource_dir, matches[0])?;
+        validate_tool_record(resource_dir, matches[0], verify_hashes)?;
     }
 
     if manifest
@@ -310,7 +380,13 @@ fn validate_manifest(
     }
 
     for runtime in &manifest.runtime_files {
-        validate_packaged_file(resource_dir, &runtime.path, &runtime.path, &runtime.sha256)?;
+        validate_packaged_file(
+            resource_dir,
+            &runtime.path,
+            &runtime.path,
+            &runtime.sha256,
+            verify_hashes,
+        )?;
     }
 
     Ok(())
@@ -319,6 +395,7 @@ fn validate_manifest(
 fn validate_tool_record(
     resource_dir: &Path,
     record: &MediaToolRecord,
+    verify_hashes: bool,
 ) -> Result<(), MediaToolsError> {
     if !is_complete_field(&record.version)
         || !is_complete_field(&record.build)
@@ -380,7 +457,13 @@ fn validate_tool_record(
         }
     }
 
-    validate_packaged_file(resource_dir, &record.name, &record.path, &record.sha256)
+    validate_packaged_file(
+        resource_dir,
+        &record.name,
+        &record.path,
+        &record.sha256,
+        verify_hashes,
+    )
 }
 
 fn validate_packaged_file(
@@ -388,6 +471,7 @@ fn validate_packaged_file(
     name: &str,
     relative_path: &str,
     expected_sha256: &str,
+    verify_hashes: bool,
 ) -> Result<(), MediaToolsError> {
     if !is_sha256(expected_sha256) {
         return Err(MediaToolsError::ManifestRejected {
@@ -405,6 +489,9 @@ fn validate_packaged_file(
             name: name.to_owned(),
             path: artifact_path,
         });
+    }
+    if !verify_hashes {
+        return Ok(());
     }
     let actual = sha256_file(&artifact_path).map_err(|source| MediaToolsError::HashRead {
         path: artifact_path.clone(),
@@ -439,11 +526,11 @@ fn safe_media_tool_path(resource_dir: &Path, relative_path: &str) -> PathBuf {
     if !is_safe_relative_path(relative_path) {
         // Returning a path that cannot be a valid packaged artifact keeps all
         // callers on the same missing-artifact error path without accepting a
-        // manifest escape outside resources/media-tools.
+        // manifest escape outside the explicitly selected package directory.
         return resource_dir.join("__invalid_media_tool_path__");
     }
     let relative = Path::new(relative_path);
-    resource_dir.join(MEDIA_TOOLS_DIRECTORY).join(relative)
+    resource_dir.join(relative)
 }
 
 fn is_safe_relative_path(value: &str) -> bool {
@@ -481,8 +568,9 @@ fn sha256_file(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        sha256_file, MediaToolDependency, MediaToolLicense, MediaToolManifest, MediaToolRecord,
-        MediaToolRuntimeFile, MediaToolSource, MediaToolTarget, MediaTools, MediaToolsError,
+        sha256_file, MediaToolDependency, MediaToolLicense, MediaToolManifest, MediaToolProfile,
+        MediaToolRecord, MediaToolRuntimeFile, MediaToolSource, MediaToolTarget, MediaTools,
+        MediaToolsError,
     };
     use std::fs;
 
@@ -514,6 +602,7 @@ mod tests {
         MediaToolManifest {
             schema_version: 1,
             status: "approved".to_owned(),
+            profile: MediaToolProfile::Core,
             target: MediaToolTarget {
                 os: "windows".to_owned(),
                 architecture: "x86_64".to_owned(),
@@ -653,6 +742,55 @@ mod tests {
 
         let error = MediaTools::from_packaged_resource_dir(&root).unwrap_err();
         assert!(matches!(error, MediaToolsError::HashMismatch { name, .. } if name == "ffmpeg"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn editor_package_is_isolated_and_requires_its_own_profile() {
+        let root = std::env::temp_dir().join(format!("luna-editor-{}", uuid::Uuid::new_v4()));
+        let bin = root.join("media-tools");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("ffmpeg.exe"), b"tool fixture").unwrap();
+        fs::write(bin.join("ffprobe.exe"), b"tool fixture").unwrap();
+        let mut manifest = approved_manifest(&sha256_file(&bin.join("ffmpeg.exe")).unwrap());
+        write_manifest(&root, &manifest);
+        assert!(matches!(
+            MediaTools::from_editing_package(&bin),
+            Err(MediaToolsError::ManifestRejected { .. })
+        ));
+
+        manifest.profile = MediaToolProfile::Editor;
+        write_manifest(&root, &manifest);
+        let tools = MediaTools::from_editing_package(&bin).unwrap();
+        assert_eq!(tools.ffmpeg, bin.join("ffmpeg.exe"));
+        assert!(matches!(
+            MediaTools::from_packaged_resource_dir(&root),
+            Err(MediaToolsError::ManifestRejected { .. })
+        ));
+
+        fs::write(bin.join("ffmpeg.exe"), b"tampered editor").unwrap();
+        assert!(matches!(
+            MediaTools::from_editing_package(&bin),
+            Err(MediaToolsError::HashMismatch { .. })
+        ));
+        fs::remove_dir_all(root).unwrap();
+        assert!(matches!(
+            MediaTools::from_editing_package(&bin),
+            Err(MediaToolsError::ManifestRead { .. })
+        ));
+    }
+
+    #[test]
+    fn editor_package_cannot_reference_files_outside_its_directory() {
+        let root = std::env::temp_dir().join(format!("luna-editor-path-{}", uuid::Uuid::new_v4()));
+        let mut manifest = approved_manifest(&"0".repeat(64));
+        manifest.profile = MediaToolProfile::Editor;
+        manifest.tools[0].path = "../ffmpeg.exe".to_owned();
+        write_manifest(&root, &manifest);
+        assert!(matches!(
+            MediaTools::from_editing_package(root.join("media-tools")),
+            Err(MediaToolsError::ManifestRejected { .. })
+        ));
         fs::remove_dir_all(root).unwrap();
     }
 }

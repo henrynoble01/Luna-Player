@@ -37,3 +37,7 @@ src-tauri/resources/playback/*
 # Keep the lock, release manifest and upstream license/source records tracked.
 src-tauri/resources/media-tools/*.exe
 src-tauri/resources/media-tools/*.dll
+src-tauri/resources/media-tools/native-runtime.json
+
+# Generated distribution cleanup/build evidence
+artifacts/

@@ -1,0 +1,13 @@
+Luna shared support library
+
+This DLL consolidates the unchanged FreeType, HarfBuzz, FriBidi, Fontconfig,
+libxml2, libiconv, zlib, Zstandard, XZ/liblzma, libpng, Brotli, OpenSSL, Little
+CMS, libbluray, libudfread and DVD navigation/read/decryption libraries already
+included in the player. All entry points referenced by the player and tools,
+and the complete code reachable through those entry points, are retained.
+
+The compiler/dependency image is pinned by SHA-256 in shared-build.lock.json.
+Its corresponding source/build recipes are at https://github.com/BtbN/FFmpeg-Builds.
+Versions and original static-archive hashes are recorded in dependency-versions.json.
+Components retain their original licenses; the complete player runtime is
+distributed under GPL-3.0-or-later. This packaging change does not relicense them.

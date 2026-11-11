@@ -21,7 +21,11 @@ const DATABASE_BATCH_SIZE: usize = 32;
 const DATABASE_BATCH_INTERVAL: Duration = Duration::from_millis(150);
 const PROGRESS_INTERVAL: usize = 128;
 const PROGRESS_MIN_DELAY: Duration = Duration::from_millis(200);
-const PROBE_WORKERS: usize = 2;
+/// Pause per directory during the full-drive background pass.
+const BACKGROUND_DIRECTORY_PAUSE: Duration = Duration::from_millis(3);
+const PROBE_WORKERS: usize = 1;
+/// Pause between probes so background indexing never saturates CPU or disk.
+const PROBE_THROTTLE: Duration = Duration::from_millis(40);
 type PublishVideos = dyn Fn(Vec<MediaItem>) + Send + Sync;
 
 #[derive(Clone)]
@@ -59,6 +63,7 @@ impl LibraryScanState {
                         publish(vec![media]);
                     }
                     queued.lock().expect("library probe queue").remove(&id);
+                    thread::sleep(PROBE_THROTTLE);
                 })?;
         }
         Ok(Self {
@@ -84,11 +89,12 @@ impl LibraryScanState {
         &self,
         progress: impl FnMut(LibraryScanProgress),
     ) -> Result<(), CommandError> {
-        scan_roots_for_videos(self, scan_roots(), progress)
+        let (roots, priority_roots) = scan_roots();
+        scan_roots_for_videos(self, roots, priority_roots, progress)
     }
 
     pub(crate) fn scan_folder(&self, path: &str) -> Result<(), CommandError> {
-        scan_roots_for_videos(self, vec![PathBuf::from(path)], |_| {})
+        scan_roots_for_videos(self, vec![PathBuf::from(path)], usize::MAX, |_| {})
     }
 
     fn index_batch(&self, pending: &mut Vec<MediaItem>) -> Result<usize, CommandError> {
@@ -125,6 +131,7 @@ pub(crate) struct LibraryScanProgress {
 fn scan_roots_for_videos<F>(
     index: &LibraryScanState,
     roots: Vec<PathBuf>,
+    priority_roots: usize,
     mut progress: F,
 ) -> Result<(), CommandError>
 where
@@ -137,6 +144,9 @@ where
     let mut last_batch = Instant::now();
     let mut last_progress = Instant::now();
     let mut flushed_first_batch = false;
+    // Shared across roots so media folders scanned first are not re-walked when
+    // the full-drive pass reaches them.
+    let mut visited_directories = HashSet::new();
 
     for (root_index, root) in roots.iter().enumerate() {
         let root_string = root.to_string_lossy().into_owned();
@@ -150,9 +160,14 @@ where
             None,
         );
         let mut directories = VecDeque::from([root.clone()]);
-        let mut visited_directories = HashSet::new();
 
+        let background = root_index >= priority_roots;
         while let Some(directory) = directories.pop_front() {
+            if background {
+                // Full-drive pass runs at low intensity so it never competes
+                // with the UI or playback for CPU and disk.
+                thread::sleep(BACKGROUND_DIRECTORY_PAUSE);
+            }
             let canonical_directory = match fs::canonicalize(&directory) {
                 Ok(path) => path,
                 Err(error) => {
@@ -230,8 +245,11 @@ where
                 }
 
                 if file_type.is_dir() {
-                    directories.push_back(child_path);
+                    if !should_skip_directory(&child_path) {
+                        directories.push_back(child_path);
+                    }
                 } else if file_type.is_file()
+                    && !should_skip_file(&child_path)
                     && classify_media_extension(&child_path, false) == Some(MediaType::Video)
                 {
                     let candidate = entry
@@ -372,7 +390,152 @@ fn path_error(path: &Path, error: std::io::Error) -> CommandError {
     )
 }
 
-fn scan_roots() -> Vec<PathBuf> {
+fn should_skip_directory(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name.starts_with('.') || name.starts_with('$') {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+        if let Ok(metadata) = fs::symlink_metadata(path) {
+            if metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+                return true;
+            }
+        }
+    }
+
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".app")
+        || lower.ends_with(".framework")
+        || lower.ends_with(".bundle")
+        || lower.ends_with(".xcodeproj")
+        || lower.ends_with(".xcworkspace")
+        || lower.ends_with(".xcarchive")
+        || lower.ends_with(".dsym")
+        || lower.ends_with(".dist-info")
+        || lower.ends_with(".egg-info")
+    {
+        return true;
+    }
+
+    matches!(
+        lower.as_str(),
+        // Windows system & application directories
+        "windows"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "appdata"
+            | "system volume information"
+            | "recovery"
+            | "perflogs"
+            | "msocache"
+            | "winsxs"
+            // macOS system & application directories
+            | "system"
+            | "library"
+            | "applications"
+            | "volumes"
+            | "private"
+            | "cores"
+            // Linux / Unix system directories
+            | "proc"
+            | "sys"
+            | "dev"
+            | "run"
+            | "var"
+            | "etc"
+            | "usr"
+            | "lib"
+            | "lib64"
+            | "sbin"
+            | "boot"
+            | "snap"
+            | "flatpak"
+            | "lost+found"
+            // C# / .NET / Visual Studio
+            | "bin"
+            | "obj"
+            | "packages"
+            | "testresults"
+            // C / C++ / CMake
+            | "cmakefiles"
+            | "cmake-build-debug"
+            | "cmake-build-release"
+            | "vcpkg_installed"
+            // JavaScript / TypeScript / Web
+            | "node_modules"
+            | "bower_components"
+            | "jspm_packages"
+            | "dist"
+            | "build"
+            | "out"
+            | "coverage"
+            // Rust / Java / Kotlin / Swift / iOS
+            | "target"
+            | "gradle"
+            | "pods"
+            | "deriveddata"
+            | "carthage"
+            // Python / Ruby / Go / PHP
+            | "__pycache__"
+            | "venv"
+            | "env"
+            | "virtualenv"
+            | "site-packages"
+            | "vendor"
+            | "tox"
+            | "nox"
+    )
+}
+
+fn should_skip_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            if name.starts_with('.') {
+                return true;
+            }
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".d.ts") || lower.ends_with(".spec.ts") || lower.ends_with(".test.ts")
+        })
+}
+
+/// Roots for the automatic scan, plus how many leading entries are "priority"
+/// roots. Media folders are scanned first so the library fills quickly; every
+/// mounted drive is then covered by a throttled background pass, so coverage
+/// is the same as a full scan while the initial load stays small.
+fn scan_roots() -> (Vec<PathBuf>, usize) {
+    let mut priority = Vec::new();
+    if let Some(dirs) = directories::UserDirs::new() {
+        priority.extend(
+            [dirs.video_dir(), dirs.download_dir(), dirs.desktop_dir()]
+                .into_iter()
+                .flatten()
+                .map(Path::to_path_buf),
+        );
+        #[cfg(target_os = "macos")]
+        priority.push(dirs.home_dir().join("Movies"));
+    }
+    #[cfg(windows)]
+    if let Some(public) = std::env::var_os("PUBLIC") {
+        priority.push(PathBuf::from(public).join("Videos"));
+    }
+    priority.retain(|path| path.is_dir());
+
+    let mut roots = priority;
+    let priority_count = roots.len();
+    roots.extend(drive_roots());
+    (roots, priority_count)
+}
+
+fn drive_roots() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         (b'A'..=b'Z')
@@ -390,7 +553,6 @@ fn scan_roots() -> Vec<PathBuf> {
         vec![PathBuf::from("/")]
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +595,7 @@ mod tests {
             publish: Arc::new(move |batch| published.send(batch).unwrap()),
         };
 
-        scan_roots_for_videos(&scan, vec![media_folder.clone()], |progress| {
+        scan_roots_for_videos(&scan, vec![media_folder.clone()], usize::MAX, |progress| {
             if progress.completed {
                 let batch = batches.try_recv().expect("published during discovery");
                 assert_eq!(batch.len(), 1);
@@ -455,7 +617,7 @@ mod tests {
         assert!(videos.iter().all(|video| video.duration_ms == Some(5_000)));
 
         scan.queued.lock().unwrap().clear();
-        scan_roots_for_videos(&scan, vec![media_folder], |_| {}).unwrap();
+        scan_roots_for_videos(&scan, vec![media_folder], usize::MAX, |_| {}).unwrap();
         assert!(
             jobs.try_recv().is_err(),
             "unchanged files should skip FFprobe"

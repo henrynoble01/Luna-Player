@@ -5,6 +5,7 @@ mod diagnostics;
 mod library;
 pub mod media_tools;
 mod player;
+pub use player::runtime as playback_runtime;
 mod thumbnails;
 mod windows;
 

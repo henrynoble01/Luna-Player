@@ -11,53 +11,69 @@ resources/
     dependency-versions.json
     ffmpeg.exe
     ffprobe.exe
+    libmpv-2.dll              # playback engine using the same FFmpeg DLLs
+    native-runtime.json      # engine and dependency hashes
     av*.dll, sw*.dll         # shared FFmpeg libraries, listed in the pin
+    luna-support-1.dll       # shared font, XML, compression, TLS and disc libraries
     licenses/
       <approved license notices named by manifest.json>
   playback/
     libmpv.lock.json          # committed pin
-    libmpv-2.dll              # provisioned, git-ignored
-    native-runtime.json       # generated, git-ignored
     licenses/
       libmpv.NOTICE.txt       # generated, git-ignored
 ```
 
 ## Native playback runtime (libmpv)
 
-`libmpv-2.dll` is ~114 MB extracted and is **not committed**. It is fetched
-from a pinned upstream release by:
+`libmpv-2.dll` is **not committed**. It is provisioned together with its matching
+FFmpeg DLLs into `media-tools` by:
 
 ```powershell
 npm run runtime:libmpv
 ```
 
-The script downloads the asset pinned in `playback/libmpv.lock.json`, verifies
-the archive SHA-256 against the pin, checks the PE machine field is x64,
-installs the DLL, and generates the `native-runtime.json` that
-`NativeRuntimeLocator` validates at startup. Re-running is a fast no-op once
-the installed hash matches.
+The schema-2 `playback/libmpv.lock.json` delegates to the schema-3 shared package
+pin in `media-tools/ffmpeg.lock.json`. Provisioning verifies archive/file hashes
+and x64 PE headers. `NativeRuntimeLocator` validates the engine and every shared
+DLL against `native-runtime.json`; the Windows loader resolves dependencies
+beside the engine. Re-running is a fast no-op once all installed hashes match.
 
-To move to a newer upstream build, run `npm run runtime:libmpv:update` and
-commit the resulting `libmpv.lock.json`. CI and packaging use
-`npm run runtime:libmpv:frozen`, which refuses to resolve anything beyond the
-pin, so an unpinned lockfile or a changed upstream artifact fails the build.
+Update both native components together using the pinned Docker recipes and
+compatibility checks in `scripts/media-tools/README.md`, then record a new
+package. `runtime:libmpv:update` rejects an independent update of this shared
+package. CI and packaging use `runtime:libmpv:frozen` and checksum verification.
 
 `npm run tauri:build` chains the frozen provisioning step ahead of bundling and
 sets `LUNA_REQUIRE_LIBMPV=1`, which promotes the `build.rs` check from a
 warning to a hard error. Without the runtime, playback silently degrades to the
 WebView2 backend, which cannot demux Matroska or decode AC-3.
 
-libmpv is redistributed under **GPL-2.0-or-later**; the generated
-`licenses/libmpv.NOTICE.txt` records the exact release, hashes, and the
-corresponding-source locations.
+libmpv's source is **GPL-2.0-or-later**; the combined runtime is distributed
+under **GPL-3.0-or-later**. `playback/licenses/libmpv.NOTICE.txt` records source
+and binary hashes, and `media-tools/licenses` contains the dependency notices.
 
 ## FFmpeg and FFprobe
 
-`media-tools/ffmpeg.lock.json` pins the BtbN Windows x64 FFmpeg 9.0 GPL shared
-archive and the hashes of both tools, all seven runtime DLLs, and the license.
-Provision it with `npm run runtime:media-tools`. Downloads and extraction are
-cached under `src-tauri/target/media-tools-provision/`; the executables and DLLs are
-git-ignored. The manifest, pin, notices, and dependency inventory are tracked.
+`media-tools/ffmpeg.lock.json` pins the Luna core Windows x64 FFmpeg shared
+package, both tools, libmpv, their runtime DLLs and notices. It also pins the build
+recipe and source/compiler lock. The core keeps input decoding, metadata and
+thumbnail support, hardware playback, audio controls and screenshots; video
+export, capture devices and unused effects belong to
+an optional future editing package.
+
+FFmpeg is built with link-time optimization and linker garbage collection.
+Repeated supporting libraries are consolidated into `luna-support-1.dll`
+without changing their upstream feature configuration. The support recipe,
+original archive hashes and required exported interface are recorded with the
+package's provenance. All native DLLs live beside the tools and playback engine.
+
+Provision with `npm run runtime:media-tools`. Verified installed files or a
+cached archive are reused. A prebuilt archive can be supplied with
+`scripts/windows/Get-MediaTools.ps1 -ArchivePath <archive>`. Otherwise the pinned
+source is rebuilt using Docker, which is a build dependency only. See
+`scripts/media-tools/README.md`. Downloads and extraction are cached under
+`src-tauri/target`; executables and DLLs are git-ignored. The manifest, pin,
+notices and dependency inventory are tracked.
 
 `npm run tauri:build` provisions both this package and libmpv. Tauri's
 `beforeBundleCommand` then runs the release media-tool validator, including for
@@ -81,6 +97,12 @@ Run the same release check independently:
 
 The check runs both binaries by absolute path with an empty `PATH`. Do not add
 proprietary codecs, unlicensed media, or private signing material.
+
+Core manifests declare `"profile": "core"`. Future editor packages declare
+`"profile": "editor"`, live in their own versioned directory under application
+data, and are resolved explicitly with `MediaTools::from_editing_package`.
+Editor resolution validates the complete package and never falls back to the
+core runtime. Optional editor downloads/UI are not part of the player package.
 
 ## Installer compression
 

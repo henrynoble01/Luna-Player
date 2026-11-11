@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "profile": "core",
+  "revision": 1,
+  "sourceCommit": "7adfbe40dcde598f93a6963d2f7b22cd75202ccc",
+  "sourceUrl": "https://github.com/FFmpeg/FFmpeg/archive/7adfbe40dcde598f93a6963d2f7b22cd75202ccc.tar.gz",
+  "sourceSha256": "4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c",
+  "image": "ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734",
+  "additionalSources": [
+    {
+      "name": "bzip2",
+      "file": "bzip2-source.tar.gz",
+      "commit": "bzip2-1.0.8",
+      "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+      "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+    },
+    {
+      "name": "zvbi",
+      "file": "zvbi-source.tar.gz",
+      "commit": "34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5",
+      "url": "https://github.com/zapping-vbi/zvbi/archive/34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5.tar.gz",
+      "sha256": "5c671a9f052e41cf770372a263ee6258cb41f6c97ce884080f68b341ab81db1a"
+    }
+  ]
+}

@@ -2,13 +2,14 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use crate::contracts::{CommandError, CommandErrorCode};
+use crate::media_tools::hidden_command;
 
 use super::formats::{classify_media_extension, extension_for};
 use super::identity::{media_id, thumbnail_key};
@@ -174,7 +175,11 @@ impl MediaProbe for FfprobeMediaProbe {
             return BasicMediaProbe.probe(path, media_type);
         }
 
-        let mut child = Command::new(&self.program)
+        if extension_for(path).as_deref() == Some("ts") {
+            ensure_mpeg_ts_sync(path)?;
+        }
+
+        let mut child = hidden_command(&self.program)
             .args([
                 "-v",
                 "error",
@@ -239,6 +244,55 @@ impl MediaProbe for FfprobeMediaProbe {
             height,
         })
     }
+}
+
+fn ensure_mpeg_ts_sync(path: &Path) -> Result<(), ProbeError> {
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".d.ts") || lower.ends_with(".spec.ts") || lower.ends_with(".test.ts") {
+            return Err(ProbeError::unsupported(
+                "TypeScript source file is not an MPEG transport stream",
+            ));
+        }
+    }
+
+    let file = File::open(path).map_err(ProbeError::io)?;
+    let mut header = Vec::with_capacity(4096);
+    file.take(4096)
+        .read_to_end(&mut header)
+        .map_err(ProbeError::io)?;
+
+    if !has_mpeg_ts_sync_bytes(&header) {
+        return Err(ProbeError::unsupported(
+            "file does not contain an MPEG transport stream sync header",
+        ));
+    }
+
+    Ok(())
+}
+
+fn has_mpeg_ts_sync_bytes(bytes: &[u8]) -> bool {
+    const SYNC_BYTE: u8 = 0x47;
+    const PACKET_STRIDES: [usize; 3] = [188, 192, 204];
+
+    if bytes.is_empty() {
+        return false;
+    }
+
+    for stride in PACKET_STRIDES {
+        if bytes.len() >= stride * 2 {
+            let search_limit = stride.min(bytes.len() - stride);
+            for offset in 0..search_limit {
+                if bytes[offset] == SYNC_BYTE && bytes[offset + stride] == SYNC_BYTE {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // For tiny clips shorter than two packets, require a leading 0x47 sync byte
+    // and non-UTF8 binary payload so plain-text TypeScript files are rejected.
+    bytes.len() < 376 && bytes[0] == SYNC_BYTE && std::str::from_utf8(bytes).is_err()
 }
 
 fn parse_probe_duration_ms(value: &str) -> Option<u64> {

@@ -6,20 +6,27 @@ use std::path::Path;
 /// degrades to the WebView2 compatibility backend, which cannot demux Matroska
 /// or decode AC-3. `LUNA_REQUIRE_LIBMPV=1` is set by the `tauri:build` npm
 /// script; plain `cargo build`/`cargo test` only get a warning so unrelated
-/// work is never blocked on a 30 MB download.
+/// work is never blocked on provisioning the native package.
 fn check_playback_runtime() {
-    let playback = Path::new("resources").join("playback");
+    let shared = Path::new("resources").join("media-tools");
+    let playback = if shared.join("libmpv-2.dll").is_file() {
+        shared
+    } else {
+        Path::new("resources").join("playback")
+    };
     let dll = playback.join("libmpv-2.dll");
     let manifest = playback.join("native-runtime.json");
 
     println!("cargo::rerun-if-changed=resources/playback/libmpv-2.dll");
     println!("cargo::rerun-if-changed=resources/playback/native-runtime.json");
+    println!("cargo::rerun-if-changed=resources/media-tools/libmpv-2.dll");
+    println!("cargo::rerun-if-changed=resources/media-tools/native-runtime.json");
     println!("cargo::rerun-if-env-changed=LUNA_REQUIRE_LIBMPV");
 
     let missing = if !dll.is_file() {
-        Some("resources/playback/libmpv-2.dll")
+        Some(dll.display().to_string())
     } else if !manifest.is_file() {
-        Some("resources/playback/native-runtime.json")
+        Some(manifest.display().to_string())
     } else {
         None
     };

@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "status": "approved",
+  "profile": "core",
   "target": {
     "os": "windows",
     "architecture": "x86_64"
@@ -10,13 +11,14 @@
       "name": "ffmpeg",
       "path": "ffmpeg.exe",
       "version": "9.0.2",
-      "build": "n9.0.2-39-g7adfbe40dc-20261031; BtbN win64-gpl-shared-9.0; gcc 16.2.0",
+      "build": "ffmpeg version 9.0.2-luna-shared-2 Copyright (c) 2000-2026 the FFmpeg developers",
       "architecture": "x86_64",
       "source": {
-        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
-        "retrievedAt": "2026-11-06T21:42:11.201Z",
-        "provenance": "Unmodified BtbN monthly Windows x64 GPL shared build; archive verified against publisher GitHub release asset SHA-256 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df"
+        "url": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dcde598f93a6963d2f7b22cd75202ccc",
+        "retrievedAt": "2026-11-09T22:05:10.895Z",
+        "provenance": "Shared player build from verified source 4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c; compiler image ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734; build lock SHA-256 2175b2e9658bf454af9ef164d491450d1509b3fb0d6fb710178b84e0f1bb558c"
       },
+      "sha256": "3a427e1b7730073633387c8c9ea192b33ce075829936b8f62b35b3d68c5a3548",
       "licenses": [
         {
           "name": "GNU General Public License version 3 or later",
@@ -24,61 +26,72 @@
           "noticeFile": "licenses/FFmpeg.GPL-3.0.txt"
         }
       ],
-      "sha256": "e808e7afdf013284a8541d798251bf644ccba9da19cbb70dc5d2618dee17a534",
       "dependencies": [
         {
-          "name": "libavutil",
-          "version": "61.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "bzip2",
+          "version": "bzip2-1.0.8",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
         },
         {
-          "name": "libavcodec",
-          "version": "63.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "zvbi",
+          "version": "34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/zapping-vbi/zvbi/archive/34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5.tar.gz"
         },
         {
-          "name": "libavformat",
-          "version": "63.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "mpv",
+          "version": "7b8915bc1d04c7e1b61184e00c7fbfaab1911e75",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/mpv-player/mpv/archive/7b8915bc1d04c7e1b61184e00c7fbfaab1911e75.tar.gz"
         },
         {
-          "name": "libavdevice",
-          "version": "63.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "libarchive",
+          "version": "v3.8.2",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/libarchive/libarchive/archive/refs/tags/v3.8.2.tar.gz"
         },
         {
-          "name": "libavfilter",
-          "version": "12.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "uchardet",
+          "version": "v0.0.8",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz"
         },
         {
-          "name": "libswscale",
-          "version": "10.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "LuaJIT",
+          "version": "c4b1e2f73a2e10fbcc637fcec474f639c38daafe",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/LuaJIT/LuaJIT/archive/c4b1e2f73a2e10fbcc637fcec474f639c38daafe.tar.gz"
         },
         {
-          "name": "libswresample",
-          "version": "7.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "MuJS",
+          "version": "2c61a7bed7e7625c03c6e82e644a711ac4471c1e",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/ArtifexSoftware/mujs/archive/2c61a7bed7e7625c03c6e82e644a711ac4471c1e.tar.gz"
         },
         {
-          "name": "BtbN external dependencies linked into the shared FFmpeg DLLs",
-          "version": "autobuild-2026-10-31-12-59 / 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
-          "license": "GPL-3.0-or-later (aggregate build; individual upstream licenses remain applicable)",
-          "source": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59/scripts.d"
+          "name": "libsixel",
+          "version": "v1.10.5",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/libsixel/libsixel/archive/refs/tags/v1.10.5.tar.gz"
         },
         {
-          "name": "Windows system runtime",
-          "version": "Windows 10/11 x64",
-          "license": "Microsoft Windows system components (provided by the OS)",
-          "source": "Windows installation; not redistributed with this package"
+          "name": "libjpeg-turbo",
+          "version": "3.1.2",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/libjpeg-turbo/libjpeg-turbo/archive/refs/tags/3.1.2.tar.gz"
+        },
+        {
+          "name": "subrandr",
+          "version": "bcbb9652efad2257ad4cd34605c013839fb5a2c7",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/afishhh/subrandr/archive/bcbb9652efad2257ad4cd34605c013839fb5a2c7.tar.gz"
+        },
+        {
+          "name": "FFmpeg and compiler-image dependencies",
+          "version": "ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/BtbN/FFmpeg-Builds"
         }
       ]
     },
@@ -86,13 +99,14 @@
       "name": "ffprobe",
       "path": "ffprobe.exe",
       "version": "9.0.2",
-      "build": "n9.0.2-39-g7adfbe40dc-20261031; BtbN win64-gpl-shared-9.0; gcc 16.2.0",
+      "build": "ffmpeg version 9.0.2-luna-shared-2 Copyright (c) 2000-2026 the FFmpeg developers",
       "architecture": "x86_64",
       "source": {
-        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-shared-9.0.zip",
-        "retrievedAt": "2026-11-06T21:42:11.202Z",
-        "provenance": "Unmodified BtbN monthly Windows x64 GPL shared build; archive verified against publisher GitHub release asset SHA-256 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df"
+        "url": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dcde598f93a6963d2f7b22cd75202ccc",
+        "retrievedAt": "2026-11-09T22:05:10.895Z",
+        "provenance": "Shared player build from verified source 4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c; compiler image ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734; build lock SHA-256 2175b2e9658bf454af9ef164d491450d1509b3fb0d6fb710178b84e0f1bb558c"
       },
+      "sha256": "f2eada107788775f2c629608b3b7e5a4e2b5fa25d0bb69cf4e023517aaaa52d2",
       "licenses": [
         {
           "name": "GNU General Public License version 3 or later",
@@ -100,61 +114,72 @@
           "noticeFile": "licenses/FFmpeg.GPL-3.0.txt"
         }
       ],
-      "sha256": "18cc6c871af2494a4d917674327ebf31b48d113982b1c772bab13c0a292c2bca",
       "dependencies": [
         {
-          "name": "libavutil",
-          "version": "61.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "bzip2",
+          "version": "bzip2-1.0.8",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
         },
         {
-          "name": "libavcodec",
-          "version": "63.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "zvbi",
+          "version": "34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/zapping-vbi/zvbi/archive/34bb6f660c5c1bacd4a66cc7b22311e4ca3c1ab5.tar.gz"
         },
         {
-          "name": "libavformat",
-          "version": "63.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "mpv",
+          "version": "7b8915bc1d04c7e1b61184e00c7fbfaab1911e75",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/mpv-player/mpv/archive/7b8915bc1d04c7e1b61184e00c7fbfaab1911e75.tar.gz"
         },
         {
-          "name": "libavdevice",
-          "version": "63.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "libarchive",
+          "version": "v3.8.2",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/libarchive/libarchive/archive/refs/tags/v3.8.2.tar.gz"
         },
         {
-          "name": "libavfilter",
-          "version": "12.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "uchardet",
+          "version": "v0.0.8",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz"
         },
         {
-          "name": "libswscale",
-          "version": "10.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "LuaJIT",
+          "version": "c4b1e2f73a2e10fbcc637fcec474f639c38daafe",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/LuaJIT/LuaJIT/archive/c4b1e2f73a2e10fbcc637fcec474f639c38daafe.tar.gz"
         },
         {
-          "name": "libswresample",
-          "version": "7.1.102",
-          "license": "GPL-3.0-or-later (configured FFmpeg build)",
-          "source": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dc"
+          "name": "MuJS",
+          "version": "2c61a7bed7e7625c03c6e82e644a711ac4471c1e",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/ArtifexSoftware/mujs/archive/2c61a7bed7e7625c03c6e82e644a711ac4471c1e.tar.gz"
         },
         {
-          "name": "BtbN external dependencies linked into the shared FFmpeg DLLs",
-          "version": "autobuild-2026-10-31-12-59 / 1d9823c35c7a7e2f54d1438cf61030d6efabe3278de01c191309d1e828bb74df",
-          "license": "GPL-3.0-or-later (aggregate build; individual upstream licenses remain applicable)",
-          "source": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59/scripts.d"
+          "name": "libsixel",
+          "version": "v1.10.5",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/libsixel/libsixel/archive/refs/tags/v1.10.5.tar.gz"
         },
         {
-          "name": "Windows system runtime",
-          "version": "Windows 10/11 x64",
-          "license": "Microsoft Windows system components (provided by the OS)",
-          "source": "Windows installation; not redistributed with this package"
+          "name": "libjpeg-turbo",
+          "version": "3.1.2",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/libjpeg-turbo/libjpeg-turbo/archive/refs/tags/3.1.2.tar.gz"
+        },
+        {
+          "name": "subrandr",
+          "version": "bcbb9652efad2257ad4cd34605c013839fb5a2c7",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/afishhh/subrandr/archive/bcbb9652efad2257ad4cd34605c013839fb5a2c7.tar.gz"
+        },
+        {
+          "name": "FFmpeg and compiler-image dependencies",
+          "version": "ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734",
+          "license": "Individual upstream licenses; GPL-3.0-or-later aggregate build",
+          "source": "https://github.com/BtbN/FFmpeg-Builds"
         }
       ]
     }
@@ -162,31 +187,35 @@
   "runtimeFiles": [
     {
       "path": "avcodec-63.dll",
-      "sha256": "d1a06c0e117fd11ec11449aa2ca1c3d3970825b5c5e04da818e291c648237e0e"
-    },
-    {
-      "path": "avdevice-63.dll",
-      "sha256": "4e1a08a8fd03ac3fd1861048485c954dbccea2809b9e8f2416867934acaef7e5"
+      "sha256": "011fbe9351c881e232fdc517b4d6dc9d460dcd90c5f3eb6978f7e182b14cae0f"
     },
     {
       "path": "avfilter-12.dll",
-      "sha256": "2f815a0430505d8c55f9b4a702c0e8fcc6e01f3348ff4b873963a6e8f680506b"
+      "sha256": "3c3af6342ad941f15f3529fa918e3da64cb378b7d911605cbd22b08853dea10e"
     },
     {
       "path": "avformat-63.dll",
-      "sha256": "54d31f2ba5fb53689635f876f188c3f82dd5493d9b5adb54b555ef029f5e3374"
+      "sha256": "468f57a550b1a4772a45d4fc3d9288a404e7eccadb1d50eac9aec2fb28d852eb"
     },
     {
       "path": "avutil-61.dll",
-      "sha256": "87fd34e22aab2d2f8abc5b1b819e97f58fd817eb6cf92a2ea55cd25f4e7f7f13"
+      "sha256": "02bf8206d081b85ed085a45bb72e72e63c206a7dc706e52435bb345c3caba009"
+    },
+    {
+      "path": "libmpv-2.dll",
+      "sha256": "1a15ea61b2a0055fa4aa5fe74e5e43fb9d0d205579e7b2d54a904e5b977d03e2"
+    },
+    {
+      "path": "luna-support-1.dll",
+      "sha256": "9c561ed46a8e6bea68169b5094adc845bc34ee55f5ef08bba7dd7e437454d1c3"
     },
     {
       "path": "swresample-7.dll",
-      "sha256": "43a5ea4395a47967b57b82e7f28a0c29d4f48f413d0bd6998dcd5c00113d7ec3"
+      "sha256": "bd3e4fccbea7108ea2d29cdf8e9a9f064ce62e898b0b3932bce926b3086df5e4"
     },
     {
       "path": "swscale-10.dll",
-      "sha256": "1a60407f390640666c75eee0cdbfbf7a32a2d5d37aac7a88d51eb3dc22f8048d"
+      "sha256": "7366dfcf1daefb303ba16aea154ac10fac51f2cba95236c7352fa1de597a56de"
     }
   ]
 }

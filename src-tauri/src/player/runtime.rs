@@ -2,7 +2,7 @@
 //!
 //! The application never loads a DLL from the process working directory. A
 //! packaged build must provide the approved x64 runtime under
-//! `resources/playback`, while development builds may point at an explicitly
+//! `resources/media-tools`, while development builds may point at an explicitly
 //! selected DLL with `LUNA_PLAYER_LIBMPV`.
 
 use serde::Deserialize;
@@ -63,7 +63,7 @@ impl NativeRuntimeLocator {
             format!("inspected: {}", inspected.join(", "))
         };
         Err(format!(
-            "The approved x64 libmpv runtime is unavailable ({locations}). Install libmpv-2.dll and its approved transitive DLLs under resources/playback."
+            "The approved x64 libmpv runtime is unavailable ({locations}). Install libmpv-2.dll and its approved transitive DLLs under resources/media-tools."
         ))
     }
 
@@ -74,18 +74,36 @@ impl NativeRuntimeLocator {
         }
 
         if let Some(resource_dir) = &self.resource_dir {
+            candidates.push(resource_dir.join("media-tools").join(LIBMPV_DLL));
+            candidates.push(
+                resource_dir
+                    .join("resources")
+                    .join("media-tools")
+                    .join(LIBMPV_DLL),
+            );
             candidates.push(resource_dir.join("playback").join(LIBMPV_DLL));
             candidates.push(resource_dir.join(LIBMPV_DLL));
         }
 
         if let Ok(executable) = std::env::current_exe() {
             if let Some(parent) = executable.parent() {
+                candidates.push(
+                    parent
+                        .join("resources")
+                        .join("media-tools")
+                        .join(LIBMPV_DLL),
+                );
                 candidates.push(parent.join("resources").join("playback").join(LIBMPV_DLL));
                 candidates.push(parent.join("playback").join(LIBMPV_DLL));
                 candidates.push(parent.join(LIBMPV_DLL));
             }
         }
 
+        candidates.push(
+            PathBuf::from("resources")
+                .join("media-tools")
+                .join(LIBMPV_DLL),
+        );
         candidates.push(PathBuf::from("resources").join("playback").join(LIBMPV_DLL));
         candidates
     }
@@ -189,9 +207,17 @@ struct RuntimeManifest {
     architecture: String,
     sha256: String,
     approved: bool,
+    #[serde(default, rename = "runtimeFiles")]
+    runtime_files: Vec<RuntimeFile>,
 }
 
-fn validate_manifest(path: &Path) -> Result<(), String> {
+#[derive(Debug, Deserialize)]
+struct RuntimeFile {
+    path: String,
+    sha256: String,
+}
+
+pub fn validate_manifest(path: &Path) -> Result<(), String> {
     let manifest_path = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -245,6 +271,29 @@ fn validate_manifest(path: &Path) -> Result<(), String> {
             path.display()
         ));
     }
+    for dependency in manifest.runtime_files {
+        if dependency.path.is_empty()
+            || dependency.path.contains(['/', '\\', ':'])
+            || dependency.path == "."
+            || dependency.path == ".."
+            || !dependency.path.to_ascii_lowercase().ends_with(".dll")
+            || dependency.sha256.len() != 64
+            || !dependency
+                .sha256
+                .chars()
+                .all(|value| value.is_ascii_hexdigit())
+        {
+            return Err("Native runtime manifest contains an invalid dependency record.".into());
+        }
+        let dependency_path = path.parent().unwrap().join(&dependency.path);
+        validate_x64_pe(&dependency_path)?;
+        if sha256_file(&dependency_path)? != dependency.sha256.to_ascii_lowercase() {
+            return Err(format!(
+                "Native runtime dependency SHA-256 mismatch for {}.",
+                dependency_path.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -252,7 +301,65 @@ fn validate_manifest(path: &Path) -> Result<(), String> {
 mod tests {
     use super::validate_x64_pe;
     use std::fs;
+    use std::path::PathBuf;
     use uuid::Uuid;
+
+    #[test]
+    fn shared_runtime_rejects_missing_changed_or_escaping_dependencies() {
+        let root = std::env::temp_dir().join(format!("luna-shared-runtime-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut pe = vec![0; 0x80];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x40_u32.to_le_bytes());
+        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        pe[0x44..0x46].copy_from_slice(&0x8664_u16.to_le_bytes());
+        let engine = root.join("libmpv-2.dll");
+        let dependency = root.join("avcodec-63.dll");
+        fs::write(&engine, &pe).unwrap();
+        fs::write(&dependency, &pe).unwrap();
+        let mut manifest = serde_json::json!({
+            "library": "libmpv-2.dll", "architecture": "x86_64", "approved": true,
+            "sha256": super::sha256_file(&engine).unwrap(),
+            "runtimeFiles": [{"path": "avcodec-63.dll", "sha256": super::sha256_file(&dependency).unwrap()}]
+        });
+        let write_manifest = |value: &serde_json::Value| {
+            fs::write(
+                root.join("native-runtime.json"),
+                serde_json::to_vec(value).unwrap(),
+            )
+            .unwrap();
+        };
+        write_manifest(&manifest);
+        assert!(super::validate_manifest(&engine).is_ok());
+        pe[0x70] = 1;
+        fs::write(&dependency, &pe).unwrap();
+        assert!(super::validate_manifest(&engine)
+            .unwrap_err()
+            .contains("dependency SHA-256 mismatch"));
+        fs::remove_file(&dependency).unwrap();
+        assert!(super::validate_manifest(&engine).is_err());
+        manifest["runtimeFiles"][0]["path"] = serde_json::json!("../avcodec-63.dll");
+        write_manifest(&manifest);
+        assert!(super::validate_manifest(&engine)
+            .unwrap_err()
+            .contains("invalid dependency"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_runtime_directory_has_priority() {
+        let root = PathBuf::from("C:/luna-package");
+        let candidates = super::NativeRuntimeLocator::new(Some(root.clone())).candidates();
+        let shared = candidates
+            .iter()
+            .position(|path| *path == root.join("media-tools/libmpv-2.dll"))
+            .unwrap();
+        let old = candidates
+            .iter()
+            .position(|path| *path == root.join("playback/libmpv-2.dll"))
+            .unwrap();
+        assert!(shared < old);
+    }
 
     #[test]
     fn streamed_hash_preserves_integrity_across_buffer_boundaries() {

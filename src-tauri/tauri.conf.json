@@ -37,7 +37,7 @@
     "resources": ["resources/"],
     "fileAssociations": [
       {
-        "ext": ["mp4", "mkv", "avi", "mov", "webm", "m4v", "wmv", "ts", "m2ts", "3gp"],
+        "ext": ["mp4", "mkv", "avi", "mov", "webm", "m4v", "wmv", "m2ts", "3gp"],
         "name": "Video file",
         "description": "Video file playable by Luna Player",
         "mimeType": "video/*"
