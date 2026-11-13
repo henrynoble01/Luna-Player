@@ -61,7 +61,7 @@ function describeHistoryError(error: unknown): string {
     case "access_denied":
       return "History could not be read because the local database was not accessible.";
     case "database":
-      return "Luna could not read local history. Try again; your media files are not affected.";
+      return "Luma could not read local history. Try again; your media files are not affected.";
     default:
       return getErrorMessage(
         error,
@@ -73,13 +73,13 @@ function describeHistoryError(error: unknown): string {
 function describeMutationError(error: unknown, action: string): string {
   switch (getErrorCode(error)) {
     case "database":
-      return `Luna could not ${action} because local history is unavailable. Try again.`;
+      return `Luma could not ${action} because local history is unavailable. Try again.`;
     case "not_found":
       return "That history entry is already unavailable. Refresh and try again.";
     case "access_denied":
-      return "Luna could not change local history because access was denied.";
+      return "Luma could not change local history because access was denied.";
     default:
-      return getErrorMessage(error, `Luna could not ${action}. Try again.`);
+      return getErrorMessage(error, `Luma could not ${action}. Try again.`);
   }
 }
 
@@ -88,7 +88,7 @@ function describeOpenError(error: unknown): string {
     case "not_found":
       return "That file is no longer available. Remove the entry or reconnect the drive.";
     case "access_denied":
-      return "Luna could not open that file because access was denied.";
+      return "Luma could not open that file because access was denied.";
     case "unsupported_media":
       return "That file is not supported by the playback engine.";
     case "playback":
@@ -96,7 +96,7 @@ function describeOpenError(error: unknown): string {
     default:
       return getErrorMessage(
         error,
-        "Luna could not open that media. Try again.",
+        "Luma could not open that media. Try again.",
       );
   }
 }

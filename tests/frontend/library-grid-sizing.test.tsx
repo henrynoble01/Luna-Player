@@ -10,7 +10,7 @@ import type { MediaItem } from "../../src/types";
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: (options: { count: number; scrollMargin?: number; getItemKey?: (i: number) => string | number }) => ({
     options: { ...options, scrollMargin: options.scrollMargin ?? 0 },
-    measure: () => undefined, measureElement: () => undefined, takeSnapshot: () => [],
+    measure: () => undefined, measureElement: () => undefined, resizeItem: () => undefined, takeSnapshot: () => [],
     getTotalSize: () => options.count * 100,
     getVirtualItems: () => Array.from({ length: options.count }, (_, index) => ({
       index, key: options.getItemKey?.(index) ?? index, start: index * 100, size: 100,

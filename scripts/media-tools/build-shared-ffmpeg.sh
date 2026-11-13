@@ -68,14 +68,14 @@ input_libraries=(
   --disable-encoders --enable-encoder=rawvideo,ac3,png,mjpeg \
   --disable-muxers --enable-muxer=rawvideo,spdif,image2 \
   --disable-filters \
-  --enable-filter=buffer,buffersink,scale,format,transpose,hflip,vflip,rotate,null,trim,setpts,setsar,abuffer,abuffersink,aformat,aresample,anull,atempo,volume,equalizer,pan,atrim,asetpts,bwdif,yadif,bwdif_cuda,bwdif_vulkan,yadif_cuda,hwupload,hwdownload,hwmap \
+  --enable-filter=buffer,buffersink,scale,format,transpose,hflip,vflip,rotate,null,trim,setpts,setsar,abuffer,abuffersink,aformat,aresample,anull,atempo,volume,equalizer,highpass,lowpass,afftdn,dynaudnorm,acompressor,pan,atrim,asetpts,bwdif,yadif,bwdif_cuda,bwdif_vulkan,yadif_cuda,hwupload,hwdownload,hwmap \
   "${input_libraries[@]}" \
   --extra-cflags="$FF_CFLAGS -ffunction-sections -fdata-sections" \
   --extra-cxxflags="$FF_CXXFLAGS -ffunction-sections -fdata-sections" \
   --extra-libs="$FF_LIBS" --extra-ldflags="$FF_LDFLAGS -Wl,--gc-sections" \
   --extra-ldexeflags="$FF_LDEXEFLAGS" \
   --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM" \
-  --extra-version=luna-shared-2 || { cp ffbuild/config.log /out/config-failure.log; tail -n 30 ffbuild/config.log; exit 1; }
+  --extra-version=luna-shared-3 || { cp ffbuild/config.log /out/config-failure.log; tail -n 30 ffbuild/config.log; exit 1; }
 make -j"${LUNA_BUILD_JOBS:-6}"
 make install
 cp COPYING.GPLv3 /out/prefix/LICENSE.txt

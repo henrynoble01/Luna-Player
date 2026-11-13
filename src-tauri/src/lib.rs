@@ -207,7 +207,7 @@ pub fn run() {
             commands::system::ack_external_file_open,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Luna Player")
+        .expect("error while building Luma Player")
         .run(move |app, event| match event {
             RunEvent::WindowEvent {
                 label,

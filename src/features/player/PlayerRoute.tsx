@@ -66,7 +66,7 @@ export function PlayerRoute({
     if (failure?.path === path) {
       return (
         <ErrorState
-          title="Luna could not open this media"
+          title="Luma could not open this media"
           description="The file may have moved, been disconnected, or is no longer supported."
           action={
             <Button type="button" variant="secondary" onClick={() => void onClose()}>

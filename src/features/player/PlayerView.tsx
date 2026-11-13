@@ -357,7 +357,7 @@ export function PlayerView({
   );
 
   return (
-    <div ref={playerRef} className={`lp-player${isFullscreen ? " lp-player-fullscreen" : ""}${chrome.hidden ? " lp-player-controls-hidden" : ""}`} aria-label="Luna Player">
+    <div ref={playerRef} className={`lp-player${isFullscreen ? " lp-player-fullscreen" : ""}${chrome.hidden ? " lp-player-controls-hidden" : ""}`} aria-label="Luma Player">
       <div className={`lp-player-main${sidebarTarget ? " lp-player-main-with-sidebar" : ""}`}>
         <section className="lp-player-stage" aria-label="Video player">
           <WheelVolumeControl key={`wheel-volume:${media.id}`} volume={controller.volume} activity={volumeWheelActivity}

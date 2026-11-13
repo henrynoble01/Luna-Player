@@ -6,8 +6,10 @@ import { cn } from "../ui/cn";
 import { Icon, type IconName } from "../ui/Icon";
 
 const items: { route: NavigationRoute; label: string; icon: IconName }[] = [
+  { route: "home", label: "Home", icon: "home" },
   { route: "library", label: "Library", icon: "layoutGrid" },
   { route: "folders", label: "Folders", icon: "folder" },
+  { route: "history", label: "History", icon: "history" },
   { route: "settings", label: "Settings", icon: "settings" },
 ];
 

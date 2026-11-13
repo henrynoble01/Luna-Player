@@ -80,7 +80,7 @@ fn run_migrations(
     if current_version < 0 || current_version > i64::from(CURRENT_VERSION) {
         let _ = transaction.rollback();
         return Err(database_error(
-            "The local database was created by a newer Luna version.",
+            "The local database was created by a newer Luma version.",
         ));
     }
 

@@ -87,10 +87,17 @@ export function FolderGrid({
     overscan: 6,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (previousLayout.current === layout) return;
     previousLayout.current = layout;
     virtualizer.measure();
+    // Rebuild cached positions so resizeItem compares against the reset estimates.
+    virtualizer.getVirtualItems();
+    // Unchanged rows won't emit another resize event after the cache is cleared.
+    // Restore their actual heights before painting the new layout.
+    contentRef.current?.querySelectorAll<HTMLElement>("[data-index]").forEach((row) => {
+      virtualizer.resizeItem(Number(row.dataset.index), row.getBoundingClientRect().height);
+    });
   }, [layout, virtualizer]);
 
   useLayoutEffect(() => {

@@ -118,7 +118,7 @@ it("replaces a stale selection and queue when the requested path names a differe
 
 it("shows an error for an unavailable requested file instead of playing the old selection", async () => {
   const { router } = mountPlayer("C:\\Videos\\missing.mp4", first);
-  expect(await screen.findByText("Luna could not open this media")).toBeInTheDocument();
+  expect(await screen.findByText("Luma could not open this media")).toBeInTheDocument();
   expect(api.playbackOpen).not.toHaveBeenCalled();
   router.dispose();
 });

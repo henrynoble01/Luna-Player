@@ -37,8 +37,10 @@ describe("desktop accessibility surface", () => {
     expect(screen.queryByRole("button", { name: /Expand sidebar|Collapse sidebar|Toggle navigation/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Open app menu" }));
+    expect(screen.getByRole("menuitem", { name: "Home" })).toHaveAttribute("href", "/home");
     expect(screen.getByRole("menuitem", { name: "Library" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("menuitem", { name: "Folders" })).toHaveAttribute("href", "/folders");
+    expect(screen.getByRole("menuitem", { name: "History" })).toHaveAttribute("href", "/history");
     expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveAttribute("href", "/settings");
   });
 

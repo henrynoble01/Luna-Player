@@ -25,6 +25,7 @@ vi.mock("@tanstack/react-virtual", () => ({
     options: { ...options, scrollMargin: options.scrollMargin ?? 0 },
     measure: () => undefined,
     measureElement: () => undefined,
+    resizeItem: () => undefined,
     getTotalSize: () => options.count * 100,
     getVirtualItems: () => Array.from({ length: options.count }, (_, index) => ({
       index, key: options.getItemKey?.(index) ?? index, start: index * 100, size: 100,
