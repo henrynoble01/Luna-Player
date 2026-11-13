@@ -9,6 +9,7 @@ import type {
   PlaybackErrorEvent,
   PlaybackEvent,
   PlaybackAudioState,
+  PlaybackUpscaleState,
   ScanProgressEvent,
   ThumbnailReadyEvent,
 } from "../types";
@@ -62,6 +63,12 @@ export function onPlaybackEvent(handler: EventHandler<PlaybackEvent>): Promise<U
 
 export function onPlaybackAudioChanged(handler: EventHandler<PlaybackAudioState>): Promise<Unsubscribe> {
   return subscribe("playback_audio_changed", handler);
+}
+
+export function onPlaybackUpscaleChanged(
+  handler: EventHandler<PlaybackUpscaleState>,
+): Promise<Unsubscribe> {
+  return subscribe("playback_upscale_changed", handler);
 }
 
 export function onPlaybackAudioFlush(handler: () => void): Promise<Unsubscribe> {

@@ -11,7 +11,10 @@ use super::types::{
     no_media_error, validate_media_shape, worker_error, MediaReference, PlaybackError,
     PlaybackEvent, PlaybackEventType, PlaybackSnapshot, PlaybackStatus,
 };
-use crate::contracts::PlaybackAudioState;
+use crate::contracts::{
+    EffectiveUpscaleProfile, PlaybackAudioState, PlaybackUpscaleState, UpscaleStatusCode,
+    VideoUpscalePreset,
+};
 use crate::database::{audio_preferences_repository, DatabaseState};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -92,6 +95,12 @@ pub trait PlaybackEngine: Send {
         self.resize(target.width, target.height)
     }
     fn set_fullscreen(&mut self, enabled: bool) -> Result<(), PlaybackError>;
+    fn set_upscale_preset(&mut self, _preset: VideoUpscalePreset) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn upscale_state(&self) -> Option<PlaybackUpscaleState> {
+        None
+    }
     fn state(&self) -> PlaybackSnapshot;
 
     /// Returns an event type when polling changed state.  Native backends use
@@ -110,6 +119,7 @@ pub trait PlaybackBackendFactory: Send + Sync {
 pub enum PlaybackInternalEvent {
     Playback(PlaybackEvent),
     Audio(PlaybackAudioState),
+    Upscale(PlaybackUpscaleState),
     PointerActivity(super::surface::PointerActivity),
     Shutdown,
 }
@@ -169,6 +179,10 @@ enum WorkerCommand {
         enabled: bool,
         response: PlaybackResponse,
     },
+    SetUpscalePreset {
+        preset: VideoUpscalePreset,
+        response: PlaybackResponse,
+    },
     Close(PlaybackResponse),
     Shutdown,
 }
@@ -181,6 +195,8 @@ struct WorkerHandle {
 struct SharedPlaybackState {
     audio: Mutex<PlaybackAudioState>,
     audio_database: Mutex<Option<DatabaseState>>,
+    upscale_preset: Mutex<VideoUpscalePreset>,
+    upscale: Mutex<PlaybackUpscaleState>,
     snapshot: Mutex<PlaybackSnapshot>,
     events: Sender<PlaybackInternalEvent>,
     event_receiver: Mutex<Option<Receiver<PlaybackInternalEvent>>>,
@@ -198,10 +214,59 @@ impl SharedPlaybackState {
         self.audio.lock().expect("audio state poisoned").clone()
     }
 
+    fn upscale_preset_value(&self) -> VideoUpscalePreset {
+        *self
+            .upscale_preset
+            .lock()
+            .expect("upscale preset poisoned")
+    }
+
+    fn upscale_state(&self) -> PlaybackUpscaleState {
+        self.upscale.lock().expect("upscale state poisoned").clone()
+    }
+
+    fn idle_upscale_state(preset: VideoUpscalePreset, revision: u64) -> PlaybackUpscaleState {
+        let (status, reason) = match preset {
+            VideoUpscalePreset::Off => (UpscaleStatusCode::Off, "Enhancement off."),
+            VideoUpscalePreset::Balanced | VideoUpscalePreset::Auto => (
+                UpscaleStatusCode::CheckingPerformance,
+                "Ready when video starts playing.",
+            ),
+        };
+        PlaybackUpscaleState {
+            requested_preset: preset,
+            effective_profile: EffectiveUpscaleProfile::Off,
+            status,
+            reason: reason.to_owned(),
+            error: None,
+            revision,
+        }
+    }
+
+    fn update_idle_upscale(&self, preset: VideoUpscalePreset) -> PlaybackUpscaleState {
+        let next = self.reset_upscale_to_idle_with_preset(preset);
+        let _ = self.events.send(PlaybackInternalEvent::Upscale(next.clone()));
+        next
+    }
+
+    fn reset_upscale_to_idle_with_preset(&self, preset: VideoUpscalePreset) -> PlaybackUpscaleState {
+        *self
+            .upscale_preset
+            .lock()
+            .expect("upscale preset poisoned") = preset;
+        let mut guard = self.upscale.lock().expect("upscale state poisoned");
+        let next = Self::idle_upscale_state(preset, guard.revision.saturating_add(1));
+        *guard = next.clone();
+        next
+    }
+
     fn with_audio(&self, mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
         if snapshot.media_id.is_some() && snapshot.subtitle_session_id.is_none() {
             snapshot.subtitle_session_id =
                 Some(self.active_generation.load(Ordering::SeqCst).to_string());
+        }
+        if snapshot.media_id.is_some() && snapshot.upscale_state.is_none() {
+            snapshot.upscale_state = Some(self.upscale_state());
         }
         let audio = self.audio_state();
         snapshot.volume = f32::from(audio.volume);
@@ -242,6 +307,11 @@ impl PlaybackManager {
         let shared = SharedPlaybackState {
             audio: Mutex::new(PlaybackAudioState::default()),
             audio_database: Mutex::new(None),
+            upscale_preset: Mutex::new(VideoUpscalePreset::Off),
+            upscale: Mutex::new(SharedPlaybackState::idle_upscale_state(
+                VideoUpscalePreset::Off,
+                0,
+            )),
             snapshot: Mutex::new(idle_snapshot()),
             events,
             event_receiver: Mutex::new(Some(event_receiver)),
@@ -299,6 +369,26 @@ impl PlaybackManager {
 
     pub fn audio_state(&self) -> PlaybackAudioState {
         self.shared.audio_state()
+    }
+
+    /// Called once at startup after loading persisted application settings.
+    pub fn initialize_upscale_preset(&self, preset: VideoUpscalePreset) {
+        self.shared.update_idle_upscale(preset);
+    }
+
+    pub fn upscale_state(&self) -> PlaybackUpscaleState {
+        self.shared.upscale_state()
+    }
+
+    pub fn set_upscale_preset(
+        &self,
+        preset: VideoUpscalePreset,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
+        if self.worker_is_missing() {
+            self.shared.update_idle_upscale(preset);
+            return Ok(self.state());
+        }
+        self.request(|response| WorkerCommand::SetUpscalePreset { preset, response })
     }
 
     pub fn register_audio_client(&self) {
@@ -929,6 +1019,30 @@ fn run_worker(
                         engine.set_fullscreen(enabled)
                     })
                 }
+                WorkerCommand::SetUpscalePreset { preset, response } => {
+                    if let Some(engine) = engine.as_mut() {
+                        *shared
+                            .upscale_preset
+                            .lock()
+                            .expect("upscale preset poisoned") = preset;
+                        match engine.set_upscale_preset(preset) {
+                            Ok(()) => {
+                                sync_upscale_state(engine.as_ref(), &shared);
+                                let snapshot = shared.with_audio(engine.state());
+                                replace_shared_snapshot(&shared, snapshot.clone());
+                                let _ = response.send(Ok(snapshot));
+                            }
+                            Err(error) => {
+                                let _ = response.send(Err(error));
+                            }
+                        }
+                    } else {
+                        shared.update_idle_upscale(preset);
+                        let snapshot = shared.with_audio(idle_snapshot());
+                        replace_shared_snapshot(&shared, snapshot.clone());
+                        let _ = response.send(Ok(snapshot));
+                    }
+                }
                 WorkerCommand::Close(response) => {
                     prepared_at = None;
                     let result = stop_engine(&mut engine, &shared);
@@ -946,10 +1060,15 @@ fn run_worker(
                 {
                     match engine.poll() {
                         Ok(Some(event_type)) => {
+                            sync_upscale_state(engine.as_ref(), &shared);
                             let snapshot = engine.state();
                             publish_snapshot(&shared, snapshot, Some(event_type));
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            if sync_upscale_state(engine.as_ref(), &shared) {
+                                replace_shared_snapshot(&shared, engine.state());
+                            }
+                        }
                         Err(error) => {
                             let mut snapshot = engine.state();
                             snapshot.error = Some(error);
@@ -1031,6 +1150,7 @@ fn handle_open(
     match candidate
         .open_at(&media, position_ms)
         .and_then(|()| candidate.set_volume(f32::from(shared.audio_state().volume)))
+        .and_then(|()| candidate.set_upscale_preset(shared.upscale_preset_value()))
     {
         Ok(()) => {
             if shared.generation.load(Ordering::SeqCst) != generation {
@@ -1045,6 +1165,7 @@ fn handle_open(
                     started.elapsed().as_millis()
                 ),
             );
+            sync_upscale_state(candidate.as_ref(), shared);
             let snapshot = candidate.state();
             *engine = Some(candidate);
             publish_snapshot(shared, snapshot, Some(PlaybackEventType::Loaded));
@@ -1080,6 +1201,7 @@ fn handle_open(
                 if fallback
                     .open_at(&media, position_ms)
                     .and_then(|()| fallback.set_volume(f32::from(shared.audio_state().volume)))
+                    .and_then(|()| fallback.set_upscale_preset(shared.upscale_preset_value()))
                     .is_ok()
                 {
                     if shared.generation.load(Ordering::SeqCst) != generation {
@@ -1092,6 +1214,7 @@ fn handle_open(
                          container support are limited; provision the libmpv runtime with \
                          `npm run runtime:libmpv`.",
                     );
+                    sync_upscale_state(fallback.as_ref(), shared);
                     let snapshot = fallback.state();
                     *engine = Some(fallback);
                     publish_snapshot(shared, snapshot, Some(PlaybackEventType::Loaded));
@@ -1120,6 +1243,7 @@ fn execute_engine_command<F>(
 
     match operation(engine.as_mut()) {
         Ok(()) => {
+            sync_upscale_state(engine.as_ref(), shared);
             let snapshot = shared.with_audio(engine.state());
             if let Some(event_type) = event_type {
                 publish_snapshot(shared, snapshot.clone(), Some(event_type));
@@ -1137,6 +1261,29 @@ fn execute_engine_command<F>(
     }
 }
 
+fn sync_upscale_state(engine: &dyn PlaybackEngine, shared: &Arc<SharedPlaybackState>) -> bool {
+    let Some(next) = engine.upscale_state() else {
+        return false;
+    };
+    let changed = {
+        let mut current = shared.upscale.lock().expect("upscale state poisoned");
+        let changed = current.revision != next.revision
+            || current.requested_preset != next.requested_preset
+            || current.effective_profile != next.effective_profile
+            || current.status != next.status
+            || current.reason != next.reason
+            || current.error != next.error;
+        if changed {
+            *current = next.clone();
+        }
+        changed
+    };
+    if changed {
+        let _ = shared.events.send(PlaybackInternalEvent::Upscale(next));
+    }
+    changed
+}
+
 fn close_engine(
     engine: &mut Option<Box<dyn PlaybackEngine>>,
     shared: &Arc<SharedPlaybackState>,
@@ -1152,6 +1299,7 @@ fn close_engine(
         return Err(error);
     }
 
+    shared.reset_upscale_to_idle_with_preset(shared.upscale_preset_value());
     let snapshot = shared.with_audio(idle_snapshot());
     replace_shared_snapshot(shared, snapshot.clone());
     Ok(snapshot)
@@ -1166,6 +1314,7 @@ fn stop_engine(
             let _ = close_engine(engine, shared);
             return Err(error);
         }
+        shared.reset_upscale_to_idle_with_preset(shared.upscale_preset_value());
         let snapshot = shared.with_audio(idle_snapshot());
         replace_shared_snapshot(shared, snapshot.clone());
         Ok(snapshot)
@@ -1300,11 +1449,15 @@ fn apply_volume_change(
 #[cfg(test)]
 mod tests {
     use super::{PlaybackBackendFactory, PlaybackEngine, PlaybackInternalEvent, PlaybackManager};
+    use crate::contracts::{
+        EffectiveUpscaleProfile, PlaybackUpscaleState, UpscaleStatusCode, VideoUpscalePreset,
+    };
     use crate::player::fallback::{
         FallbackFactory, FallbackMediaRegistry, WebView2FallbackBackend,
     };
     use crate::player::types::{
-        CommandErrorCode, MediaReference, PlaybackEventType, PlaybackSnapshot, PlaybackStatus,
+        idle_snapshot, CommandErrorCode, MediaReference, PlaybackError, PlaybackEventType,
+        PlaybackSnapshot, PlaybackStatus,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1495,7 +1648,8 @@ mod tests {
                 PlaybackInternalEvent::Playback(event) if event.event_type == expected => return,
                 PlaybackInternalEvent::Playback(_)
                 | PlaybackInternalEvent::PointerActivity(_)
-                | PlaybackInternalEvent::Audio(_) => {}
+                | PlaybackInternalEvent::Audio(_)
+                | PlaybackInternalEvent::Upscale(_) => {}
                 PlaybackInternalEvent::Shutdown => {
                     panic!("playback worker shut down before {expected:?} event")
                 }
@@ -1866,5 +2020,210 @@ mod tests {
     #[allow(dead_code)]
     fn _backend_type_is_named() {
         let _ = WebView2FallbackBackend::new(FallbackMediaRegistry::new());
+    }
+
+    #[test]
+    fn upscale_preset_applies_on_open_and_reports_unavailable_in_compatibility_mode() {
+        let registry = FallbackMediaRegistry::new();
+        let manager = PlaybackManager::new_with_factory(Arc::new(FallbackFactory::new(registry)));
+        manager.initialize_upscale_preset(VideoUpscalePreset::Balanced);
+        assert_eq!(
+            manager.upscale_state().requested_preset,
+            VideoUpscalePreset::Balanced
+        );
+        assert_eq!(
+            manager.upscale_state().effective_profile,
+            EffectiveUpscaleProfile::Off
+        );
+
+        let (path, reference) = media_fixture("mp4", b"test");
+        manager.open(reference).expect("fallback open should queue");
+        wait_for_status(&manager, PlaybackStatus::Loaded);
+
+        let state = manager.upscale_state();
+        assert_eq!(state.requested_preset, VideoUpscalePreset::Balanced);
+        assert_eq!(state.effective_profile, EffectiveUpscaleProfile::Unavailable);
+        assert_eq!(state.status, UpscaleStatusCode::Unavailable);
+
+        let updated = manager
+            .set_upscale_preset(VideoUpscalePreset::Auto)
+            .expect("upscale update should not fail fallback");
+        let snapshot_upscale = updated.upscale_state.expect("upscale state should exist");
+        assert_eq!(snapshot_upscale.requested_preset, VideoUpscalePreset::Auto);
+        assert_eq!(
+            snapshot_upscale.effective_profile,
+            EffectiveUpscaleProfile::Unavailable
+        );
+
+        manager.close().expect("close should succeed");
+        manager.shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+
+    struct UpscaleTestBackend {
+        snapshot: PlaybackSnapshot,
+        requested: VideoUpscalePreset,
+        revision: u64,
+        fail_balanced: bool,
+    }
+
+    impl UpscaleTestBackend {
+        fn new(fail_balanced: bool) -> Self {
+            Self {
+                snapshot: idle_snapshot(),
+                requested: VideoUpscalePreset::Off,
+                revision: 0,
+                fail_balanced,
+            }
+        }
+    }
+
+    impl PlaybackEngine for UpscaleTestBackend {
+        fn open(&mut self, media: &MediaReference) -> Result<(), PlaybackError> {
+            self.snapshot = crate::player::types::loaded_snapshot(media);
+            Ok(())
+        }
+        fn play(&mut self) -> Result<(), PlaybackError> {
+            self.snapshot.status = PlaybackStatus::Playing;
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), PlaybackError> {
+            self.snapshot.status = PlaybackStatus::Paused;
+            Ok(())
+        }
+        fn seek(&mut self, position_ms: u64) -> Result<(), PlaybackError> {
+            self.snapshot.position_ms = position_ms;
+            Ok(())
+        }
+        fn set_volume(&mut self, value: f32) -> Result<(), PlaybackError> {
+            self.snapshot.volume = value;
+            Ok(())
+        }
+        fn set_speed(&mut self, value: f32) -> Result<(), PlaybackError> {
+            self.snapshot.speed = value;
+            Ok(())
+        }
+        fn select_audio_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError> {
+            self.snapshot.audio_track = id;
+            Ok(())
+        }
+        fn select_subtitle_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError> {
+            self.snapshot.subtitle_track = id;
+            Ok(())
+        }
+        fn resize(&mut self, _w: u32, _h: u32) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+        fn set_fullscreen(&mut self, _enabled: bool) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+        fn set_upscale_preset(&mut self, preset: VideoUpscalePreset) -> Result<(), PlaybackError> {
+            self.requested = preset;
+            self.revision += 1;
+            let state = match preset {
+                VideoUpscalePreset::Balanced if self.fail_balanced => PlaybackUpscaleState {
+                    requested_preset: preset,
+                    effective_profile: EffectiveUpscaleProfile::Off,
+                    status: UpscaleStatusCode::Failed,
+                    reason: "Enhancement failed to activate; kept original settings.".into(),
+                    error: Some("Unable to apply ewa_lanczossharp".into()),
+                    revision: self.revision,
+                },
+                VideoUpscalePreset::Balanced => PlaybackUpscaleState {
+                    requested_preset: preset,
+                    effective_profile: EffectiveUpscaleProfile::Balanced,
+                    status: UpscaleStatusCode::Active,
+                    reason: "Balanced enhancement active.".into(),
+                    error: None,
+                    revision: self.revision,
+                },
+                VideoUpscalePreset::Auto => PlaybackUpscaleState {
+                    requested_preset: preset,
+                    effective_profile: EffectiveUpscaleProfile::Off,
+                    status: UpscaleStatusCode::CheckingPerformance,
+                    reason: "Checking playback stability.".into(),
+                    error: None,
+                    revision: self.revision,
+                },
+                VideoUpscalePreset::Off => PlaybackUpscaleState {
+                    requested_preset: preset,
+                    effective_profile: EffectiveUpscaleProfile::Off,
+                    status: UpscaleStatusCode::Off,
+                    reason: "Enhancement off.".into(),
+                    error: None,
+                    revision: self.revision,
+                },
+            };
+            self.snapshot.upscale_state = Some(state);
+            Ok(())
+        }
+        fn upscale_state(&self) -> Option<PlaybackUpscaleState> {
+            self.snapshot.upscale_state.clone()
+        }
+        fn state(&self) -> PlaybackSnapshot {
+            self.snapshot.clone()
+        }
+        fn close(&mut self) -> Result<(), PlaybackError> {
+            self.snapshot = idle_snapshot();
+            Ok(())
+        }
+    }
+
+    struct UpscaleTestFactory {
+        fail_balanced: bool,
+    }
+
+    impl PlaybackBackendFactory for UpscaleTestFactory {
+        fn create(&self) -> Box<dyn PlaybackEngine> {
+            Box::new(UpscaleTestBackend::new(self.fail_balanced))
+        }
+    }
+
+    #[test]
+    fn upscale_failure_keeps_playback_running_and_emits_structured_warning() {
+        let manager = PlaybackManager::new_with_factory(Arc::new(UpscaleTestFactory {
+            fail_balanced: true,
+        }));
+        let events = manager
+            .take_event_receiver()
+            .expect("event receiver should be available");
+        let (path, reference) = media_fixture("mp4", b"test");
+        manager.open(reference).unwrap();
+        wait_for_status(&manager, PlaybackStatus::Loaded);
+        manager.play().unwrap();
+
+        let snapshot = manager
+            .set_upscale_preset(VideoUpscalePreset::Balanced)
+            .expect("upscale failure must stay nonfatal");
+        assert_eq!(snapshot.status, PlaybackStatus::Playing);
+        assert!(snapshot.error.is_none());
+        let upscale = snapshot.upscale_state.expect("upscale state missing");
+        assert_eq!(upscale.requested_preset, VideoUpscalePreset::Balanced);
+        assert_eq!(upscale.effective_profile, EffectiveUpscaleProfile::Off);
+        assert_eq!(upscale.status, UpscaleStatusCode::Failed);
+        assert!(upscale.error.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_upscale_warning = false;
+        while Instant::now() < deadline {
+            if let Ok(PlaybackInternalEvent::Upscale(state)) =
+                events.recv_timeout(Duration::from_millis(50))
+            {
+                if state.status == UpscaleStatusCode::Failed {
+                    saw_upscale_warning = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_upscale_warning, "expected Upscale event on failure");
+
+        manager.close().unwrap();
+        assert_eq!(
+            manager.upscale_state().requested_preset,
+            VideoUpscalePreset::Balanced
+        );
+        assert_ne!(manager.upscale_state().status, UpscaleStatusCode::Failed);
+        manager.shutdown();
+        let _ = std::fs::remove_file(path);
     }
 }

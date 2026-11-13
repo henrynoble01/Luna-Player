@@ -6,7 +6,12 @@ import {
   normalizeCommandError,
   savePreferences,
 } from "../../services/tauriApi";
-import type { AppSettings, CommandError, EqualizerGains } from "../../types";
+import type {
+  AppSettings,
+  CommandError,
+  EqualizerGains,
+  VideoUpscalePreset,
+} from "../../types";
 import { DEFAULT_SETTINGS } from "../appConstants";
 
 export const currentFolderAtom = atom<string | null>(null);
@@ -81,6 +86,26 @@ export const persistEqualizerGainsAtom = atom(
     } catch {
       // Preference errors belong to the equalizer; keep playback running.
       if (get(equalizerSaveRevisionAtom) === revision) set(equalizerSaveStatusAtom, "error");
+    }
+  },
+);
+
+export const upscaleSaveStatusAtom = atom<"saved" | "saving" | "error">("saved");
+const upscaleSaveRevisionAtom = atom(0);
+
+/** Autosave video upscaling preset independently of component mount/unmount. */
+export const persistUpscalePresetAtom = atom(
+  null,
+  async (get, set, preset: VideoUpscalePreset) => {
+    const revision = get(upscaleSaveRevisionAtom) + 1;
+    set(upscaleSaveRevisionAtom, revision);
+    set(upscaleSaveStatusAtom, "saving");
+    try {
+      await set(persistSettingsChangesAtom, { upscalePreset: preset });
+      if (get(upscaleSaveRevisionAtom) === revision) set(upscaleSaveStatusAtom, "saved");
+    } catch {
+      // Keep playback running if persistence fails; UpscaleControl shows the warning.
+      if (get(upscaleSaveRevisionAtom) === revision) set(upscaleSaveStatusAtom, "error");
     }
   },
 );

@@ -72,12 +72,13 @@ fn initialize_application_state(
             std::io::Error::other(format!("media tools are not release-ready: {error}"))
         })?;
     let thumbnails = thumbnails::ThumbnailService::with_ffmpeg(
-        cache_dir,
+        cache_dir.clone(),
         &media_tools.ffmpeg,
         &media_tools.ffprobe,
     )
     .map_err(|error| std::io::Error::other(error.message))?;
 
+    let initial_settings = database::load_preferences(&database).ok();
     let scan_app = app.handle().clone();
     app.manage(library::LibraryScanState::new(
         database.clone(),
@@ -92,11 +93,15 @@ fn initialize_application_state(
     app.manage(media_tools);
     app.manage(windows::ExternalOpenBroker::new());
     app.manage(library::DirectoryWatchers::default());
-    let playback = player::PlaybackManager::new_with_registry_and_resource_dir(
+    let playback = player::PlaybackManager::new_with_registry_and_paths(
         fallback_registry,
         resource_dir,
+        Some(cache_dir),
     );
     playback.set_logger(logger.clone());
+    if let Some(settings) = initial_settings {
+        playback.initialize_upscale_preset(settings.upscale_preset);
+    }
     playback.initialize_audio_preferences(database);
     app.manage(playback);
     windows::initialize().map_err(std::io::Error::other)?;
@@ -191,6 +196,8 @@ pub fn run() {
             commands::playback::playback_resize,
             commands::playback::playback_set_fullscreen,
             commands::playback::playback_set_video_sizing,
+            commands::playback::playback_set_upscale_preset,
+            commands::playback::playback_get_upscale_state,
             commands::playback::playback_set_presentation,
             commands::playback::playback_close,
             commands::playback::playback_get_state,

@@ -11,9 +11,11 @@ use super::subtitles::{self, SubtitleFile};
 use super::surface::{NativeSurfaceTarget, VideoSizingMode};
 use super::types::{
     idle_snapshot, loaded_snapshot, no_media_error, validate_media_file, CommandErrorCode,
-    MediaReference, PlaybackError, PlaybackEventType, PlaybackSnapshot, PlaybackStatus,
-    PlaybackTrack, PlaybackTrackKind,
+    EffectiveUpscaleProfile, MediaReference, PlaybackError, PlaybackEventType, PlaybackSnapshot,
+    PlaybackStatus, PlaybackTrack, PlaybackTrackKind, PlaybackUpscaleState, UpscaleStatusCode,
+    VideoUpscalePreset,
 };
+use super::upscale::{self, AutoMonitor, TargetUpscaleProfile, UpscaleProfileConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(windows)]
@@ -26,11 +28,18 @@ pub struct MpvFactory;
 #[derive(Clone, Debug, Default)]
 pub struct MpvFactoryWithResource {
     resource_dir: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
 }
 
 impl MpvFactory {
-    pub fn with_resource_dir(resource_dir: Option<PathBuf>) -> MpvFactoryWithResource {
-        MpvFactoryWithResource { resource_dir }
+    pub fn with_paths(
+        resource_dir: Option<PathBuf>,
+        cache_dir: Option<PathBuf>,
+    ) -> MpvFactoryWithResource {
+        MpvFactoryWithResource {
+            resource_dir,
+            cache_dir,
+        }
     }
 }
 
@@ -42,15 +51,17 @@ impl PlaybackBackendFactory for MpvFactory {
 
 impl PlaybackBackendFactory for MpvFactoryWithResource {
     fn create(&self) -> Box<dyn PlaybackEngine> {
-        Box::new(MpvBackend::with_runtime_locator(NativeRuntimeLocator::new(
-            self.resource_dir.clone(),
-        )))
+        Box::new(MpvBackend::with_runtime_locator_and_cache(
+            NativeRuntimeLocator::new(self.resource_dir.clone()),
+            self.cache_dir.clone(),
+        ))
     }
 }
 
 pub struct MpvBackend {
     snapshot: PlaybackSnapshot,
     runtime_locator: NativeRuntimeLocator,
+    cache_dir: Option<PathBuf>,
     surface: NativeSurfaceTarget,
     path: Option<String>,
     gpu_validated: bool,
@@ -59,6 +70,13 @@ pub struct MpvBackend {
     external_subtitles: HashMap<PathBuf, SubtitleFile>,
     logger: Option<crate::diagnostics::DiagnosticLogger>,
     open_started: Option<Instant>,
+    requested_upscale: VideoUpscalePreset,
+    baseline_upscale: Option<UpscaleProfileConfig>,
+    applied_upscale: Option<UpscaleProfileConfig>,
+    auto_monitor: AutoMonitor,
+    upscale_reconfigured_pending: bool,
+    upscale_session_latched: bool,
+    upscale_state_current: PlaybackUpscaleState,
     #[cfg(windows)]
     runtime: Option<MpvRuntime>,
     #[cfg(windows)]
@@ -77,9 +95,17 @@ impl MpvBackend {
     }
 
     pub fn with_runtime_locator(runtime_locator: NativeRuntimeLocator) -> Self {
+        Self::with_runtime_locator_and_cache(runtime_locator, None)
+    }
+
+    pub fn with_runtime_locator_and_cache(
+        runtime_locator: NativeRuntimeLocator,
+        cache_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             snapshot: idle_snapshot(),
             runtime_locator,
+            cache_dir,
             surface: NativeSurfaceTarget::default(),
             path: None,
             gpu_validated: false,
@@ -88,6 +114,20 @@ impl MpvBackend {
             external_subtitles: HashMap::new(),
             logger: None,
             open_started: None,
+            requested_upscale: VideoUpscalePreset::Off,
+            baseline_upscale: None,
+            applied_upscale: None,
+            auto_monitor: AutoMonitor::new(),
+            upscale_reconfigured_pending: false,
+            upscale_session_latched: false,
+            upscale_state_current: PlaybackUpscaleState {
+                requested_preset: VideoUpscalePreset::Off,
+                effective_profile: EffectiveUpscaleProfile::Off,
+                status: UpscaleStatusCode::Off,
+                reason: "Enhancement off.".into(),
+                error: None,
+                revision: 0,
+            },
             #[cfg(windows)]
             runtime: None,
             #[cfg(windows)]
@@ -120,6 +160,41 @@ impl MpvBackend {
                 "playback.timing",
                 &format!("{stage}={}", started.elapsed().as_millis()),
             );
+        }
+    }
+
+    fn log_upscale(&self, message: &str) {
+        if let Some(logger) = &self.logger {
+            logger.record("playback.upscale", message);
+        }
+    }
+
+    fn set_upscale_state(
+        &mut self,
+        effective_profile: EffectiveUpscaleProfile,
+        status: UpscaleStatusCode,
+        reason: String,
+        error: Option<String>,
+    ) {
+        let changed = self.upscale_state_current.requested_preset != self.requested_upscale
+            || self.upscale_state_current.effective_profile != effective_profile
+            || self.upscale_state_current.status != status
+            || self.upscale_state_current.reason != reason
+            || self.upscale_state_current.error != error;
+        if changed {
+            self.upscale_state_current = PlaybackUpscaleState {
+                requested_preset: self.requested_upscale,
+                effective_profile,
+                status,
+                reason,
+                error,
+                revision: self.upscale_state_current.revision.saturating_add(1),
+            };
+        }
+        if self.snapshot.media_id.is_some() {
+            self.snapshot.upscale_state = Some(self.upscale_state_current.clone());
+        } else {
+            self.snapshot.upscale_state = None;
         }
     }
 }
@@ -202,6 +277,21 @@ impl PlaybackEngine for MpvBackend {
                 runtime.set_option(handle, "resume-playback", "no")?;
                 runtime.set_option(handle, "osc", "no")?;
                 runtime.set_option(handle, "input-default-bindings", "no")?;
+                match upscale::prepare_shader_cache_dir(self.cache_dir.as_deref()) {
+                    Ok(Some(cache_dir)) => {
+                        if let Err(error) = runtime.set_option(
+                            handle,
+                            "gpu-shader-cache-dir",
+                            &cache_dir.to_string_lossy(),
+                        ) {
+                            self.log_upscale(&format!("shader_cache_option_failed={error}"));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.log_upscale(&format!("shader_cache_unwritable={error}"));
+                    }
+                }
                 runtime.initialize(handle)?;
                 runtime.observe(handle, "time-pos", MPV_FORMAT_DOUBLE)?;
                 runtime.observe(handle, "duration", MPV_FORMAT_DOUBLE)?;
@@ -215,6 +305,10 @@ impl PlaybackEngine for MpvBackend {
                 runtime.terminate(handle);
                 return Err(self.error(message));
             }
+
+            let baseline = Self::capture_upscale_baseline(&runtime, handle);
+            self.baseline_upscale = Some(baseline.clone());
+            self.applied_upscale = Some(baseline);
 
             self.log_timing("engine_init_ms", init_started);
             self.runtime = Some(runtime);
@@ -276,11 +370,15 @@ impl PlaybackEngine for MpvBackend {
             self.snapshot.status = PlaybackStatus::Paused;
             self.snapshot.error = None;
             self.gpu_validated = false;
+            self.auto_monitor.reset_session();
+            self.upscale_session_latched = false;
+            self.upscale_reconfigured_pending = false;
             // Ignore clicks from a previous file or while this file loaded.
             super::surface::take_clicks(self.surface.child);
             super::surface::clear_wheel(self.surface.child);
             self.refresh_state()?;
             self.refresh_tracks();
+            self.evaluate_upscale(true);
             for path in self
                 .external_subtitle_paths()
                 .into_iter()
@@ -369,6 +467,8 @@ impl PlaybackEngine for MpvBackend {
                     "0"
                 },
             )?;
+            self.upscale_reconfigured_pending = true;
+            self.evaluate_upscale(false);
         }
         Ok(())
     }
@@ -558,6 +658,8 @@ impl PlaybackEngine for MpvBackend {
             && target.height > 0
         {
             super::surface::apply(target).map_err(|message| self.error(message))?;
+            self.upscale_reconfigured_pending = true;
+            self.evaluate_upscale(false);
         }
         Ok(())
     }
@@ -569,8 +671,50 @@ impl PlaybackEngine for MpvBackend {
         }
         if self.snapshot.media_id.is_some() {
             self.snapshot.error = None;
+            #[cfg(windows)]
+            {
+                self.upscale_reconfigured_pending = true;
+                self.evaluate_upscale(false);
+            }
         }
         Ok(())
+    }
+
+    fn set_upscale_preset(&mut self, preset: VideoUpscalePreset) -> Result<(), PlaybackError> {
+        self.requested_upscale = preset;
+        self.upscale_session_latched = false;
+        if preset == VideoUpscalePreset::Auto {
+            self.auto_monitor.retry_explicit();
+        } else {
+            self.auto_monitor.reset_session();
+        }
+        if self.snapshot.media_id.is_none() {
+            let status = match preset {
+                VideoUpscalePreset::Off => UpscaleStatusCode::Off,
+                VideoUpscalePreset::Balanced => UpscaleStatusCode::CheckingPerformance,
+                VideoUpscalePreset::Auto => UpscaleStatusCode::CheckingPerformance,
+            };
+            let reason = match preset {
+                VideoUpscalePreset::Off => "Enhancement off.".to_owned(),
+                _ => "Ready when video starts playing.".to_owned(),
+            };
+            self.set_upscale_state(EffectiveUpscaleProfile::Off, status, reason, None);
+            return Ok(());
+        }
+        #[cfg(windows)]
+        self.evaluate_upscale(true);
+        #[cfg(not(windows))]
+        self.set_upscale_state(
+            EffectiveUpscaleProfile::Unavailable,
+            UpscaleStatusCode::Unavailable,
+            "Native GPU upscaling is unavailable on this platform.".into(),
+            None,
+        );
+        Ok(())
+    }
+
+    fn upscale_state(&self) -> Option<PlaybackUpscaleState> {
+        Some(self.upscale_state_current.clone())
     }
 
     fn state(&self) -> PlaybackSnapshot {
@@ -636,6 +780,22 @@ impl PlaybackEngine for MpvBackend {
             let previous_position = self.snapshot.position_ms;
             self.refresh_state()?;
 
+            if video_reconfigured {
+                self.upscale_reconfigured_pending = true;
+            }
+            if !ended {
+                let should_evaluate_upscale = self.upscale_reconfigured_pending
+                    || (self.requested_upscale == VideoUpscalePreset::Auto
+                        && self.auto_monitor.should_poll(Instant::now()))
+                    || (self.requested_upscale == VideoUpscalePreset::Balanced
+                        && !self.upscale_session_latched
+                        && self.upscale_state_current.status
+                            == UpscaleStatusCode::CheckingPerformance);
+                if should_evaluate_upscale {
+                    self.evaluate_upscale(false);
+                }
+            }
+
             if ended {
                 self.snapshot.status = PlaybackStatus::Ended;
                 return Ok(Some(PlaybackEventType::Ended));
@@ -672,6 +832,7 @@ impl PlaybackEngine for MpvBackend {
     fn stop(&mut self) -> Result<(), PlaybackError> {
         #[cfg(windows)]
         if self.snapshot.media_id.is_some() {
+            let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
             if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
                 runtime
                     .set_property(handle, "pause", "yes")
@@ -698,6 +859,20 @@ impl PlaybackEngine for MpvBackend {
         self.subtitle_preference = "auto".into();
         self.open_started = None;
         self.gpu_validated = false;
+        self.auto_monitor.reset_session();
+        self.upscale_session_latched = false;
+        self.upscale_reconfigured_pending = false;
+        let idle_status = match self.requested_upscale {
+            VideoUpscalePreset::Off => UpscaleStatusCode::Off,
+            VideoUpscalePreset::Balanced | VideoUpscalePreset::Auto => {
+                UpscaleStatusCode::CheckingPerformance
+            }
+        };
+        let idle_reason = match self.requested_upscale {
+            VideoUpscalePreset::Off => "Enhancement off.".to_owned(),
+            _ => "Ready when video starts playing.".to_owned(),
+        };
+        self.set_upscale_state(EffectiveUpscaleProfile::Off, idle_status, idle_reason, None);
         Ok(())
     }
 
@@ -707,6 +882,11 @@ impl PlaybackEngine for MpvBackend {
             runtime.terminate(handle);
         }
         self.equalizer_active = false;
+        self.baseline_upscale = None;
+        self.applied_upscale = None;
+        self.auto_monitor.reset_session();
+        self.upscale_session_latched = false;
+        self.upscale_reconfigured_pending = false;
         self.external_subtitles.clear();
         self.subtitle_preference = "auto".into();
         if self.surface.child != 0 {
@@ -920,6 +1100,252 @@ impl MpvBackend {
             .map(|track| track.id);
         self.snapshot.audio_tracks = audio_tracks;
         self.snapshot.subtitle_tracks = subtitle_tracks;
+    }
+
+    fn capture_upscale_baseline(runtime: &MpvRuntime, handle: MpvHandle) -> UpscaleProfileConfig {
+        UpscaleProfileConfig {
+            scale: runtime.property_string(handle, "scale"),
+            cscale: runtime.property_string(handle, "cscale"),
+            dscale: runtime.property_string(handle, "dscale"),
+            sigmoid_upscaling: runtime.property_string(handle, "sigmoid-upscaling"),
+            correct_downscaling: runtime.property_string(handle, "correct-downscaling"),
+            deband: runtime.property_string(handle, "deband"),
+            deband_iterations: runtime.property_string(handle, "deband-iterations"),
+            deband_threshold: runtime.property_string(handle, "deband-threshold"),
+            glsl_shaders: runtime.property_string(handle, "glsl-shaders"),
+        }
+    }
+
+    fn apply_upscale_profile(&mut self, target: TargetUpscaleProfile) -> Result<(), String> {
+        let Some(baseline) = self.baseline_upscale.clone() else {
+            return Ok(());
+        };
+        let desired = UpscaleProfileConfig::from_baseline(&baseline, target);
+        let writes = desired.diff_writes(self.applied_upscale.as_ref());
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) else {
+            return Err("libmpv is not initialized.".to_owned());
+        };
+        let previous = self.applied_upscale.clone().unwrap_or(baseline);
+        let mut applied_writes: Vec<&'static str> = Vec::new();
+        for (name, value) in &writes {
+            if let Err(error) = runtime.set_property(handle, name, value) {
+                for written_name in applied_writes.iter().rev() {
+                    let rollback_value = previous
+                        .entries()
+                        .into_iter()
+                        .find(|(candidate, _)| candidate == written_name)
+                        .and_then(|(_, val)| val.clone())
+                        .unwrap_or_default();
+                    let _ = runtime.set_property(handle, written_name, &rollback_value);
+                }
+                return Err(format!("Unable to update mpv property {name}: {error}"));
+            }
+            applied_writes.push(name);
+        }
+        self.applied_upscale = Some(desired);
+        Ok(())
+    }
+
+    fn read_video_geometry(&self) -> Option<upscale::VideoGeometry> {
+        let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) else {
+            return None;
+        };
+        let read_i64 = |name: &str| {
+            runtime
+                .property_f64(handle, name)
+                .filter(|v| v.is_finite())
+                .map(|v| v.round() as i64)
+        };
+        let source_width = read_i64("video-out-params/dw")
+            .or_else(|| read_i64("video-params/dw"))
+            .or_else(|| read_i64("video-params/w"))?;
+        let source_height = read_i64("video-out-params/dh")
+            .or_else(|| read_i64("video-params/dh"))
+            .or_else(|| read_i64("video-params/h"))?;
+        let output_width = read_i64("osd-dimensions/w")?;
+        let output_height = read_i64("osd-dimensions/h")?;
+        let margin_left = read_i64("osd-dimensions/ml").unwrap_or(0).max(0);
+        let margin_top = read_i64("osd-dimensions/mt").unwrap_or(0).max(0);
+        let margin_right = read_i64("osd-dimensions/mr").unwrap_or(0).max(0);
+        let margin_bottom = read_i64("osd-dimensions/mb").unwrap_or(0).max(0);
+        Some(upscale::VideoGeometry {
+            source_width,
+            source_height,
+            output_width,
+            output_height,
+            margin_left,
+            margin_top,
+            margin_right,
+            margin_bottom,
+        })
+    }
+
+    fn evaluate_upscale(&mut self, _explicit: bool) {
+        if self.snapshot.media_id.is_none() {
+            return;
+        }
+        match self.requested_upscale {
+            VideoUpscalePreset::Off => {
+                self.upscale_reconfigured_pending = false;
+                if let Err(error) = self.apply_upscale_profile(TargetUpscaleProfile::Off) {
+                    self.log_upscale(&format!("revert_failed={error}"));
+                }
+                self.set_upscale_state(
+                    EffectiveUpscaleProfile::Off,
+                    UpscaleStatusCode::Off,
+                    "Enhancement off.".to_owned(),
+                    None,
+                );
+            }
+            VideoUpscalePreset::Balanced => {
+                self.upscale_reconfigured_pending = false;
+                if self.upscale_session_latched {
+                    return;
+                }
+                if !self.gpu_validated {
+                    let current_vo = self
+                        .runtime
+                        .as_ref()
+                        .zip(self.handle)
+                        .and_then(|(runtime, handle)| runtime.property_string(handle, "current-vo"));
+                    let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
+                    if current_vo.is_some() {
+                        self.set_upscale_state(
+                            EffectiveUpscaleProfile::Unavailable,
+                            UpscaleStatusCode::Unavailable,
+                            "Upscaling requires native GPU output.".to_owned(),
+                            None,
+                        );
+                    } else {
+                        self.set_upscale_state(
+                            EffectiveUpscaleProfile::Off,
+                            UpscaleStatusCode::CheckingPerformance,
+                            "Checking GPU output.".to_owned(),
+                            None,
+                        );
+                    }
+                    return;
+                }
+                match self.read_video_geometry().and_then(|g| g.is_enlarging()) {
+                    Some(true) => match self.apply_upscale_profile(TargetUpscaleProfile::Balanced) {
+                        Ok(()) => {
+                            self.set_upscale_state(
+                                EffectiveUpscaleProfile::Balanced,
+                                UpscaleStatusCode::Active,
+                                "Balanced enhancement active.".to_owned(),
+                                None,
+                            );
+                        }
+                        Err(error) => {
+                            self.upscale_session_latched = true;
+                            let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
+                            self.log_upscale(&format!("balanced_apply_failed={error}"));
+                            self.set_upscale_state(
+                                EffectiveUpscaleProfile::Off,
+                                UpscaleStatusCode::Failed,
+                                "Enhancement failed to activate; kept original settings.".to_owned(),
+                                Some(error),
+                            );
+                        }
+                    },
+                    Some(false) => {
+                        let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
+                        self.set_upscale_state(
+                            EffectiveUpscaleProfile::Off,
+                            UpscaleStatusCode::NotEnlarging,
+                            "Not enlarging video.".to_owned(),
+                            None,
+                        );
+                    }
+                    None => {
+                        let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
+                        self.set_upscale_state(
+                            EffectiveUpscaleProfile::Off,
+                            UpscaleStatusCode::CheckingPerformance,
+                            "Checking video dimensions.".to_owned(),
+                            None,
+                        );
+                    }
+                }
+            }
+            VideoUpscalePreset::Auto => {
+                if self.upscale_session_latched {
+                    self.upscale_reconfigured_pending = false;
+                    return;
+                }
+                let (hwdec_current, frame_drop_count, decoder_frame_drop_count, avsync_ms, seeking) =
+                    if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
+                        let hwdec = runtime
+                            .property_string(handle, "hwdec-current")
+                            .map(|value| value.trim().to_owned())
+                            .filter(|value| !value.is_empty());
+                        let output_drops = runtime
+                            .property_f64(handle, "frame-drop-count")
+                            .filter(|value| value.is_finite())
+                            .map(|value| value.round() as i64);
+                        let decoder_drops = runtime
+                            .property_f64(handle, "decoder-frame-drop-count")
+                            .filter(|value| value.is_finite())
+                            .map(|value| value.round() as i64);
+                        let avsync = runtime
+                            .property_f64(handle, "avsync")
+                            .filter(|value| value.is_finite())
+                            .map(|seconds| seconds * 1000.0);
+                        let seeking =
+                            runtime.property_string(handle, "seeking").as_deref() == Some("yes");
+                        (hwdec, output_drops, decoder_drops, avsync, seeking)
+                    } else {
+                        (None, None, None, None, false)
+                    };
+                let sample = upscale::AutoSample {
+                    native_gpu: self.gpu_validated,
+                    enlarging: self.read_video_geometry().and_then(|g| g.is_enlarging()),
+                    hwdec_current,
+                    frame_drop_count,
+                    decoder_frame_drop_count,
+                    avsync_ms,
+                    paused_or_buffering_or_seeking: seeking
+                        || matches!(
+                            self.snapshot.status,
+                            PlaybackStatus::Paused
+                                | PlaybackStatus::Buffering
+                                | PlaybackStatus::Loading
+                                | PlaybackStatus::Ended
+                        ),
+                    speed: f64::from(self.snapshot.speed),
+                    reconfigured: std::mem::take(&mut self.upscale_reconfigured_pending),
+                };
+                let decision = self.auto_monitor.step(Instant::now(), &sample);
+                if let Some(diagnostic) = &decision.diagnostic_reason {
+                    self.log_upscale(diagnostic);
+                }
+                match self.apply_upscale_profile(decision.target_profile) {
+                    Ok(()) => {
+                        self.set_upscale_state(
+                            EffectiveUpscaleProfile::from(decision.target_profile),
+                            decision.status,
+                            decision.reason,
+                            None,
+                        );
+                    }
+                    Err(error) => {
+                        self.upscale_session_latched = true;
+                        let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
+                        let failed = self.auto_monitor.latch_failure(&error);
+                        self.log_upscale(&format!("auto_apply_failed={error}"));
+                        self.set_upscale_state(
+                            EffectiveUpscaleProfile::Off,
+                            failed.status,
+                            failed.reason,
+                            Some(error),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1566,6 +1992,53 @@ mod startup_tests {
                 // Deliberately do not drain END_FILE: the next open must
                 // distinguish old-file events from its own startup events.
             }
+            Ok(())
+        })();
+        runtime.terminate(handle);
+        let _ = std::fs::remove_dir_all(root);
+        result.unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires bundled Windows libmpv"]
+    fn real_runtime_upscale_baseline_and_profile_roundtrip() {
+        let root = std::env::temp_dir().join(format!("luna-upscale-dll-{}", uuid::Uuid::new_v4()));
+        let cache_dir = super::upscale::prepare_shader_cache_dir(Some(&root))
+            .unwrap()
+            .unwrap();
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let dll = NativeRuntimeLocator::new(Some(resources))
+            .libmpv_path()
+            .unwrap();
+        let runtime = MpvRuntime::load(&dll).unwrap();
+        let handle = runtime.create().unwrap();
+        let result = (|| -> Result<(), String> {
+            runtime.set_option(handle, "config", "no")?;
+            runtime.set_option(handle, "terminal", "no")?;
+            runtime.set_option(
+                handle,
+                "gpu-shader-cache-dir",
+                &cache_dir.to_string_lossy(),
+            )?;
+            runtime.initialize(handle)?;
+            let baseline = MpvBackend::capture_upscale_baseline(&runtime, handle);
+            let balanced =
+                UpscaleProfileConfig::from_baseline(&baseline, TargetUpscaleProfile::Balanced);
+            for (name, value) in balanced.diff_writes(Some(&baseline)) {
+                runtime.set_property(handle, name, &value)?;
+            }
+            assert_eq!(
+                runtime.property_string(handle, "scale").as_deref(),
+                Some("ewa_lanczossharp")
+            );
+            let restored = UpscaleProfileConfig::from_baseline(&baseline, TargetUpscaleProfile::Off);
+            for (name, value) in restored.diff_writes(Some(&balanced)) {
+                runtime.set_property(handle, name, &value)?;
+            }
+            assert_eq!(
+                MpvBackend::capture_upscale_baseline(&runtime, handle).scale,
+                baseline.scale
+            );
             Ok(())
         })();
         runtime.terminate(handle);

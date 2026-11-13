@@ -6,8 +6,9 @@
 
 use crate::contracts::validate_media_reference as validate_contract_media_reference;
 pub use crate::contracts::{
-    CommandError, CommandErrorCode, MediaReference, PlaybackEvent, PlaybackEventType,
-    PlaybackSnapshot, PlaybackStatus, PlaybackTrack, PlaybackTrackKind,
+    CommandError, CommandErrorCode, EffectiveUpscaleProfile, MediaReference, PlaybackEvent,
+    PlaybackEventType, PlaybackSnapshot, PlaybackStatus, PlaybackTrack, PlaybackTrackKind,
+    PlaybackUpscaleState, UpscaleStatusCode, VideoUpscalePreset,
 };
 use std::fs;
 use std::io;
@@ -33,6 +34,7 @@ pub fn idle_snapshot() -> PlaybackSnapshot {
         audio_track: None,
         subtitle_track: None,
         media_source: None,
+        upscale_state: None,
         status: PlaybackStatus::Idle,
         error: None,
     }
@@ -75,6 +77,7 @@ pub fn event_from_snapshot(
         audio_track: snapshot.audio_track,
         subtitle_track: snapshot.subtitle_track,
         media_source: snapshot.media_source.clone(),
+        upscale_state: snapshot.upscale_state.clone(),
         error: snapshot.error.clone(),
     }
 }

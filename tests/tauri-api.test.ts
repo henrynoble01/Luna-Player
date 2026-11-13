@@ -21,6 +21,8 @@ const {
   chooseSubtitleFile,
   playbackSetSpeed,
   playbackSetVolume,
+  playbackSetUpscalePreset,
+  playbackGetUpscaleState,
   playbackResize,
   playbackSetFullscreen,
   readyExternalFileOpen,
@@ -93,6 +95,12 @@ describe("Tauri playback command boundary", () => {
 
     await playbackSetFullscreen(true);
     expect(invokeMock).toHaveBeenLastCalledWith("playback_set_fullscreen", { enabled: true });
+
+    await playbackSetUpscalePreset("balanced");
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_set_upscale_preset", { preset: "balanced" });
+
+    await playbackGetUpscaleState();
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_get_upscale_state", undefined);
   });
 
   it("passes the initial resume position with the open request and resets fresh opens", async () => {

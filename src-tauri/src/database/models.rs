@@ -58,6 +58,7 @@ pub(crate) struct SettingsRow {
     pub(crate) theme: String,
     pub(crate) library_browse_mode: String,
     pub(crate) equalizer_gains: String,
+    pub(crate) upscale_preset: String,
 }
 
 impl MediaRow {
@@ -218,6 +219,7 @@ impl SettingsRow {
             theme: row.get(7)?,
             library_browse_mode: row.get(8)?,
             equalizer_gains: row.get(9)?,
+            upscale_preset: row.get(10)?,
         })
     }
 
@@ -232,6 +234,17 @@ impl SettingsRow {
             return Err(internal_database_error());
         }
 
+        let upscale_preset = match self.upscale_preset.as_str() {
+            "off" | "balanced" | "auto" => self.upscale_preset.as_str(),
+            other => {
+                eprintln!(
+                    "database.settings: invalid persisted upscale_preset {:?}; falling back to 'off'",
+                    other
+                );
+                "off"
+            }
+        };
+
         from_json(json!({
             "lastFolder": self.last_folder,
             "lastOpenedMedia": self.last_opened_media,
@@ -243,6 +256,7 @@ impl SettingsRow {
             "sortField": self.sort_field,
             "sortDirection": self.sort_direction,
             "theme": self.theme,
+            "upscalePreset": upscale_preset,
         }))
     }
 }

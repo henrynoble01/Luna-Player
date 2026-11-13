@@ -6,6 +6,7 @@ export function settingsEqual(left: AppSettings, right: AppSettings): boolean {
     left.viewMode === right.viewMode &&
     left.libraryBrowseMode === right.libraryBrowseMode &&
     left.equalizerGains.every((gain, index) => gain === right.equalizerGains[index]) &&
+    left.upscalePreset === right.upscalePreset &&
     left.density === right.density &&
     left.thumbnailSize === right.thumbnailSize &&
     left.sortField === right.sortField &&

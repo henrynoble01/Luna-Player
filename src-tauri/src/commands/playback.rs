@@ -4,7 +4,9 @@
 //! only validates command inputs, forwards them to the shared manager, and
 //! serializes manager events into the webview.
 
-use crate::contracts::{PlaybackAudioState, PlaybackErrorEvent};
+use crate::contracts::{
+    PlaybackAudioState, PlaybackErrorEvent, PlaybackUpscaleState, VideoUpscalePreset,
+};
 use crate::player::{
     MediaReference, PlaybackError, PlaybackEvent, PlaybackEventType, PlaybackInternalEvent,
     PlaybackManager, PlaybackSnapshot,
@@ -58,6 +60,9 @@ fn ensure_event_forwarder(app: &AppHandle, playback: &PlaybackManager) {
                     PlaybackInternalEvent::Shutdown => break,
                     PlaybackInternalEvent::Audio(audio) => {
                         let _ = app.emit("playback_audio_changed", audio);
+                    }
+                    PlaybackInternalEvent::Upscale(upscale) => {
+                        let _ = app.emit("playback_upscale_changed", upscale);
                     }
                     PlaybackInternalEvent::PointerActivity(activity) => {
                         let _ = app.emit("playback_pointer_activity", activity);
@@ -259,6 +264,21 @@ pub fn playback_set_video_sizing(
     mode: crate::player::surface::VideoSizingMode,
 ) -> Result<PlaybackSnapshot, PlaybackError> {
     playback.set_video_sizing(mode)
+}
+
+#[tauri::command(rename_all = "camelCase", async)]
+pub fn playback_set_upscale_preset(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+    preset: VideoUpscalePreset,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    ensure_event_forwarder(&app, &playback);
+    playback.set_upscale_preset(preset)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn playback_get_upscale_state(playback: State<'_, PlaybackManager>) -> PlaybackUpscaleState {
+    playback.upscale_state()
 }
 
 // Region/cursor changes belong to the UI thread that owns the native host.

@@ -14,6 +14,8 @@ import type {
   PlaybackTrack,
   PlaybackAudioState,
   PlaybackLifecycle,
+  PlaybackUpscaleState,
+  VideoUpscalePreset,
   SavePlaybackStateInput as SharedSavePlaybackStateInput,
 } from "../../types";
 
@@ -107,6 +109,11 @@ export interface PlaybackService {
   playbackSetVideoSizing?(mode: VideoSizingMode): Promise<PlaybackSnapshot>;
   /** Five gains in dB, ordered 100 Hz, 300 Hz, 1 kHz, 3 kHz, 10 kHz. */
   playbackSetEqualizer?(gains: number[]): Promise<PlaybackSnapshot>;
+  playbackSetUpscalePreset?(preset: VideoUpscalePreset): Promise<PlaybackSnapshot>;
+  playbackGetUpscaleState?(): Promise<PlaybackUpscaleState>;
+  subscribeToUpscaleState?(
+    listener: (state: PlaybackUpscaleState) => void,
+  ): MaybePromise<Unsubscribe>;
   playbackSetPresentation?(presentation: PlaybackPresentation): Promise<void>;
   subscribeToPointerActivity?(listener: (activity: "move" | "press") => void): MaybePromise<Unsubscribe>;
 }
@@ -148,6 +155,7 @@ export interface PlaybackControllerState {
   audioTracks: PlaybackTrack[];
   subtitleTracks: PlaybackTrack[];
   mediaSource: string | null;
+  upscaleState: PlaybackUpscaleState | null;
 }
 
 export function toPlaybackReference(

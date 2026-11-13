@@ -10,6 +10,7 @@ import {
   isPlaybackComplete,
 } from "./playerFormatters";
 import { isCommandErrorCode } from "./playerTypes";
+import type { PlaybackUpscaleState, VideoUpscalePreset } from "../../types";
 import type {
   PlaybackCommandError,
   PlaybackControllerState,
@@ -18,6 +19,7 @@ import type {
   PlaybackEvent,
   PlaybackEventSubscriber,
   PlaybackService,
+  PlaybackSnapshot,
   PlayerMedia,
   PlaybackSurfaceBounds,
   Unsubscribe,
@@ -61,6 +63,7 @@ export interface PlaybackController extends PlaybackControllerState {
   selectSubtitleTrack: (id: number | null) => Promise<void>;
   setSubtitleAutomatic: () => Promise<void>;
   loadSubtitleFile: () => Promise<void>;
+  setUpscalePreset: (preset: VideoUpscalePreset) => Promise<PlaybackSnapshot | null>;
   dismissResumeNotice: () => void;
   startOver: () => Promise<void>;
   handlePlaybackEvent: (event: PlaybackEvent) => void;
@@ -101,6 +104,7 @@ function createInitialState(media: PlayerMedia): ControllerSnapshot {
     audioTracks: [],
     subtitleTracks: [],
     mediaSource: null,
+    upscaleState: null,
   };
 }
 
@@ -160,6 +164,7 @@ export function usePlaybackController({
   const openOperationRef = useRef<Promise<void>>(Promise.resolve());
   const previousNonZeroVolumeRef = useRef(DEFAULT_VOLUME);
   const seekRequestRef = useRef(0);
+  const upscaleRequestRef = useRef(0);
   const seekGuardRef = useRef<{ targetMs: number; startedAt: number } | null>(null);
   const pendingVolumeRef = useRef<number | null>(null);
   const volumeWriteRef = useRef<Promise<void> | null>(null);
@@ -328,9 +333,18 @@ export function usePlaybackController({
         previousNonZeroVolumeRef.current = volume;
       }
 
+      const mergeUpscaleState = (incoming?: PlaybackUpscaleState | null) => {
+        if (!incoming) return current.upscaleState;
+        if (!current.upscaleState || incoming.revision >= current.upscaleState.revision) {
+          return incoming;
+        }
+        return current.upscaleState;
+      };
+
       let nextState: ControllerSnapshot = {
         ...current,
         mediaSource: incomingEvent.mediaSource ?? current.mediaSource,
+        upscaleState: mergeUpscaleState(incomingEvent.upscaleState),
         durationMs,
         positionMs: eventPositionMs,
         volume,
@@ -456,9 +470,10 @@ export function usePlaybackController({
     previousNonZeroVolumeRef.current = DEFAULT_VOLUME;
     pendingVolumeRef.current = null;
     volumeWriteRef.current = null;
-    // Invalidate seek promises from the previous media lifecycle without
+    // Invalidate seek and upscale promises from the previous media lifecycle without
     // reusing their request IDs.
     seekRequestRef.current += 1;
+    upscaleRequestRef.current += 1;
     seekGuardRef.current = null;
     clearSaveTimer();
 
@@ -466,14 +481,50 @@ export function usePlaybackController({
     let opened = false;
     let unsubscribePlayback: Unsubscribe | undefined;
     let unsubscribePlaybackError: Unsubscribe | undefined;
+    let unsubscribeUpscaleState: Unsubscribe | undefined;
 
     const isCurrentLifecycle = () =>
       !disposed && lifecycleRef.current === lifecycle && closedLifecycleRef.current !== lifecycle;
+
+    const applyUpscaleState = (incoming: PlaybackUpscaleState | null | undefined) => {
+      if (!incoming || !isCurrentLifecycle()) return;
+      const current = stateRef.current;
+      if (current.upscaleState && incoming.revision < current.upscaleState.revision) {
+        return;
+      }
+      commitState({ ...current, upscaleState: incoming });
+    };
 
     commitState({
       ...createInitialState(media),
       status: "loading",
     });
+
+    if (service.subscribeToUpscaleState) {
+      try {
+        void Promise.resolve(service.subscribeToUpscaleState((nextState) => {
+          applyUpscaleState(nextState);
+        }))
+          .then((unsubscribe) => {
+            if (disposed) {
+              unsubscribe();
+            } else {
+              unsubscribeUpscaleState = unsubscribe;
+            }
+          })
+          .catch(() => undefined);
+      } catch {
+        // Upscale events are additive; keep playback functional without them.
+      }
+    }
+
+    if (service.playbackGetUpscaleState) {
+      void service.playbackGetUpscaleState()
+        .then((initialUpscale) => {
+          applyUpscaleState(initialUpscale);
+        })
+        .catch(() => undefined);
+    }
 
     if (subscribeToPlaybackEvent) {
       try {
@@ -642,6 +693,11 @@ export function usePlaybackController({
           audioTracks: snapshotStatus === "loading" ? stateRef.current.audioTracks : snapshot.audioTracks,
           subtitleTracks: snapshotStatus === "loading" ? stateRef.current.subtitleTracks : snapshot.subtitleTracks,
           mediaSource: snapshot.mediaSource ?? stateRef.current.mediaSource,
+          upscaleState: snapshot.upscaleState &&
+            (!stateRef.current.upscaleState ||
+              snapshot.upscaleState.revision >= stateRef.current.upscaleState.revision)
+            ? snapshot.upscaleState
+            : stateRef.current.upscaleState,
         });
 
         if (snapshotError) {
@@ -702,9 +758,11 @@ export function usePlaybackController({
     return () => {
       disposed = true;
       seekRequestRef.current += 1;
+      upscaleRequestRef.current += 1;
       pendingVolumeRef.current = null;
       unsubscribePlayback?.();
       unsubscribePlaybackError?.();
+      unsubscribeUpscaleState?.();
       clearSaveTimer();
 
       if (closedLifecycleRef.current !== lifecycle) {
@@ -1021,6 +1079,58 @@ export function usePlaybackController({
   const setSubtitleAutomatic = useCallback(() => subtitleAction("automatic"), [subtitleAction]);
   const loadSubtitleFile = useCallback(() => subtitleAction("load"), [subtitleAction]);
 
+  const setUpscalePreset = useCallback(async (preset: VideoUpscalePreset) => {
+    const lifecycle = lifecycleRef.current;
+    if (closedLifecycleRef.current === lifecycle || !service.playbackSetUpscalePreset) {
+      return null;
+    }
+    const requestId = upscaleRequestRef.current + 1;
+    upscaleRequestRef.current = requestId;
+    try {
+      const snapshot = await runPlaybackCommand(() => service.playbackSetUpscalePreset!(preset));
+      if (
+        requestId !== upscaleRequestRef.current ||
+        lifecycleRef.current !== lifecycle ||
+        closedLifecycleRef.current === lifecycle
+      ) {
+        return null;
+      }
+      if (snapshot.upscaleState) {
+        const current = stateRef.current;
+        if (
+          !current.upscaleState ||
+          snapshot.upscaleState.revision >= current.upscaleState.revision
+        ) {
+          commitState({ ...current, upscaleState: snapshot.upscaleState });
+        }
+      }
+      return snapshot;
+    } catch (error) {
+      if (
+        requestId === upscaleRequestRef.current &&
+        lifecycleRef.current === lifecycle &&
+        closedLifecycleRef.current !== lifecycle
+      ) {
+        const current = stateRef.current;
+        const message = normalizeCommandError(error).message;
+        commitState({
+          ...current,
+          upscaleState: {
+            requestedPreset: preset,
+            effectiveProfile: current.mediaSource ? "unavailable" : "off",
+            status: current.mediaSource ? "unavailable" : "failed",
+            reason: current.mediaSource
+              ? "Upscaling is unavailable in compatibility mode."
+              : "Enhancement failed to activate; kept original settings.",
+            error: current.mediaSource ? null : message,
+            revision: (current.upscaleState?.revision ?? 0) + 1,
+          },
+        });
+      }
+      return null;
+    }
+  }, [commitState, runPlaybackCommand, service]);
+
   const dismissResumeNotice = useCallback(() => {
     commitState({ ...stateRef.current, resumeNotice: null });
   }, [commitState]);
@@ -1091,6 +1201,7 @@ export function usePlaybackController({
     selectSubtitleTrack,
     setSubtitleAutomatic,
     loadSubtitleFile,
+    setUpscalePreset,
     dismissResumeNotice,
     startOver,
     handlePlaybackEvent,

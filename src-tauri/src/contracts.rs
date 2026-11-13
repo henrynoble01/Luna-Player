@@ -62,6 +62,64 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VideoUpscalePreset {
+    #[default]
+    Off,
+    Balanced,
+    Auto,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EffectiveUpscaleProfile {
+    #[default]
+    Off,
+    Balanced,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpscaleStatusCode {
+    #[default]
+    Off,
+    CheckingPerformance,
+    Active,
+    NotEnlarging,
+    ReducedForSmoothPlayback,
+    IneligibleDecoder,
+    Unavailable,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackUpscaleState {
+    pub requested_preset: VideoUpscalePreset,
+    pub effective_profile: EffectiveUpscaleProfile,
+    pub status: UpscaleStatusCode,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub revision: u64,
+}
+
+impl Default for PlaybackUpscaleState {
+    fn default() -> Self {
+        Self {
+            requested_preset: VideoUpscalePreset::Off,
+            effective_profile: EffectiveUpscaleProfile::Off,
+            status: UpscaleStatusCode::Off,
+            reason: "Original playback settings.".to_owned(),
+            error: None,
+            revision: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaItem {
@@ -365,6 +423,8 @@ pub struct PlaybackEvent {
     /// An app-owned media URI. This is present only for the bounded WebView2
     /// fallback and never contains the source filesystem path.
     pub media_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscale_state: Option<PlaybackUpscaleState>,
     pub error: Option<CommandError>,
 }
 
@@ -387,6 +447,8 @@ pub struct PlaybackSnapshot {
     /// An app-owned media URI. This is present only for the bounded WebView2
     /// fallback and never contains the source filesystem path.
     pub media_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscale_state: Option<PlaybackUpscaleState>,
     pub status: PlaybackStatus,
     pub error: Option<CommandError>,
 }
@@ -485,6 +547,8 @@ pub struct AppSettings {
     pub sort_field: SortField,
     pub sort_direction: SortDirection,
     pub theme: Theme,
+    #[serde(default)]
+    pub upscale_preset: VideoUpscalePreset,
 }
 
 impl Default for AppSettings {
@@ -500,6 +564,7 @@ impl Default for AppSettings {
             sort_field: SortField::Name,
             sort_direction: SortDirection::Asc,
             theme: Theme::System,
+            upscale_preset: VideoUpscalePreset::Off,
         }
     }
 }
@@ -655,5 +720,6 @@ mod tests {
         assert_eq!(settings.sort_field, SortField::Name);
         assert_eq!(settings.sort_direction, SortDirection::Asc);
         assert_eq!(settings.theme, Theme::System);
+        assert_eq!(settings.upscale_preset, VideoUpscalePreset::Off);
     }
 }

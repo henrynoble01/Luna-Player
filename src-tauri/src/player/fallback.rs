@@ -9,8 +9,10 @@
 use super::engine::{PlaybackBackendFactory, PlaybackEngine};
 use super::types::{
     idle_snapshot, loaded_snapshot, no_media_error, validate_media_file, MediaReference,
-    PlaybackError, PlaybackEventType, PlaybackSnapshot, PlaybackStatus,
+    PlaybackError, PlaybackEventType, PlaybackSnapshot, PlaybackStatus, PlaybackUpscaleState,
+    VideoUpscalePreset,
 };
+use super::upscale::compatibility_upscale_state;
 use http::{Request, Response, StatusCode};
 use std::collections::HashMap;
 use std::fs::File;
@@ -272,6 +274,8 @@ pub struct WebView2FallbackBackend {
     fullscreen: bool,
     registry: FallbackMediaRegistry,
     media_id: Option<String>,
+    requested_upscale: VideoUpscalePreset,
+    upscale_revision: u64,
 }
 
 impl WebView2FallbackBackend {
@@ -283,6 +287,8 @@ impl WebView2FallbackBackend {
             fullscreen: false,
             registry,
             media_id: None,
+            requested_upscale: VideoUpscalePreset::Off,
+            upscale_revision: 0,
         }
     }
 
@@ -305,6 +311,11 @@ impl PlaybackEngine for WebView2FallbackBackend {
         let _ = validate_media_file(media)?;
         self.snapshot = loaded_snapshot(media);
         self.snapshot.media_source = Some(self.registry.register(media)?);
+        self.upscale_revision += 1;
+        self.snapshot.upscale_state = Some(compatibility_upscale_state(
+            self.requested_upscale,
+            self.upscale_revision,
+        ));
         self.media_id = Some(media.id.clone());
         Ok(())
     }
@@ -375,6 +386,23 @@ impl PlaybackEngine for WebView2FallbackBackend {
     fn set_fullscreen(&mut self, enabled: bool) -> Result<(), PlaybackError> {
         self.fullscreen = enabled;
         Ok(())
+    }
+
+    fn set_upscale_preset(&mut self, preset: VideoUpscalePreset) -> Result<(), PlaybackError> {
+        self.requested_upscale = preset;
+        self.upscale_revision += 1;
+        let state = compatibility_upscale_state(preset, self.upscale_revision);
+        if self.snapshot.media_id.is_some() {
+            self.snapshot.upscale_state = Some(state);
+        }
+        Ok(())
+    }
+
+    fn upscale_state(&self) -> Option<PlaybackUpscaleState> {
+        Some(compatibility_upscale_state(
+            self.requested_upscale,
+            self.upscale_revision,
+        ))
     }
 
     fn state(&self) -> PlaybackSnapshot {

@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   viewMode: "grid",
   libraryBrowseMode: "folders",
   equalizerGains: [0, 0, 0, 0, 0],
+  upscalePreset: "off",
   density: "comfortable",
   thumbnailSize: 220,
   sortField: "name",

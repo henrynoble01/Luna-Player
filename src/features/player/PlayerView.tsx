@@ -12,6 +12,7 @@ import { PlayerTrackMenu } from "./PlayerTrackMenu";
 import { SubtitleMenu } from "./SubtitleMenu";
 import { PlaybackSpeedMenu } from "./PlaybackSpeedMenu";
 import { EqualizerControl } from "./EqualizerControl";
+import { UpscaleControl } from "./UpscaleControl";
 import { RepeatControl, type RepeatMode } from "./RepeatControl";
 import { VolumeControl } from "./VolumeControl";
 import { WheelVolumeControl } from "./WheelVolumeControl";
@@ -82,6 +83,7 @@ export function PlayerView({
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [equalizerOpen, setEqualizerOpen] = useState(false);
+  const [upscaleOpen, setUpscaleOpen] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
   const repeatRestartPending = useRef(false);
   const activeMediaId = useRef(media.id);
@@ -109,9 +111,9 @@ export function PlayerView({
     void controller.adjustVolume(delta);
   });
   const chrome = useFullscreenControls({ fullscreen: isFullscreen,
-    pinned: controller.subtitleBusy || volumeOpen || speedOpen || equalizerOpen || !!trackMenu || !!controller.error || !!controller.resumeNotice ||
+    pinned: controller.subtitleBusy || volumeOpen || speedOpen || equalizerOpen || upscaleOpen || !!trackMenu || !!controller.error || !!controller.resumeNotice ||
       (isFullscreen && !!shell && !shell.sidebarCollapsed), rootRef, service: playbackService,
-    onNativePress: () => { if (controller.subtitlePicking) return; setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); } });
+    onNativePress: () => { if (controller.subtitlePicking) return; setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); setUpscaleOpen(false); } });
   useNativePresentation(rootRef, playbackService, isFullscreen, chrome.hidden, setPlayerNotice);
   useEffect(() => { shell?.setFullscreen(isFullscreen); }, [isFullscreen, shell?.setFullscreen]);
   useEffect(() => { shell?.setControlsHidden(chrome.hidden); }, [chrome.hidden, shell?.setControlsHidden]);
@@ -245,6 +247,7 @@ export function PlayerView({
     if (volumeOpen) { setVolumeOpen(false); return; }
     if (speedOpen) { setSpeedOpen(false); return; }
     if (equalizerOpen) { setEqualizerOpen(false); return; }
+    if (upscaleOpen) { setUpscaleOpen(false); return; }
     if (trackMenu) { setTrackMenu(null); return; }
     try {
       const appWindow = getCurrentWindow();
@@ -362,26 +365,31 @@ export function PlayerView({
           <div className="lp-player-upper lp-player-chrome" inert={chrome.hidden} data-player-overlay>
             <PlayerHeader media={media} onClose={() => void closePlayer()} actions={<>
               <PlayerTrackMenu kind="audio" tracks={controller.audioTracks} selected={controller.lastAudioTrack}
-                open={trackMenu === "audio"} onOpenChange={(open) => { setTrackMenu(open ? "audio" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); }}
+                open={trackMenu === "audio"} onOpenChange={(open) => { setTrackMenu(open ? "audio" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); setUpscaleOpen(false); }}
                 onChange={(id) => void controller.selectAudioTrack(id)} />
               <SubtitleMenu key={controller.subtitleSessionId ?? media.id} tracks={controller.subtitleTracks} selected={controller.lastSubtitleTrack}
                 mode={controller.subtitleMode} ready={sizingReady} available={!(controller.mediaSource ?? fallbackSource)}
                 busy={controller.subtitleBusy} picking={controller.subtitlePicking} error={controller.subtitleError}
-                open={trackMenu === "subtitle"} onOpenChange={(open) => { setTrackMenu(open ? "subtitle" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); }}
+                open={trackMenu === "subtitle"} onOpenChange={(open) => { setTrackMenu(open ? "subtitle" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); setUpscaleOpen(false); }}
                 onSelect={(id) => void controller.selectSubtitleTrack(id)}
                 onAutomatic={() => void controller.setSubtitleAutomatic()} onLoad={controller.loadSubtitleFile} />
             </>} />
             <div className="lp-player-shortcuts" aria-label="Playback shortcuts">
               <PlaybackSpeedMenu speed={controller.speed} onSpeedChange={(speed) => void controller.setSpeed(speed)}
-                open={speedOpen} onOpenChange={(open) => { setSpeedOpen(open); setVolumeOpen(false); setEqualizerOpen(false); setTrackMenu(null); }} />
+                open={speedOpen} onOpenChange={(open) => { setSpeedOpen(open); setVolumeOpen(false); setEqualizerOpen(false); setUpscaleOpen(false); setTrackMenu(null); }} />
               <EqualizerControl mediaId={media.id} ready={sizingReady}
                 available={!!playbackService.playbackSetEqualizer && !(controller.mediaSource ?? fallbackSource)}
                 service={playbackService} open={equalizerOpen}
-                onOpenChange={(open) => { setEqualizerOpen(open); setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); }} />
+                onOpenChange={(open) => { setEqualizerOpen(open); setVolumeOpen(false); setSpeedOpen(false); setUpscaleOpen(false); setTrackMenu(null); }} />
+              <UpscaleControl ready={sizingReady}
+                available={!!playbackService.playbackSetUpscalePreset && !(controller.mediaSource ?? fallbackSource)}
+                upscaleState={controller.upscaleState} open={upscaleOpen}
+                onOpenChange={(open) => { setUpscaleOpen(open); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); setTrackMenu(null); }}
+                onSelectPreset={controller.setUpscalePreset} />
               <RepeatControl mode={repeatMode} onChange={setRepeatMode} />
               <VolumeControl volume={controller.volume} muted={controller.muted}
                 error={controller.volumeError} onRetry={() => void controller.retryVolumeSave()}
-                open={volumeOpen} onOpenChange={(open) => { setVolumeOpen(open); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); }}
+                open={volumeOpen} onOpenChange={(open) => { setVolumeOpen(open); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); setUpscaleOpen(false); }}
                 onVolumeChange={(volume) => void controller.setVolume(volume)} onToggleMute={() => void controller.toggleMute()} />
             </div>
             {controller.resumeNotice && (

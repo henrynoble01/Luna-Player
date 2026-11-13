@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Grid2X2, List, LockKeyhole, Monitor, Moon, Palette, ShieldCheck, Sun, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Grid2X2, List, LockKeyhole, Monitor, Moon, Palette, ShieldCheck, Sparkles, Sun, Trash2 } from "lucide-react";
 import type {
   AppSettings,
   CommandError,
@@ -9,6 +9,7 @@ import type {
   SortDirection,
   SortField,
   Theme,
+  VideoUpscalePreset,
 } from "../../types";
 import {
   clearHistory,
@@ -163,6 +164,7 @@ export function SettingsView({
         lastOpenedMedia: settings.lastOpenedMedia,
         libraryBrowseMode: settings.libraryBrowseMode,
         equalizerGains: settings.equalizerGains,
+        upscalePreset: settings.upscalePreset,
       };
       const nextConfirmed = {
         ...confirmedRef.current,
@@ -170,6 +172,7 @@ export function SettingsView({
         lastOpenedMedia: settings.lastOpenedMedia,
         libraryBrowseMode: settings.libraryBrowseMode,
         equalizerGains: settings.equalizerGains,
+        upscalePreset: settings.upscalePreset,
       };
       draftRef.current = nextDraft;
       confirmedRef.current = nextConfirmed;
@@ -406,6 +409,31 @@ export function SettingsView({
                 onChange={(value) => updateDraft("sortDirection", value)}
               />
             </div>
+          </SettingsSection>
+
+          <SettingsSection id="settings-playback" title="Playback quality" icon={<Sparkles size={18} />}
+            description="Sharpen lower-resolution video when playing on a larger screen.">
+            <fieldset className="lp-settings-field">
+              <legend>GPU upscaling preset</legend>
+              <div className="lp-settings-segmented lp-settings-segmented-3">
+                {([
+                  { value: "off", label: "Off" },
+                  { value: "balanced", label: "Balanced" },
+                  { value: "auto", label: "Auto" },
+                ] as const).map((option) => (
+                  <ChoiceButton<VideoUpscalePreset>
+                    key={option.value}
+                    value={option.value}
+                    selected={draft.upscalePreset === option.value}
+                    label={option.label}
+                    onChange={(value) => updateDraft("upscalePreset", value)}
+                  />
+                ))}
+              </div>
+              <p className="lp-settings-hint">
+                Off uses standard scaling. Balanced applies crisp GPU upscaling when scaling video up. Auto enables Balanced automatically when playback is smooth.
+              </p>
+            </fieldset>
           </SettingsSection>
 
           <SettingsSection id="settings-privacy" title="Privacy and history" icon={<ShieldCheck size={18} />}

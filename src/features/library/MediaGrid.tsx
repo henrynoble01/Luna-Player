@@ -9,6 +9,7 @@ import type { MediaGroup } from "./mediaGrouping";
 import { formatDisplayPath } from "./libraryFormatters";
 import type { ThumbnailState } from "./libraryTypes";
 import { useScrollMargin } from "./useScrollMargin";
+import { gridColumnCount } from "./gridLayout";
 
 export interface MediaGridProps extends MediaCardInteractions {
   media: MediaItem[];
@@ -44,20 +45,6 @@ function useElementWidth(ref: RefObject<HTMLDivElement | null>, initialWidth = 0
   }, [ref]);
 
   return width;
-}
-
-function columnCount(
-  width: number,
-  density: Density,
-  thumbnailSize: number,
-): number {
-  const minimumCardWidth =
-    density === "compact" ? 152 : density === "large" ? 256 : 204;
-  const requestedWidth = Number.isFinite(thumbnailSize)
-    ? Math.max(96, thumbnailSize)
-    : minimumCardWidth;
-  const cardWidth = Math.max(minimumCardWidth, requestedWidth);
-  return Math.max(1, Math.floor(Math.max(width, cardWidth) / cardWidth));
 }
 
 function rowEstimate(density: Density): number {
@@ -129,7 +116,7 @@ export function MediaGrid({
   const [savedMeasurements] = useState(() => rememberScroll ? store.get(libraryMediaMeasurementsAtom) : null);
   const width = useElementWidth(scrollRef, savedMeasurements?.width);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
-  const columns = columnCount(width, density, thumbnailSize);
+  const columns = gridColumnCount(width, density, thumbnailSize);
   const layout = `grid:${density}:${columns}:${thumbnailSize}`;
   const previousLayout = useRef(layout);
   const rows = useMemo(

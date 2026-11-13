@@ -9,6 +9,7 @@ pub mod runtime;
 mod subtitles;
 pub mod surface;
 pub mod types;
+pub mod upscale;
 
 pub use engine::{PlaybackInternalEvent, PlaybackManager};
 pub use types::{
@@ -21,12 +22,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 impl PlaybackManager {
-    pub fn new_with_registry_and_resource_dir(
+    pub fn new_with_registry_and_paths(
         registry: FallbackMediaRegistry,
         resource_dir: Option<PathBuf>,
+        cache_dir: Option<PathBuf>,
     ) -> Self {
         Self::new_with_factories(
-            Arc::new(MpvFactory::with_resource_dir(resource_dir)),
+            Arc::new(MpvFactory::with_paths(resource_dir, cache_dir)),
             Some(Arc::new(FallbackFactory::new(registry))),
         )
     }

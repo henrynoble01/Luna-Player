@@ -4,7 +4,7 @@ use crate::contracts::CommandError;
 
 use super::database_error;
 
-pub(crate) const CURRENT_VERSION: u32 = 6;
+pub(crate) const CURRENT_VERSION: u32 = 7;
 
 pub(crate) struct Migration {
     pub(crate) version: u32,
@@ -35,6 +35,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 6,
         sql: include_str!("migrations/0006_playback_audio_preferences.sql"),
+    },
+    Migration {
+        version: 7,
+        sql: include_str!("migrations/0007_upscale_preferences.sql"),
     },
 ];
 
@@ -255,5 +259,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(settings, ("dark".into(), "[1,2,3,4,5]".into()));
+    }
+
+    #[test]
+    fn upscale_upgrade_defaults_to_off_and_preserves_existing_settings() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_migrations(&mut connection, &MIGRATIONS[..6]).unwrap();
+        connection
+            .execute(
+                "UPDATE app_settings SET theme = 'light', equalizer_gains = '[-3,-1,3,4,0]' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        run(&mut connection).unwrap();
+        let row: (String, String, String) = connection
+            .query_row(
+                "SELECT theme, equalizer_gains, upscale_preset FROM app_settings WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("light".into(), "[-3,-1,3,4,0]".into(), "off".into()));
+
+        for allowed in ["off", "balanced", "auto"] {
+            connection
+                .execute(
+                    "UPDATE app_settings SET upscale_preset = ?1 WHERE id = 1",
+                    [allowed],
+                )
+                .unwrap();
+        }
+        assert!(connection
+            .execute(
+                "UPDATE app_settings SET upscale_preset = 'sharp' WHERE id = 1",
+                [],
+            )
+            .is_err());
+
+        connection
+            .execute(
+                "UPDATE app_settings SET upscale_preset = 'auto' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        run(&mut connection).unwrap();
+        let preserved: String = connection
+            .query_row(
+                "SELECT upscale_preset FROM app_settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved, "auto");
     }
 }

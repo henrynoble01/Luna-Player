@@ -48,16 +48,26 @@ it("keeps history clearing behind confirmation and preserves the requested priva
   expect(clearHistory).not.toHaveBeenCalled();
 });
 
-it("preserves automatically saved equalizer gains when saving an existing Settings draft", async () => {
+it("preserves automatically saved equalizer and upscale settings when saving an existing Settings draft", async () => {
   const onSave = vi.fn().mockResolvedValue(undefined);
   const onChanged = vi.fn();
   const props = { onSaveSettings: onSave, onSettingsChanged: onChanged };
   const view = render(<SettingsView settings={DEFAULT_SETTINGS} {...props} />);
   fireEvent.click(screen.getByRole("button", { name: "Dark", exact: true }));
-  view.rerender(<SettingsView settings={{ ...DEFAULT_SETTINGS, equalizerGains: [-12, -4, 2, 8, 12], libraryBrowseMode: "all" }} {...props} />);
+  view.rerender(<SettingsView settings={{ ...DEFAULT_SETTINGS, equalizerGains: [-12, -4, 2, 8, 12], upscalePreset: "balanced", libraryBrowseMode: "all" }} {...props} />);
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({
-    theme: "dark", equalizerGains: [-12, -4, 2, 8, 12], libraryBrowseMode: "all",
+    theme: "dark", equalizerGains: [-12, -4, 2, 8, 12], upscalePreset: "balanced", libraryBrowseMode: "all",
   })));
-  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ equalizerGains: [-12, -4, 2, 8, 12] }));
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ equalizerGains: [-12, -4, 2, 8, 12], upscalePreset: "balanced" }));
+});
+
+it("lets the user select Off, Balanced, or Auto GPU upscaling and saves the choice", async () => {
+  const { onSave, onChanged } = renderSettings();
+  expect(screen.getByRole("button", { name: "Off", exact: true })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Auto", exact: true }));
+  expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ upscalePreset: "auto" })));
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ upscalePreset: "auto" }));
 });

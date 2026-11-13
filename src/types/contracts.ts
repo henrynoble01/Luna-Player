@@ -11,6 +11,29 @@ export type SortDirection = "asc" | "desc";
 
 export type Theme = "system" | "light" | "dark";
 
+export type VideoUpscalePreset = "off" | "balanced" | "auto";
+
+export type EffectiveUpscaleProfile = "off" | "balanced" | "unavailable" | "unknown";
+
+export type UpscaleStatusCode =
+  | "off"
+  | "checkingPerformance"
+  | "active"
+  | "notEnlarging"
+  | "reducedForSmoothPlayback"
+  | "ineligibleDecoder"
+  | "unavailable"
+  | "failed";
+
+export interface PlaybackUpscaleState {
+  requestedPreset: VideoUpscalePreset;
+  effectiveProfile: EffectiveUpscaleProfile;
+  status: UpscaleStatusCode;
+  reason: string;
+  error?: string | null;
+  revision: number;
+}
+
 export interface MediaItem {
   id: string;
   canonicalPath: string;
@@ -201,6 +224,7 @@ export interface PlaybackEvent {
   subtitleTrack: number | null;
   /** Opaque app-owned source used only by the bounded browser fallback. */
   mediaSource?: string | null;
+  upscaleState?: PlaybackUpscaleState | null;
   error: CommandError | null;
 }
 
@@ -221,6 +245,7 @@ export interface PlaybackSnapshot {
   subtitleTrack: number | null;
   /** Opaque app-owned source used only by the bounded browser fallback. */
   mediaSource?: string | null;
+  upscaleState?: PlaybackUpscaleState | null;
   status: PlaybackStatus;
   error: CommandError | null;
 }
@@ -300,6 +325,7 @@ export interface AppSettings {
   sortField: SortField;
   sortDirection: SortDirection;
   theme: Theme;
+  upscalePreset: VideoUpscalePreset;
 }
 
 export type NavigationRoute = "home" | "library" | "folders" | "history" | "settings";

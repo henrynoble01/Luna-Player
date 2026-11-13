@@ -56,6 +56,15 @@ vi.mock("../src/services/tauriApi", () => ({
   playbackResize: vi.fn(),
   playbackSetFullscreen: vi.fn(),
   playbackSetVideoSizing: vi.fn().mockResolvedValue(undefined),
+  playbackSetUpscalePreset: vi.fn().mockResolvedValue(undefined),
+  playbackGetUpscaleState: vi.fn(async () => ({
+    requestedPreset: "off",
+    effectiveProfile: "off",
+    status: "off",
+    reason: "Enhancement off.",
+    error: null,
+    revision: 0,
+  })),
   playbackSetPresentation: vi.fn().mockResolvedValue(undefined),
   normalizeCommandError: vi.fn((error: unknown) => ({
     code: "internal",
@@ -74,6 +83,7 @@ vi.mock("../src/services/events", () => ({
   onPlaybackError: vi.fn().mockResolvedValue(() => undefined),
   onPlaybackPointerActivity: vi.fn().mockResolvedValue(() => undefined),
   onPlaybackAudioChanged: vi.fn(async () => () => undefined),
+  onPlaybackUpscaleChanged: vi.fn(async () => () => undefined),
   onPlaybackAudioFlush: vi.fn(async () => () => undefined),
   onExternalFileOpened: vi.fn().mockResolvedValue(() => undefined),
 }));

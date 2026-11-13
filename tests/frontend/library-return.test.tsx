@@ -146,7 +146,7 @@ it.each((["grid", "list"] as const).flatMap((viewMode) =>
   const folderLabel = browseMode === "all" ? /^Clip 42\.mp4,/ : "Folder Scene 42, 1 video";
   expect(screen.queryByRole("button", { name: folderLabel })).toBeNull();
   await act(async () => {
-    fireEvent.scroll(scrollRoot(), { target: { scrollTop: estimatedRowHeight * (viewMode === "grid" ? (browseMode === "all" ? 21 : 14) : 42) } });
+    fireEvent.scroll(scrollRoot(), { target: { scrollTop: estimatedRowHeight * (viewMode === "grid" ? 21 : 42) } });
   });
   const folder = await screen.findByRole("button", { name: folderLabel });
   const offset = scrollRoot().scrollTop;

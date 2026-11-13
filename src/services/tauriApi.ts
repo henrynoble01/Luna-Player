@@ -13,6 +13,8 @@ import type {
   MediaReference,
   PlaybackSnapshot,
   PlaybackAudioState,
+  PlaybackUpscaleState,
+  VideoUpscalePreset,
   PlaybackSurfaceBounds,
   PlaybackPresentation,
   VideoSizingMode,
@@ -338,6 +340,14 @@ export function playbackSetFullscreen(enabled: boolean): Promise<PlaybackSnapsho
 
 export function playbackSetVideoSizing(mode: VideoSizingMode): Promise<PlaybackSnapshot> {
   return invokeCommand<PlaybackSnapshot>("playback_set_video_sizing", { mode });
+}
+
+export function playbackSetUpscalePreset(preset: VideoUpscalePreset): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_set_upscale_preset", { preset });
+}
+
+export function playbackGetUpscaleState(): Promise<PlaybackUpscaleState> {
+  return invokeCommand<PlaybackUpscaleState>("playback_get_upscale_state");
 }
 
 export function playbackSetPresentation(presentation: PlaybackPresentation): Promise<void> {

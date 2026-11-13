@@ -3,13 +3,16 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useStore } from "jotai";
 import type { Density, FolderItem, ViewMode } from "../../types";
 import { FolderCard } from "./FolderCard";
+import { gridColumnCount } from "./gridLayout";
 import { libraryGridMeasurementsAtom } from "./libraryState";
+import { DEFAULT_LIBRARY_PREFERENCES } from "./libraryTypes";
 import { useScrollMargin } from "./useScrollMargin";
 
 export interface FolderGridProps {
   folders: FolderItem[];
   viewMode: ViewMode;
   density: Density;
+  thumbnailSize?: number;
   scrollRootRef?: RefObject<HTMLDivElement | null>;
   initialScrollOffset?: number;
   onOpenFolder: (folder: FolderItem) => void;
@@ -34,18 +37,6 @@ function useElementWidth(ref: RefObject<HTMLDivElement | null>, initialWidth = 0
   return width;
 }
 
-function columnCount(width: number, density: Density): number {
-  const minimumCardWidth = density === "compact"
-    ? 152
-    : density === "large"
-    ? 256
-    : 204;
-  return Math.max(
-    1,
-    Math.floor(Math.max(width, minimumCardWidth) / minimumCardWidth),
-  );
-}
-
 function rowEstimate(viewMode: ViewMode, density: Density): number {
   if (viewMode === "list") {
     if (density === "compact") return 64;
@@ -61,6 +52,7 @@ export function FolderGrid({
   folders,
   viewMode,
   density,
+  thumbnailSize = DEFAULT_LIBRARY_PREFERENCES.thumbnailSize,
   scrollRootRef,
   initialScrollOffset,
   onOpenFolder,
@@ -75,8 +67,8 @@ export function FolderGrid({
   );
   const width = useElementWidth(scrollRef, savedMeasurements?.width);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
-  const columns = columnCount(width, density);
-  const layout = `${viewMode}:${density}:${columns}`;
+  const columns = gridColumnCount(width, density, thumbnailSize);
+  const layout = `${viewMode}:${density}:${columns}:${thumbnailSize}`;
   const previousLayout = useRef(layout);
   const rowCount = viewMode === "list"
     ? folders.length

@@ -33,8 +33,8 @@ pub(crate) fn save(
             .execute(
                 "INSERT INTO app_settings
                     (id, last_folder, last_opened_media, view_mode, density,
-                     thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                     last_folder = excluded.last_folder,
                     last_opened_media = excluded.last_opened_media,
@@ -45,7 +45,8 @@ pub(crate) fn save(
                     sort_direction = excluded.sort_direction,
                     theme = excluded.theme,
                     library_browse_mode = excluded.library_browse_mode,
-                    equalizer_gains = excluded.equalizer_gains",
+                    equalizer_gains = excluded.equalizer_gains,
+                    upscale_preset = excluded.upscale_preset",
                 params![
                     row.last_folder,
                     row.last_opened_media,
@@ -57,6 +58,7 @@ pub(crate) fn save(
                     row.theme,
                     row.library_browse_mode,
                     row.equalizer_gains,
+                    row.upscale_preset,
                 ],
             )
             .map_err(|_| database_error("The application preferences could not be saved."))?;
@@ -75,6 +77,7 @@ impl SettingsRow {
         let sort_direction = enum_string(&settings.sort_direction, "sortDirection")?;
         let theme = enum_string(&settings.theme, "theme")?;
         let library_browse_mode = enum_string(&settings.library_browse_mode, "libraryBrowseMode")?;
+        let upscale_preset = enum_string(&settings.upscale_preset, "upscalePreset")?;
         if settings
             .equalizer_gains
             .iter()
@@ -117,6 +120,11 @@ impl SettingsRow {
         if !matches!(theme.as_str(), "system" | "light" | "dark") {
             return Err(invalid_settings_error("The selected theme is invalid."));
         }
+        if !matches!(upscale_preset.as_str(), "off" | "balanced" | "auto") {
+            return Err(invalid_settings_error(
+                "The selected upscaling preset is invalid.",
+            ));
+        }
         if settings
             .last_folder
             .as_deref()
@@ -140,6 +148,7 @@ impl SettingsRow {
             theme,
             library_browse_mode,
             equalizer_gains,
+            upscale_preset,
         })
     }
 }
@@ -164,7 +173,7 @@ fn query_row(transaction: &Transaction<'_>) -> Result<SettingsRow, CommandError>
     transaction
         .query_row(
             "SELECT last_folder, last_opened_media, view_mode, density,
-                    thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains
+                    thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset
                FROM app_settings WHERE id = 1",
             [],
             SettingsRow::from_row,
@@ -187,5 +196,54 @@ fn _settings_json_shape(row: &SettingsRow) -> serde_json::Value {
         "sortField": row.sort_field,
         "sortDirection": row.sort_direction,
         "theme": row.theme,
+        "upscalePreset": row.upscale_preset,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::VideoUpscalePreset;
+
+    #[test]
+    fn settings_repository_round_trips_upscale_presets_and_falls_back_on_corrupt_db_value() {
+        let root = std::env::temp_dir().join(format!("luna-settings-upscale-{}", uuid::Uuid::new_v4()));
+        let db = DatabaseState::initialize(&root).unwrap();
+
+        assert_eq!(get(&db).unwrap().upscale_preset, VideoUpscalePreset::Off);
+
+        for preset in [
+            VideoUpscalePreset::Balanced,
+            VideoUpscalePreset::Auto,
+            VideoUpscalePreset::Off,
+        ] {
+            let mut next = get(&db).unwrap();
+            next.upscale_preset = preset;
+            let saved = save(&db, &next).unwrap();
+            assert_eq!(saved.upscale_preset, preset);
+            assert_eq!(get(&db).unwrap().upscale_preset, preset);
+        }
+
+        // Simulate a corrupt/legacy DB value bypassing CHECK constraint via raw table rebuild or check to_contract directly.
+        let corrupt_row = SettingsRow {
+            last_folder: None,
+            last_opened_media: None,
+            view_mode: "grid".into(),
+            density: "comfortable".into(),
+            thumbnail_size: 220,
+            sort_field: "name".into(),
+            sort_direction: "asc".into(),
+            theme: "system".into(),
+            library_browse_mode: "folders".into(),
+            equalizer_gains: "[0,0,0,0,0]".into(),
+            upscale_preset: "bogus".into(),
+        };
+        assert_eq!(
+            corrupt_row.to_contract().unwrap().upscale_preset,
+            VideoUpscalePreset::Off
+        );
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

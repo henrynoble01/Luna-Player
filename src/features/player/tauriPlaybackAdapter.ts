@@ -1,4 +1,11 @@
-import { onPlaybackError, onPlaybackEvent, onPlaybackPointerActivity, onPlaybackAudioChanged, onPlaybackAudioFlush } from "../../services/events";
+import {
+  onPlaybackError,
+  onPlaybackEvent,
+  onPlaybackPointerActivity,
+  onPlaybackAudioChanged,
+  onPlaybackAudioFlush,
+  onPlaybackUpscaleChanged,
+} from "../../services/events";
 import {
   getResumeState,
   playbackClose,
@@ -14,6 +21,8 @@ import {
   playbackSetSubtitleAutomatic,
   playbackSetSpeed,
   playbackSetEqualizer,
+  playbackSetUpscalePreset,
+  playbackGetUpscaleState,
   playbackSetVolume,
   playbackGetAudioState,
   playbackAdjustVolume,
@@ -59,6 +68,9 @@ export function createTauriPlaybackService(): PlaybackService {
     playbackAudioFlushComplete,
     playbackSetSpeed,
     playbackSetEqualizer,
+    playbackSetUpscalePreset,
+    playbackGetUpscaleState,
+    subscribeToUpscaleState: onPlaybackUpscaleChanged,
     playbackSelectAudioTrack,
     playbackSelectSubtitleTrack,
     playbackLoadSubtitle,

@@ -351,6 +351,7 @@ function LibraryContent({
                 <FolderGrid
                   density={controller.density}
                   folders={videoFolders}
+                  thumbnailSize={controller.thumbnailSize}
                   initialScrollOffset={initialScrollOffset}
                   onOpenFolder={handleOpenVideoFolder}
                   scrollRootRef={libraryScrollRef}
@@ -362,6 +363,7 @@ function LibraryContent({
                     <FolderGrid
                       density={controller.density}
                       folders={folders}
+                      thumbnailSize={controller.thumbnailSize}
                       onOpenFolder={handleOpenFolder}
                       scrollRootRef={
                         globalLibrary ? libraryScrollRef : undefined
@@ -372,6 +374,7 @@ function LibraryContent({
                     <FolderGrid
                       density={controller.density}
                       folders={folders}
+                      thumbnailSize={controller.thumbnailSize}
                       onOpenFolder={handleOpenFolder}
                       scrollRootRef={
                         globalLibrary ? libraryScrollRef : undefined
