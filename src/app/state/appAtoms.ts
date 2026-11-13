@@ -6,7 +6,7 @@ import {
   normalizeCommandError,
   savePreferences,
 } from "../../services/tauriApi";
-import type { AppSettings, CommandError } from "../../types";
+import type { AppSettings, CommandError, EqualizerGains } from "../../types";
 import { DEFAULT_SETTINGS } from "../appConstants";
 
 export const currentFolderAtom = atom<string | null>(null);
@@ -45,13 +45,42 @@ export const persistSettingsAtom = atom(
   },
 );
 
-export const persistSettingsPatchAtom = atom(
+/** Merge at write time so async navigation cannot restore stale preferences. */
+export const persistSettingsChangesAtom = atom(
   null,
   async (get, set, changes: Partial<AppSettings>) => {
+    await set(persistSettingsAtom, { ...get(settingsAtom), ...changes });
+  },
+);
+
+export const persistSettingsPatchAtom = atom(
+  null,
+  async (_get, set, changes: Partial<AppSettings>) => {
     try {
-      await set(persistSettingsAtom, { ...get(settingsAtom), ...changes });
+      await set(persistSettingsChangesAtom, changes);
     } catch (error: unknown) {
       set(commandErrorAtom, normalizeCommandError(error));
+    }
+  },
+);
+
+export const equalizerSaveStatusAtom = atom<"saved" | "saving" | "error">("saved");
+const equalizerSaveRevisionAtom = atom(0);
+
+/** Autosave independently of the player component's mount/unmount lifecycle. */
+export const persistEqualizerGainsAtom = atom(
+  null,
+  async (get, set, update: EqualizerGains | ((current: EqualizerGains) => EqualizerGains)) => {
+    const gains = typeof update === "function" ? update(get(settingsAtom).equalizerGains) : update;
+    const revision = get(equalizerSaveRevisionAtom) + 1;
+    set(equalizerSaveRevisionAtom, revision);
+    set(equalizerSaveStatusAtom, "saving");
+    try {
+      await set(persistSettingsChangesAtom, { equalizerGains: gains });
+      if (get(equalizerSaveRevisionAtom) === revision) set(equalizerSaveStatusAtom, "saved");
+    } catch {
+      // Preference errors belong to the equalizer; keep playback running.
+      if (get(equalizerSaveRevisionAtom) === revision) set(equalizerSaveStatusAtom, "error");
     }
   },
 );

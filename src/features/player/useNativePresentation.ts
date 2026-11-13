@@ -31,7 +31,11 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
         .filter((element) => element.getClientRects().length && getComputedStyle(element).visibility !== "hidden")
         .map((element) => {
           const rect = element.getBoundingClientRect();
-          return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+          const radius = element.hasAttribute("data-player-overlay-rounded")
+            ? Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) : 0;
+          return { x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+            ...(Number.isFinite(radius) && radius > 0
+              ? { borderRadius: Math.min(radius, rect.width / 2, rect.height / 2) } : {}) };
         }).filter((rect) => rect.width > 0 && rect.height > 0).slice(0, 32);
       const next = { fullscreen: state.current.fullscreen, controlsHidden: state.current.controlsHidden, overlays };
       const key = JSON.stringify(next);
@@ -43,7 +47,7 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
     resize?.observe(root);
     const mutations = new MutationObserver(schedule);
     mutations.observe(root, { subtree: true, childList: true, attributes: true,
-      attributeFilter: ["class", "style", "hidden", "inert", "data-player-overlay"] });
+      attributeFilter: ["class", "style", "hidden", "inert", "data-player-overlay", "data-player-overlay-rounded"] });
     root.addEventListener("transitionend", schedule);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);

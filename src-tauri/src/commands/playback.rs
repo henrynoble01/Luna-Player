@@ -4,7 +4,7 @@
 //! only validates command inputs, forwards them to the shared manager, and
 //! serializes manager events into the webview.
 
-use crate::contracts::PlaybackErrorEvent;
+use crate::contracts::{PlaybackAudioState, PlaybackErrorEvent};
 use crate::player::{
     MediaReference, PlaybackError, PlaybackEvent, PlaybackEventType, PlaybackInternalEvent,
     PlaybackManager, PlaybackSnapshot,
@@ -56,6 +56,9 @@ fn ensure_event_forwarder(app: &AppHandle, playback: &PlaybackManager) {
                         }
                     }
                     PlaybackInternalEvent::Shutdown => break,
+                    PlaybackInternalEvent::Audio(audio) => {
+                        let _ = app.emit("playback_audio_changed", audio);
+                    }
                     PlaybackInternalEvent::PointerActivity(activity) => {
                         let _ = app.emit("playback_pointer_activity", activity);
                     }
@@ -125,6 +128,49 @@ pub fn playback_set_volume(
 }
 
 #[tauri::command(rename_all = "camelCase", async)]
+pub fn playback_adjust_volume(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+    delta: f32,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    ensure_event_forwarder(&app, &playback);
+    playback.adjust_volume(delta)
+}
+
+#[tauri::command(async)]
+pub fn playback_toggle_mute(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    ensure_event_forwarder(&app, &playback);
+    playback.toggle_mute()
+}
+
+#[tauri::command]
+pub fn playback_get_audio_state(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+) -> PlaybackAudioState {
+    ensure_event_forwarder(&app, &playback);
+    playback.register_audio_client();
+    playback.audio_state()
+}
+
+#[tauri::command]
+pub fn playback_audio_flush_complete(playback: State<'_, PlaybackManager>) {
+    playback.audio_flush_complete();
+}
+
+#[tauri::command(async)]
+pub fn playback_retry_audio_save(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    ensure_event_forwarder(&app, &playback);
+    playback.retry_audio_save()
+}
+
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_set_speed(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
@@ -157,9 +203,31 @@ pub fn playback_select_subtitle_track(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
     id: Option<i32>,
+    subtitle_session_id: String,
 ) -> Result<PlaybackSnapshot, PlaybackError> {
     ensure_event_forwarder(&app, &playback);
-    playback.select_subtitle_track(id)
+    playback.select_subtitle_track_for_session(id, subtitle_session_id)
+}
+
+#[tauri::command(rename_all = "camelCase", async)]
+pub fn playback_load_subtitle(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+    path: String,
+    subtitle_session_id: String,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    ensure_event_forwarder(&app, &playback);
+    playback.load_subtitle(path, subtitle_session_id)
+}
+
+#[tauri::command(rename_all = "camelCase", async)]
+pub fn playback_set_subtitle_automatic(
+    app: AppHandle,
+    playback: State<'_, PlaybackManager>,
+    subtitle_session_id: String,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    ensure_event_forwarder(&app, &playback);
+    playback.set_subtitle_automatic(subtitle_session_id)
 }
 
 #[tauri::command(rename_all = "camelCase", async)]

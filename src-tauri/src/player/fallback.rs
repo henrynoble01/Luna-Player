@@ -117,6 +117,7 @@ impl FallbackMediaRegistry {
                 Err(()) => {
                     return Response::builder()
                         .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header("Access-Control-Allow-Origin", "*")
                         .header("Content-Range", format!("bytes */{length}"))
                         .body(Vec::new())
                         .unwrap_or_else(|_| Response::new(Vec::new()));
@@ -153,6 +154,9 @@ impl FallbackMediaRegistry {
         };
         let mut builder = Response::builder()
             .status(status)
+            // Anonymous access is authorized by the unguessable capability
+            // token. Web Audio requires CORS for this separate media origin.
+            .header("Access-Control-Allow-Origin", "*")
             .header("Accept-Ranges", "bytes")
             .header("Content-Length", body.len().to_string())
             .header("Content-Type", content_type(path));
@@ -166,7 +170,9 @@ impl FallbackMediaRegistry {
 }
 
 fn response(status: StatusCode, body: Vec<u8>, headers: &[(&str, &str)]) -> Response<Vec<u8>> {
-    let mut builder = Response::builder().status(status);
+    let mut builder = Response::builder()
+        .status(status)
+        .header("Access-Control-Allow-Origin", "*");
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
@@ -354,11 +360,10 @@ impl PlaybackEngine for WebView2FallbackBackend {
         Ok(())
     }
 
-    fn select_subtitle_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError> {
-        self.require_media()?;
-        self.snapshot.subtitle_track = id;
-        self.snapshot.error = None;
-        Ok(())
+    fn select_subtitle_track(&mut self, _id: Option<i32>) -> Result<(), PlaybackError> {
+        Err(super::types::invalid_argument(
+            "Subtitle loading is unavailable in compatibility mode.",
+        ))
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<(), PlaybackError> {
@@ -434,6 +439,10 @@ mod tests {
 
         let full = registry.serve(Request::builder().uri(&source).body(Vec::new()).unwrap());
         assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(
+            full.headers().get("Access-Control-Allow-Origin").unwrap(),
+            "*"
+        );
         assert_eq!(full.body(), b"0123456789");
 
         let partial = registry.serve(
@@ -444,6 +453,13 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial
+                .headers()
+                .get("Access-Control-Allow-Origin")
+                .unwrap(),
+            "*"
+        );
         assert_eq!(partial.body(), b"2345");
         assert_eq!(
             partial.headers().get("Content-Range").unwrap(),

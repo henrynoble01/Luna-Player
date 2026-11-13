@@ -56,6 +56,8 @@ pub(crate) struct SettingsRow {
     pub(crate) sort_field: String,
     pub(crate) sort_direction: String,
     pub(crate) theme: String,
+    pub(crate) library_browse_mode: String,
+    pub(crate) equalizer_gains: String,
 }
 
 impl MediaRow {
@@ -214,6 +216,8 @@ impl SettingsRow {
             sort_field: row.get(5)?,
             sort_direction: row.get(6)?,
             theme: row.get(7)?,
+            library_browse_mode: row.get(8)?,
+            equalizer_gains: row.get(9)?,
         })
     }
 
@@ -222,10 +226,18 @@ impl SettingsRow {
             return Err(internal_database_error());
         }
 
+        let gains: [i8; 5] =
+            serde_json::from_str(&self.equalizer_gains).map_err(|_| internal_database_error())?;
+        if gains.iter().any(|gain| !(-12..=12).contains(gain)) {
+            return Err(internal_database_error());
+        }
+
         from_json(json!({
             "lastFolder": self.last_folder,
             "lastOpenedMedia": self.last_opened_media,
             "viewMode": self.view_mode,
+            "libraryBrowseMode": self.library_browse_mode,
+            "equalizerGains": gains,
             "density": self.density,
             "thumbnailSize": self.thumbnail_size,
             "sortField": self.sort_field,

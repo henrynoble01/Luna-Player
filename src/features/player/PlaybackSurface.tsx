@@ -99,6 +99,7 @@ export function PlaybackSurface({
       aria-label={`${media.fileName} playback surface`}
       data-playback-status={status}
       data-sizing-mode={sizingMode}
+      data-player-volume-wheel
     >
       <div ref={frameRef} className="lp-player-surface-frame">
         {fallbackSource

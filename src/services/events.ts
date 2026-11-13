@@ -8,6 +8,7 @@ import type {
   MetadataUpdatedEvent,
   PlaybackErrorEvent,
   PlaybackEvent,
+  PlaybackAudioState,
   ScanProgressEvent,
   ThumbnailReadyEvent,
 } from "../types";
@@ -57,6 +58,14 @@ export function onThumbnailReady(handler: EventHandler<ThumbnailReadyEvent>): Pr
 
 export function onPlaybackEvent(handler: EventHandler<PlaybackEvent>): Promise<Unsubscribe> {
   return subscribe("playback_event", handler);
+}
+
+export function onPlaybackAudioChanged(handler: EventHandler<PlaybackAudioState>): Promise<Unsubscribe> {
+  return subscribe("playback_audio_changed", handler);
+}
+
+export function onPlaybackAudioFlush(handler: () => void): Promise<Unsubscribe> {
+  return subscribe("playback_flush_audio", handler);
 }
 
 export function onPlaybackError(handler: EventHandler<PlaybackErrorEvent>): Promise<Unsubscribe> {

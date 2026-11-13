@@ -21,6 +21,14 @@ pub enum ViewMode {
     List,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryBrowseMode {
+    #[default]
+    Folders,
+    All,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Density {
@@ -344,6 +352,8 @@ pub struct PlaybackEvent {
     #[serde(rename = "type")]
     pub event_type: PlaybackEventType,
     pub media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_session_id: Option<String>,
     pub position_ms: u64,
     pub duration_ms: u64,
     pub volume: f32,
@@ -362,9 +372,13 @@ pub struct PlaybackEvent {
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSnapshot {
     pub media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_session_id: Option<String>,
     pub position_ms: u64,
     pub duration_ms: u64,
     pub volume: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_state: Option<PlaybackAudioState>,
     pub speed: f32,
     pub audio_tracks: Vec<PlaybackTrack>,
     pub subtitle_tracks: Vec<PlaybackTrack>,
@@ -375,6 +389,27 @@ pub struct PlaybackSnapshot {
     pub media_source: Option<String>,
     pub status: PlaybackStatus,
     pub error: Option<CommandError>,
+}
+
+/// Global audio preferences; independent of media identity and resume history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackAudioState {
+    pub volume: u16,
+    pub last_non_zero_volume: u16,
+    pub revision: u64,
+    pub save_error: Option<String>,
+}
+
+impl Default for PlaybackAudioState {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            last_non_zero_volume: 100,
+            revision: 0,
+            save_error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +476,10 @@ pub struct AppSettings {
     pub last_folder: Option<String>,
     pub last_opened_media: Option<String>,
     pub view_mode: ViewMode,
+    #[serde(default)]
+    pub library_browse_mode: LibraryBrowseMode,
+    #[serde(default)]
+    pub equalizer_gains: [i8; 5],
     pub density: Density,
     pub thumbnail_size: u32,
     pub sort_field: SortField,
@@ -454,6 +493,8 @@ impl Default for AppSettings {
             last_folder: None,
             last_opened_media: None,
             view_mode: ViewMode::Grid,
+            library_browse_mode: LibraryBrowseMode::Folders,
+            equalizer_gains: [0; 5],
             density: Density::Comfortable,
             thumbnail_size: 220,
             sort_field: SortField::Name,

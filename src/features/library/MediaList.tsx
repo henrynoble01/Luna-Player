@@ -1,5 +1,7 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { useStore } from "jotai";
+import { libraryMediaMeasurementsAtom } from "./libraryState";
 import type { Density, MediaItem } from "../../types";
 import { MediaCard, type MediaCardInteractions } from "./MediaCard";
 import { LibraryIcon } from "./libraryIcons";
@@ -19,6 +21,8 @@ export interface MediaListProps extends MediaCardInteractions {
   completedMediaIds?: ReadonlySet<string>;
   selectedMediaIds?: ReadonlySet<string>;
   fillAvailableHeight?: boolean;
+  initialScrollOffset?: number;
+  showFolderContext?: boolean;
 }
 
 function rowEstimate(density: Density): number {
@@ -38,6 +42,8 @@ export function MediaList({
   completedMediaIds,
   selectedMediaIds,
   fillAvailableHeight = false,
+  initialScrollOffset,
+  showFolderContext = false,
   selectionMode,
   onToggleSelection,
   onContextMenu,
@@ -45,6 +51,11 @@ export function MediaList({
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = scrollRootRef ?? localScrollRef;
+  const store = useStore();
+  const rememberScroll = initialScrollOffset !== undefined;
+  const [savedMeasurements] = useState(() => rememberScroll ? store.get(libraryMediaMeasurementsAtom) : null);
+  const layout = `list:${density}`;
+  const previousLayout = useRef(layout);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
   const rows = groups
     ? groups.flatMap((group) => [
@@ -55,6 +66,8 @@ export function MediaList({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
+    initialOffset: initialScrollOffset ?? 0,
+    initialMeasurementsCache: savedMeasurements?.layout === layout ? savedMeasurements.rows : [],
     scrollMargin,
     estimateSize: (index) => rows[index]?.type === "group"
       ? 58
@@ -64,8 +77,15 @@ export function MediaList({
   });
 
   useEffect(() => {
+    if (previousLayout.current === layout) return;
+    previousLayout.current = layout;
     virtualizer.measure();
-  }, [density, virtualizer]);
+  }, [layout, virtualizer]);
+
+  useLayoutEffect(() => {
+    if (!rememberScroll) return;
+    return () => store.set(libraryMediaMeasurementsAtom, { width: 0, layout, rows: virtualizer.takeSnapshot() });
+  }, [layout, rememberScroll, store, virtualizer]);
 
   if (media.length === 0) return null;
 
@@ -76,14 +96,14 @@ export function MediaList({
           className="text-xs font-semibold uppercase tracking-[0.14em] text-luna-muted"
           id="library-media-heading"
         >
-          Media{" "}
+          {showFolderContext ? "Videos" : "Media"}{" "}
           <span className="font-normal text-luna-dim">
             ({media.length})
           </span>
         </h2>
       </div>
       <div
-        aria-label="Media in this directory"
+        aria-label={showFolderContext ? "All videos" : "Media in this directory"}
         className={scrollRootRef
           ? "min-h-56"
           : (fillAvailableHeight ? "min-h-0 flex-1" : "h-[min(70vh,50rem)] min-h-56") +
@@ -140,6 +160,7 @@ export function MediaList({
                   <MediaCard
                     density={density}
                     media={item}
+                    showFolderContext={showFolderContext}
                     onOpen={onOpenMedia}
                     onRequestThumbnail={onRequestThumbnail}
                     scrollRootRef={scrollRef}

@@ -1,5 +1,7 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { useStore } from "jotai";
+import { libraryMediaMeasurementsAtom } from "./libraryState";
 import type { Density, MediaItem, ViewMode } from "../../types";
 import { MediaCard, type MediaCardInteractions } from "./MediaCard";
 import { LibraryIcon } from "./libraryIcons";
@@ -21,10 +23,12 @@ export interface MediaGridProps extends MediaCardInteractions {
   completedMediaIds?: ReadonlySet<string>;
   selectedMediaIds?: ReadonlySet<string>;
   fillAvailableHeight?: boolean;
+  initialScrollOffset?: number;
+  showFolderContext?: boolean;
 }
 
-function useElementWidth(ref: RefObject<HTMLDivElement | null>): number {
-  const [width, setWidth] = useState(0);
+function useElementWidth(ref: RefObject<HTMLDivElement | null>, initialWidth = 0): number {
+  const [width, setWidth] = useState(initialWidth);
 
   useEffect(() => {
     const element = ref.current;
@@ -111,6 +115,8 @@ export function MediaGrid({
   completedMediaIds,
   selectedMediaIds,
   fillAvailableHeight = false,
+  initialScrollOffset,
+  showFolderContext = false,
   selectionMode,
   onToggleSelection,
   onContextMenu,
@@ -118,9 +124,14 @@ export function MediaGrid({
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = scrollRootRef ?? localScrollRef;
-  const width = useElementWidth(scrollRef);
+  const store = useStore();
+  const rememberScroll = initialScrollOffset !== undefined;
+  const [savedMeasurements] = useState(() => rememberScroll ? store.get(libraryMediaMeasurementsAtom) : null);
+  const width = useElementWidth(scrollRef, savedMeasurements?.width);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
   const columns = columnCount(width, density, thumbnailSize);
+  const layout = `grid:${density}:${columns}:${thumbnailSize}`;
+  const previousLayout = useRef(layout);
   const rows = useMemo(
     () => buildRows(media, columns, groups),
     [columns, groups, media],
@@ -128,6 +139,8 @@ export function MediaGrid({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
+    initialOffset: initialScrollOffset ?? 0,
+    initialMeasurementsCache: savedMeasurements?.layout === layout ? savedMeasurements.rows : [],
     scrollMargin,
     estimateSize: (index) =>
       rows[index]?.type === "group" ? 58 : rowEstimate(density),
@@ -136,8 +149,15 @@ export function MediaGrid({
   });
 
   useEffect(() => {
+    if (previousLayout.current === layout) return;
+    previousLayout.current = layout;
     virtualizer.measure();
-  }, [columns, density, thumbnailSize, virtualizer]);
+  }, [layout, virtualizer]);
+
+  useLayoutEffect(() => {
+    if (!rememberScroll) return;
+    return () => store.set(libraryMediaMeasurementsAtom, { width, layout, rows: virtualizer.takeSnapshot() });
+  }, [layout, rememberScroll, store, virtualizer, width]);
 
   if (media.length === 0) return null;
 
@@ -155,14 +175,14 @@ export function MediaGrid({
           className='text-xs font-semibold uppercase tracking-[0.14em] text-luna-muted'
           id='library-media-heading'
         >
-          Media{" "}
+          {showFolderContext ? "Videos" : "Media"}{" "}
           <span className='font-normal text-luna-dim'>
             ({media.length})
           </span>
         </h2>
       </div>
       <div
-        aria-label='Media in this directory'
+        aria-label={showFolderContext ? "All videos" : "Media in this directory"}
         className={
           scrollRootRef
             ? "min-h-56"
@@ -235,6 +255,7 @@ export function MediaGrid({
                         density={density}
                         key={item.id}
                         media={item}
+                        showFolderContext={showFolderContext}
                         onOpen={onOpenMedia}
                         onRequestThumbnail={onRequestThumbnail}
                         scrollRootRef={scrollRef}

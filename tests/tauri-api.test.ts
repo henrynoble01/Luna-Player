@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -15,6 +16,9 @@ const {
   playbackSeek,
   playbackSelectAudioTrack,
   playbackSelectSubtitleTrack,
+  playbackLoadSubtitle,
+  playbackSetSubtitleAutomatic,
+  chooseSubtitleFile,
   playbackSetSpeed,
   playbackSetVolume,
   playbackResize,
@@ -47,6 +51,25 @@ describe("Tauri playback command boundary", () => {
     invokeMock.mockResolvedValue(snapshot);
   });
 
+  it("guards all subtitle commands with the video opening identity", async () => {
+    await playbackLoadSubtitle("C:\\字幕\\Movie.SRT", "17");
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_load_subtitle", { path: "C:\\字幕\\Movie.SRT", subtitleSessionId: "17" });
+    await playbackSetSubtitleAutomatic("17");
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_set_subtitle_automatic", { subtitleSessionId: "17" });
+    await playbackSelectSubtitleTrack(null, "17");
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_select_subtitle_track", { id: null, subtitleSessionId: "17" });
+  });
+
+  it("opens a single-file subtitle picker and handles cancellation", async () => {
+    vi.mocked(open).mockResolvedValueOnce("C:\\Media\\Movie.SRT").mockResolvedValueOnce(null);
+    await expect(chooseSubtitleFile()).resolves.toBe("C:\\Media\\Movie.SRT");
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Load subtitles", directory: false, multiple: false,
+      filters: [{ name: "Subtitle files", extensions: ["srt", "ass", "ssa", "vtt", "SRT", "ASS", "SSA", "VTT"] }],
+    }));
+    await expect(chooseSubtitleFile()).resolves.toBeNull();
+  });
+
   it("uses the frozen command names and argument keys", async () => {
     await playbackSetVolume(100);
     expect(invokeMock).toHaveBeenLastCalledWith("playback_set_volume", { value: 100 });
@@ -57,8 +80,8 @@ describe("Tauri playback command boundary", () => {
     await playbackSelectAudioTrack(null);
     expect(invokeMock).toHaveBeenLastCalledWith("playback_select_audio_track", { id: null });
 
-    await playbackSelectSubtitleTrack(7);
-    expect(invokeMock).toHaveBeenLastCalledWith("playback_select_subtitle_track", { id: 7 });
+    await playbackSelectSubtitleTrack(7, "17");
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_select_subtitle_track", { id: 7, subtitleSessionId: "17" });
 
     await playbackResize({ x: 12, y: 24, width: 640, height: 360 });
     expect(invokeMock).toHaveBeenLastCalledWith("playback_resize", {

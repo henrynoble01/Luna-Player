@@ -4,6 +4,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastFolder: null,
   lastOpenedMedia: null,
   viewMode: "grid",
+  libraryBrowseMode: "folders",
+  equalizerGains: [0, 0, 0, 0, 0],
   density: "comfortable",
   thumbnailSize: 220,
   sortField: "name",

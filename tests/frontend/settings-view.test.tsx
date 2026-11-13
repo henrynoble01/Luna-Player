@@ -1,0 +1,63 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { expect, it, vi } from "vitest";
+import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
+import { AppShell } from "../../src/components/layout/AppShell";
+import { SettingsView } from "../../src/features/settings/SettingsView";
+import { clearHistory } from "../../src/services/tauriApi";
+
+function renderSettings() {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  const onChanged = vi.fn();
+  const onTheme = vi.fn();
+  const router = createMemoryRouter([{
+    path: "/settings", handle: { route: "settings", title: "Settings" },
+    element: <AppShell customHeader title="Settings"><SettingsView settings={DEFAULT_SETTINGS}
+      onSaveSettings={onSave} onSettingsChanged={onChanged} onThemeChange={onTheme} /></AppShell>,
+  }], { initialEntries: ["/settings"] });
+  render(<RouterProvider router={router} />);
+  return { onSave, onChanged, onTheme };
+}
+
+it("keeps one Settings heading and lets changed preferences save from the fixed header", async () => {
+  const { onSave, onChanged, onTheme } = renderSettings();
+  expect(screen.getAllByRole("heading", { name: "Settings", level: 1 })).toHaveLength(1);
+  expect(screen.getAllByRole("main")).toHaveLength(1);
+  const save = screen.getByRole("button", { name: "Save changes" });
+  expect(screen.getByRole("main")).not.toContainElement(save);
+  expect(save).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Dark", exact: true }));
+  expect(onTheme).toHaveBeenLastCalledWith("dark");
+  fireEvent.click(screen.getByRole("button", { name: "List", exact: true }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Density" }), { target: { value: "compact" } });
+  expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  fireEvent.click(save);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ theme: "dark", viewMode: "list", density: "compact" })));
+  expect(onSave).toHaveBeenCalledTimes(1);
+  expect(save).toBeDisabled();
+});
+
+it("keeps history clearing behind confirmation and preserves the requested privacy copy", async () => {
+  renderSettings();
+  expect(screen.getByText(/Nothing in this app sends your library to a server\./)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Clear history", exact: true }));
+  const dialog = screen.getByRole("dialog", { name: "Clear playback history?" });
+  expect(clearHistory).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Keep history" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(clearHistory).not.toHaveBeenCalled();
+});
+
+it("preserves automatically saved equalizer gains when saving an existing Settings draft", async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  const onChanged = vi.fn();
+  const props = { onSaveSettings: onSave, onSettingsChanged: onChanged };
+  const view = render(<SettingsView settings={DEFAULT_SETTINGS} {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Dark", exact: true }));
+  view.rerender(<SettingsView settings={{ ...DEFAULT_SETTINGS, equalizerGains: [-12, -4, 2, 8, 12], libraryBrowseMode: "all" }} {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({
+    theme: "dark", equalizerGains: [-12, -4, 2, 8, 12], libraryBrowseMode: "all",
+  })));
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ equalizerGains: [-12, -4, 2, 8, 12] }));
+});

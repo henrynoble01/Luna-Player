@@ -11,11 +11,24 @@ use super::types::{
     no_media_error, validate_media_shape, worker_error, MediaReference, PlaybackError,
     PlaybackEvent, PlaybackEventType, PlaybackSnapshot, PlaybackStatus,
 };
+use crate::contracts::PlaybackAudioState;
+use crate::database::{audio_preferences_repository, DatabaseState};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+pub const MAX_VOLUME: f32 = 200.0;
+pub const VOLUME_STEP: f32 = 5.0;
+
+#[derive(Clone, Copy)]
+enum VolumeChange {
+    Set(f32),
+    Adjust(f32),
+    ToggleMute,
+    RetrySave,
+}
 
 pub trait PlaybackEngine: Send {
     fn prepare(&mut self) -> Result<(), PlaybackError> {
@@ -61,6 +74,16 @@ pub trait PlaybackEngine: Send {
     }
     fn select_audio_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError>;
     fn select_subtitle_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError>;
+    fn load_subtitle(&mut self, _path: &str) -> Result<(), PlaybackError> {
+        Err(invalid_argument(
+            "Subtitle loading is unavailable in compatibility mode.",
+        ))
+    }
+    fn set_subtitle_automatic(&mut self) -> Result<(), PlaybackError> {
+        Err(invalid_argument(
+            "Subtitle loading is unavailable in compatibility mode.",
+        ))
+    }
     fn resize(&mut self, width: u32, height: u32) -> Result<(), PlaybackError>;
     fn set_surface_target(&mut self, _target: NativeSurfaceTarget) -> Result<(), PlaybackError> {
         Ok(())
@@ -86,11 +109,18 @@ pub trait PlaybackBackendFactory: Send + Sync {
 
 pub enum PlaybackInternalEvent {
     Playback(PlaybackEvent),
+    Audio(PlaybackAudioState),
     PointerActivity(super::surface::PointerActivity),
     Shutdown,
 }
 
 type PlaybackResponse = Sender<Result<PlaybackSnapshot, PlaybackError>>;
+
+enum SubtitleOperation {
+    Select(Option<i32>),
+    Load(String),
+    Automatic,
+}
 
 enum WorkerCommand {
     Prepare(Instant),
@@ -106,8 +136,8 @@ enum WorkerCommand {
         position_ms: u64,
         response: PlaybackResponse,
     },
-    SetVolume {
-        value: f32,
+    UpdateVolume {
+        change: VolumeChange,
         response: PlaybackResponse,
     },
     SetSpeed {
@@ -126,8 +156,9 @@ enum WorkerCommand {
         id: Option<i32>,
         response: PlaybackResponse,
     },
-    SelectSubtitleTrack {
-        id: Option<i32>,
+    Subtitle {
+        operation: SubtitleOperation,
+        session_id: String,
         response: PlaybackResponse,
     },
     Resize {
@@ -148,10 +179,13 @@ struct WorkerHandle {
 }
 
 struct SharedPlaybackState {
+    audio: Mutex<PlaybackAudioState>,
+    audio_database: Mutex<Option<DatabaseState>>,
     snapshot: Mutex<PlaybackSnapshot>,
     events: Sender<PlaybackInternalEvent>,
     event_receiver: Mutex<Option<Receiver<PlaybackInternalEvent>>>,
     generation: AtomicU64,
+    active_generation: AtomicU64,
     surface: Mutex<NativeSurfaceTarget>,
     /// Records which backend served a media open. A silent downgrade to the
     /// WebView2 backend is indistinguishable from working playback at
@@ -160,6 +194,21 @@ struct SharedPlaybackState {
 }
 
 impl SharedPlaybackState {
+    fn audio_state(&self) -> PlaybackAudioState {
+        self.audio.lock().expect("audio state poisoned").clone()
+    }
+
+    fn with_audio(&self, mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
+        if snapshot.media_id.is_some() && snapshot.subtitle_session_id.is_none() {
+            snapshot.subtitle_session_id =
+                Some(self.active_generation.load(Ordering::SeqCst).to_string());
+        }
+        let audio = self.audio_state();
+        snapshot.volume = f32::from(audio.volume);
+        snapshot.audio_state = Some(audio);
+        snapshot
+    }
+
     fn log(&self, event: &str, message: &str) {
         if let Ok(logger) = self.logger.lock() {
             if let Some(logger) = logger.as_ref() {
@@ -170,6 +219,8 @@ impl SharedPlaybackState {
 }
 
 pub struct PlaybackManager {
+    audio_client_ready: AtomicBool,
+    audio_flushed: (Mutex<bool>, Condvar),
     factory: Arc<dyn PlaybackBackendFactory>,
     fallback_factory: Option<Arc<dyn PlaybackBackendFactory>>,
     shared: Arc<SharedPlaybackState>,
@@ -189,15 +240,20 @@ impl PlaybackManager {
     ) -> Self {
         let (events, event_receiver) = mpsc::channel();
         let shared = SharedPlaybackState {
+            audio: Mutex::new(PlaybackAudioState::default()),
+            audio_database: Mutex::new(None),
             snapshot: Mutex::new(idle_snapshot()),
             events,
             event_receiver: Mutex::new(Some(event_receiver)),
             generation: AtomicU64::new(0),
+            active_generation: AtomicU64::new(0),
             surface: Mutex::new(NativeSurfaceTarget::default()),
             logger: Mutex::new(None),
         };
 
         Self {
+            audio_client_ready: AtomicBool::new(false),
+            audio_flushed: (Mutex::new(false), Condvar::new()),
             factory,
             fallback_factory,
             shared: Arc::new(shared),
@@ -215,11 +271,55 @@ impl PlaybackManager {
     }
 
     pub fn state(&self) -> PlaybackSnapshot {
-        self.shared
+        let snapshot = self
+            .shared
             .snapshot
             .lock()
             .map(|snapshot| snapshot.clone())
-            .unwrap_or_else(|_| idle_snapshot())
+            .unwrap_or_else(|_| idle_snapshot());
+        self.shared.with_audio(snapshot)
+    }
+
+    /// Called once at startup, before the manager accepts commands.
+    pub fn initialize_audio_preferences(&self, database: DatabaseState) {
+        let audio = audio_preferences_repository::load(&database).unwrap_or_else(|error| {
+            self.shared.log("playback.audio", &error.message);
+            PlaybackAudioState {
+                save_error: Some(error.message),
+                ..Default::default()
+            }
+        });
+        *self.shared.audio.lock().expect("audio state poisoned") = audio;
+        *self
+            .shared
+            .audio_database
+            .lock()
+            .expect("audio database poisoned") = Some(database);
+    }
+
+    pub fn audio_state(&self) -> PlaybackAudioState {
+        self.shared.audio_state()
+    }
+
+    pub fn register_audio_client(&self) {
+        self.audio_client_ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn has_audio_client(&self) -> bool {
+        self.audio_client_ready.load(Ordering::SeqCst)
+    }
+
+    pub fn audio_flush_complete(&self) {
+        let (lock, ready) = &self.audio_flushed;
+        *lock.lock().expect("audio flush state poisoned") = true;
+        ready.notify_all();
+    }
+
+    pub fn wait_for_audio_flush(&self) {
+        let (lock, ready) = &self.audio_flushed;
+        let state = lock.lock().expect("audio flush state poisoned");
+        // A crashed/unresponsive webview must not prevent application exit.
+        let _ = ready.wait_timeout_while(state, Duration::from_secs(10), |complete| !*complete);
     }
 
     pub fn take_event_receiver(&self) -> Option<Receiver<PlaybackInternalEvent>> {
@@ -315,7 +415,8 @@ impl PlaybackManager {
 
         let sender = self.ensure_worker()?;
         let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut opening = loading_snapshot(&media);
+        let mut opening = self.shared.with_audio(loading_snapshot(&media));
+        opening.subtitle_session_id = Some(generation.to_string());
         opening.position_ms = position_ms;
         self.publish_snapshot(opening.clone(), PlaybackEventType::Buffering);
 
@@ -354,12 +455,34 @@ impl PlaybackManager {
     }
 
     pub fn set_volume(&self, value: f32) -> Result<PlaybackSnapshot, PlaybackError> {
-        if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+        if !value.is_finite() || !(0.0..=MAX_VOLUME).contains(&value) {
             return Err(invalid_argument(
-                "Volume must be a finite value between 0 and 100.",
+                "Volume must be a finite value between 0 and 200.",
             ));
         }
-        self.request(|response| WorkerCommand::SetVolume { value, response })
+        self.update_volume(VolumeChange::Set(value))
+    }
+
+    pub fn adjust_volume(&self, delta: f32) -> Result<PlaybackSnapshot, PlaybackError> {
+        if !delta.is_finite() || delta.abs() > MAX_VOLUME {
+            return Err(invalid_argument(
+                "Volume adjustment must be finite and between -200 and 200.",
+            ));
+        }
+        self.update_volume(VolumeChange::Adjust(delta))
+    }
+
+    pub fn toggle_mute(&self) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.update_volume(VolumeChange::ToggleMute)
+    }
+
+    pub fn retry_audio_save(&self) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.update_volume(VolumeChange::RetrySave)
+    }
+
+    fn update_volume(&self, change: VolumeChange) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.ensure_worker()?;
+        self.request(|response| WorkerCommand::UpdateVolume { change, response })
     }
 
     pub fn set_speed(&self, value: f32) -> Result<PlaybackSnapshot, PlaybackError> {
@@ -409,16 +532,55 @@ impl PlaybackManager {
         self.request(|response| WorkerCommand::SelectAudioTrack { id, response })
     }
 
+    #[cfg(test)]
     pub fn select_subtitle_track(
         &self,
         id: Option<i32>,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.select_subtitle_track_for_session(
+            id,
+            self.shared.generation.load(Ordering::SeqCst).to_string(),
+        )
+    }
+
+    pub fn select_subtitle_track_for_session(
+        &self,
+        id: Option<i32>,
+        session_id: String,
     ) -> Result<PlaybackSnapshot, PlaybackError> {
         if id.is_some_and(|value| value <= 0) {
             return Err(invalid_argument(
                 "Subtitle track IDs must be positive or null.",
             ));
         }
-        self.request(|response| WorkerCommand::SelectSubtitleTrack { id, response })
+        self.subtitle_request(SubtitleOperation::Select(id), session_id)
+    }
+
+    pub fn load_subtitle(
+        &self,
+        path: String,
+        session_id: String,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.subtitle_request(SubtitleOperation::Load(path), session_id)
+    }
+
+    pub fn set_subtitle_automatic(
+        &self,
+        session_id: String,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.subtitle_request(SubtitleOperation::Automatic, session_id)
+    }
+
+    fn subtitle_request(
+        &self,
+        operation: SubtitleOperation,
+        session_id: String,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.request(|response| WorkerCommand::Subtitle {
+            operation,
+            session_id,
+            response,
+        })
     }
 
     /// A zero-sized resize is treated as a closed/detached window.  Returning
@@ -452,7 +614,7 @@ impl PlaybackManager {
 
     pub fn close(&self) -> Result<PlaybackSnapshot, PlaybackError> {
         let Some(sender) = self.worker_sender() else {
-            let snapshot = idle_snapshot();
+            let snapshot = self.shared.with_audio(idle_snapshot());
             self.replace_snapshot(snapshot.clone());
             return Ok(snapshot);
         };
@@ -562,6 +724,7 @@ impl PlaybackManager {
     }
 
     fn replace_snapshot(&self, snapshot: PlaybackSnapshot) {
+        let snapshot = self.shared.with_audio(snapshot);
         if let Ok(mut current) = self.shared.snapshot.lock() {
             *current = snapshot;
         }
@@ -619,7 +782,11 @@ fn run_worker(
     let mut prepared_at = None;
 
     loop {
-        match receiver.recv_timeout(Duration::from_millis(50)) {
+        let command = receiver.recv_timeout(Duration::from_millis(50));
+        // Drain native input even before Close/Shutdown, so the final wheel
+        // adjustment is durable when the window closes immediately afterward.
+        apply_native_volume_input(&mut engine, &shared);
+        match command {
             Ok(command) => match command {
                 WorkerCommand::Prepare(started) => {
                     prepared_at = Some(started);
@@ -687,10 +854,8 @@ fn run_worker(
                     Some(PlaybackEventType::TimeUpdated),
                     move |engine| engine.seek(position_ms),
                 ),
-                WorkerCommand::SetVolume { value, response } => {
-                    execute_engine_command(&mut engine, &shared, response, None, move |engine| {
-                        engine.set_volume(value)
-                    })
+                WorkerCommand::UpdateVolume { change, response } => {
+                    let _ = response.send(apply_volume_change(&mut engine, &shared, change));
                 }
                 WorkerCommand::SetSpeed { value, response } => {
                     execute_engine_command(&mut engine, &shared, response, None, move |engine| {
@@ -718,13 +883,42 @@ fn run_worker(
                     Some(PlaybackEventType::TracksChanged),
                     move |engine| engine.select_audio_track(id),
                 ),
-                WorkerCommand::SelectSubtitleTrack { id, response } => execute_engine_command(
-                    &mut engine,
-                    &shared,
+                WorkerCommand::Subtitle {
+                    operation,
+                    session_id,
                     response,
-                    Some(PlaybackEventType::TracksChanged),
-                    move |engine| engine.select_subtitle_track(id),
-                ),
+                } => {
+                    // Subtitle errors belong to the popup, never the video error stream.
+                    let result = (|| {
+                        let generation = session_id.parse::<u64>().map_err(|_| no_media_error())?;
+                        if generation == 0
+                            || generation != shared.generation.load(Ordering::SeqCst)
+                            || generation != shared.active_generation.load(Ordering::SeqCst)
+                        {
+                            return Err(invalid_argument("The active video has changed."));
+                        }
+                        let engine = engine.as_mut().ok_or_else(no_media_error)?;
+                        if engine.state().media_id.is_none() {
+                            return Err(no_media_error());
+                        }
+                        match operation {
+                            SubtitleOperation::Select(id) => engine.select_subtitle_track(id)?,
+                            SubtitleOperation::Load(path) => engine.load_subtitle(&path)?,
+                            SubtitleOperation::Automatic => engine.set_subtitle_automatic()?,
+                        }
+                        let snapshot = shared.with_audio(engine.state());
+                        if generation != shared.generation.load(Ordering::SeqCst) {
+                            return Err(invalid_argument("The active video has changed."));
+                        }
+                        publish_snapshot(
+                            &shared,
+                            snapshot.clone(),
+                            Some(PlaybackEventType::TracksChanged),
+                        );
+                        Ok(snapshot)
+                    })();
+                    let _ = response.send(result);
+                }
                 WorkerCommand::Resize { target, response } => {
                     execute_engine_command(&mut engine, &shared, response, None, move |engine| {
                         engine.resize_surface(target)
@@ -795,6 +989,7 @@ fn handle_open(
     if shared.generation.load(Ordering::SeqCst) != generation {
         return;
     }
+    shared.active_generation.store(generation, Ordering::SeqCst);
 
     let mut candidate = match engine.take() {
         Some(mut previous) if previous.reusable() => {
@@ -833,7 +1028,10 @@ fn handle_open(
         let _ = candidate.close();
         return;
     }
-    match candidate.open_at(&media, position_ms) {
+    match candidate
+        .open_at(&media, position_ms)
+        .and_then(|()| candidate.set_volume(f32::from(shared.audio_state().volume)))
+    {
         Ok(()) => {
             if shared.generation.load(Ordering::SeqCst) != generation {
                 let _ = candidate.close();
@@ -879,7 +1077,11 @@ fn handle_open(
                     return;
                 };
                 let mut fallback = fallback_factory.create();
-                if fallback.open_at(&media, position_ms).is_ok() {
+                if fallback
+                    .open_at(&media, position_ms)
+                    .and_then(|()| fallback.set_volume(f32::from(shared.audio_state().volume)))
+                    .is_ok()
+                {
                     if shared.generation.load(Ordering::SeqCst) != generation {
                         let _ = fallback.close();
                         return;
@@ -918,7 +1120,7 @@ fn execute_engine_command<F>(
 
     match operation(engine.as_mut()) {
         Ok(()) => {
-            let snapshot = engine.state();
+            let snapshot = shared.with_audio(engine.state());
             if let Some(event_type) = event_type {
                 publish_snapshot(shared, snapshot.clone(), Some(event_type));
             } else {
@@ -950,7 +1152,7 @@ fn close_engine(
         return Err(error);
     }
 
-    let snapshot = idle_snapshot();
+    let snapshot = shared.with_audio(idle_snapshot());
     replace_shared_snapshot(shared, snapshot.clone());
     Ok(snapshot)
 }
@@ -964,7 +1166,7 @@ fn stop_engine(
             let _ = close_engine(engine, shared);
             return Err(error);
         }
-        let snapshot = idle_snapshot();
+        let snapshot = shared.with_audio(idle_snapshot());
         replace_shared_snapshot(shared, snapshot.clone());
         Ok(snapshot)
     } else {
@@ -973,6 +1175,7 @@ fn stop_engine(
 }
 
 fn replace_shared_snapshot(shared: &Arc<SharedPlaybackState>, snapshot: PlaybackSnapshot) {
+    let snapshot = shared.with_audio(snapshot);
     if let Ok(mut current) = shared.snapshot.lock() {
         *current = snapshot;
     }
@@ -983,11 +1186,115 @@ fn publish_snapshot(
     snapshot: PlaybackSnapshot,
     event_type: Option<PlaybackEventType>,
 ) {
+    let snapshot = shared.with_audio(snapshot);
     replace_shared_snapshot(shared, snapshot.clone());
     if let Some(event_type) = event_type {
         let event = event_from_snapshot(event_type, &snapshot);
         let _ = shared.events.send(PlaybackInternalEvent::Playback(event));
     }
+}
+
+fn apply_native_volume_input(
+    engine: &mut Option<Box<dyn PlaybackEngine>>,
+    shared: &Arc<SharedPlaybackState>,
+) {
+    let child = shared
+        .surface
+        .lock()
+        .map(|surface| surface.child)
+        .unwrap_or(0);
+    if child == 0 {
+        return;
+    }
+    let steps = super::surface::take_wheel_steps(child);
+    apply_native_volume_steps(engine, shared, &steps);
+}
+
+fn apply_native_volume_steps(
+    engine: &mut Option<Box<dyn PlaybackEngine>>,
+    shared: &Arc<SharedPlaybackState>,
+    steps: &[i32],
+) {
+    if steps.is_empty()
+        || !engine
+            .as_ref()
+            .is_some_and(|e| e.state().media_id.is_some())
+    {
+        return;
+    }
+    let value = steps
+        .iter()
+        .fold(f32::from(shared.audio_state().volume), |value, steps| {
+            (value + *steps as f32 * VOLUME_STEP).clamp(0.0, MAX_VOLUME)
+        });
+    if let Err(error) = apply_volume_change(engine, shared, VolumeChange::Set(value)) {
+        shared.log("playback.audio", &error.message);
+    }
+}
+
+fn apply_volume_change(
+    engine: &mut Option<Box<dyn PlaybackEngine>>,
+    shared: &Arc<SharedPlaybackState>,
+    change: VolumeChange,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    let previous = shared.audio_state();
+    let value = match change {
+        VolumeChange::Set(value) => value,
+        VolumeChange::Adjust(delta) => f32::from(previous.volume) + delta,
+        VolumeChange::ToggleMute => {
+            if previous.volume == 0 {
+                f32::from(previous.last_non_zero_volume)
+            } else {
+                0.0
+            }
+        }
+        VolumeChange::RetrySave => f32::from(previous.volume),
+    }
+    .clamp(0.0, MAX_VOLUME)
+    .round() as u16;
+    if let Some(engine) = engine
+        .as_mut()
+        .filter(|engine| engine.state().media_id.is_some())
+    {
+        // Failures are local to the volume controls, not fatal playback events.
+        engine.set_volume(f32::from(value))?;
+    }
+    let mut audio = PlaybackAudioState {
+        volume: value,
+        last_non_zero_volume: if value > 0 {
+            value
+        } else {
+            previous.last_non_zero_volume
+        },
+        revision: previous.revision + 1,
+        save_error: previous.save_error.clone(),
+    };
+    if audio.volume != previous.volume
+        || audio.last_non_zero_volume != previous.last_non_zero_volume
+        || audio.save_error.is_some()
+        || matches!(change, VolumeChange::RetrySave)
+    {
+        if let Some(database) = shared
+            .audio_database
+            .lock()
+            .expect("audio database poisoned")
+            .as_ref()
+        {
+            audio.save_error = audio_preferences_repository::save(database, &audio)
+                .err()
+                .map(|error| error.message);
+        }
+    }
+    *shared.audio.lock().expect("audio state poisoned") = audio.clone();
+    let snapshot = shared.with_audio(
+        engine
+            .as_ref()
+            .map(|engine| engine.state())
+            .unwrap_or_else(idle_snapshot),
+    );
+    replace_shared_snapshot(shared, snapshot.clone());
+    let _ = shared.events.send(PlaybackInternalEvent::Audio(audio));
+    Ok(snapshot)
 }
 
 #[cfg(test)]
@@ -1006,6 +1313,8 @@ mod tests {
     struct WarmCounts {
         created: std::sync::atomic::AtomicUsize,
         closed: std::sync::atomic::AtomicUsize,
+        played_volumes: std::sync::Mutex<Vec<f32>>,
+        reject_volume: std::sync::atomic::AtomicBool,
     }
     struct WarmFactory(Arc<WarmCounts>);
     struct WarmEngine {
@@ -1040,6 +1349,11 @@ mod tests {
             self.inner.open(media)
         }
         fn play(&mut self) -> Result<(), super::PlaybackError> {
+            self.counts
+                .played_volumes
+                .lock()
+                .unwrap()
+                .push(self.inner.state().volume);
             self.inner.play()
         }
         fn pause(&mut self) -> Result<(), super::PlaybackError> {
@@ -1049,6 +1363,13 @@ mod tests {
             self.inner.seek(ms)
         }
         fn set_volume(&mut self, value: f32) -> Result<(), super::PlaybackError> {
+            if self
+                .counts
+                .reject_volume
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(super::invalid_argument("Test audio device failure"));
+            }
             self.inner.set_volume(value)
         }
         fn set_speed(&mut self, value: f32) -> Result<(), super::PlaybackError> {
@@ -1172,7 +1493,9 @@ mod tests {
                 .expect("playback event should arrive before timeout");
             match event {
                 PlaybackInternalEvent::Playback(event) if event.event_type == expected => return,
-                PlaybackInternalEvent::Playback(_) | PlaybackInternalEvent::PointerActivity(_) => {}
+                PlaybackInternalEvent::Playback(_)
+                | PlaybackInternalEvent::PointerActivity(_)
+                | PlaybackInternalEvent::Audio(_) => {}
                 PlaybackInternalEvent::Shutdown => {
                     panic!("playback worker shut down before {expected:?} event")
                 }
@@ -1193,6 +1516,56 @@ mod tests {
         manager.play().expect("play should reach worker");
         manager.close().expect("close should stop worker");
         assert_eq!(manager.state().status, PlaybackStatus::Idle);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn subtitle_requests_reject_stale_openings_and_fail_without_video_errors() {
+        let manager = PlaybackManager::new_with_factory(Arc::new(FallbackFactory::new(
+            FallbackMediaRegistry::new(),
+        )));
+        let events = manager.take_event_receiver().unwrap();
+        let (path, reference) = media_fixture("mp4", b"test");
+        let first = manager.open(reference.clone()).unwrap();
+        let first_session = first.subtitle_session_id.unwrap();
+        let loaded = wait_for_status(&manager, PlaybackStatus::Loaded);
+        assert_eq!(
+            loaded.subtitle_session_id.as_deref(),
+            Some(first_session.as_str())
+        );
+        manager.close().unwrap();
+        let second = manager.open(reference).unwrap();
+        let session = second.subtitle_session_id.unwrap();
+        assert_ne!(session, first_session);
+        wait_for_status(&manager, PlaybackStatus::Loaded);
+        manager.play().unwrap();
+        let before = manager.state();
+        let stale = manager
+            .load_subtitle("old.srt".into(), first_session.clone())
+            .unwrap_err();
+        assert_eq!(stale.message, "The active video has changed.");
+        assert!(manager
+            .select_subtitle_track_for_session(None, first_session)
+            .is_err());
+        assert!(manager.set_subtitle_automatic("invalid".into()).is_err());
+        for error in [
+            manager
+                .load_subtitle("chosen.srt".into(), session.clone())
+                .unwrap_err(),
+            manager.set_subtitle_automatic(session.clone()).unwrap_err(),
+            manager
+                .select_subtitle_track_for_session(None, session)
+                .unwrap_err(),
+        ] {
+            assert!(error.message.contains("compatibility mode"));
+        }
+        assert_eq!(manager.state(), before);
+        for event in events.try_iter() {
+            if let PlaybackInternalEvent::Playback(event) = event {
+                assert_ne!(event.event_type, PlaybackEventType::Error);
+            }
+        }
+        manager.close().unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -1284,8 +1657,8 @@ mod tests {
         wait_for_event(&events, PlaybackEventType::TracksChanged);
         manager
             .select_subtitle_track(Some(2))
-            .expect("subtitle track selection should succeed");
-        wait_for_event(&events, PlaybackEventType::TracksChanged);
+            .expect_err("compatibility playback cannot render subtitles");
+        assert!(manager.state().error.is_none());
 
         manager.close().expect("close should succeed");
         manager.shutdown();
@@ -1316,13 +1689,8 @@ mod tests {
             manager.select_audio_track(Some(2)).unwrap().audio_track,
             Some(2)
         );
-        assert_eq!(
-            manager
-                .select_subtitle_track(Some(3))
-                .unwrap()
-                .subtitle_track,
-            Some(3)
-        );
+        assert!(manager.select_subtitle_track(Some(3)).is_err());
+        assert_eq!(manager.state().subtitle_track, None);
         manager.resize(1_920, 1_080).expect("resize should succeed");
         manager
             .set_fullscreen(true)
@@ -1348,7 +1716,7 @@ mod tests {
             .expect_err("NaN volume must fail");
         assert_eq!(volume_error.code, CommandErrorCode::Playback);
         assert!(manager.set_volume(-1.0).is_err());
-        assert!(manager.set_volume(101.0).is_err());
+        assert!(manager.set_volume(201.0).is_err());
         assert!(manager.select_audio_track(Some(-1)).is_err());
         assert!(manager.select_subtitle_track(Some(-1)).is_err());
         assert!(manager.select_audio_track(None).is_err());
@@ -1358,6 +1726,134 @@ mod tests {
 
     #[allow(dead_code)]
     struct _FactoryShapeCheck;
+
+    #[test]
+    fn boosted_audio_and_mute_survive_file_changes_and_database_restart() {
+        let root = std::env::temp_dir().join(format!("luna-audio-{}", uuid::Uuid::new_v4()));
+        let (path, reference) = media_fixture("mp4", b"test");
+        let counts = Arc::new(WarmCounts::default());
+        {
+            let database = crate::database::DatabaseState::initialize(&root).unwrap();
+            let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts.clone())));
+            manager.initialize_audio_preferences(database.clone());
+            assert_eq!(manager.audio_state().volume, 100);
+            manager.set_volume(160.0).unwrap();
+            for _ in 0..2 {
+                assert_eq!(manager.open(reference.clone()).unwrap().volume, 160.0);
+                assert_eq!(manager.play().unwrap().volume, 160.0);
+                assert_eq!(manager.close().unwrap().volume, 160.0);
+            }
+            assert_eq!(*counts.played_volumes.lock().unwrap(), vec![160.0, 160.0]);
+            crate::database::save_preferences(&database, &Default::default()).unwrap();
+            manager.toggle_mute().unwrap();
+            assert_eq!(manager.audio_state().last_non_zero_volume, 160);
+            manager.shutdown();
+        }
+        {
+            let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts.clone())));
+            manager.initialize_audio_preferences(
+                crate::database::DatabaseState::initialize(&root).unwrap(),
+            );
+            assert_eq!(manager.audio_state().volume, 0);
+            manager.open(reference.clone()).unwrap();
+            assert_eq!(manager.play().unwrap().volume, 0.0);
+            assert_eq!(manager.toggle_mute().unwrap().volume, 160.0);
+            assert_eq!(manager.adjust_volume(100.0).unwrap().volume, 200.0);
+            assert_eq!(manager.adjust_volume(5.0).unwrap().volume, 200.0);
+            assert_eq!(manager.adjust_volume(-200.0).unwrap().volume, 0.0);
+            assert_eq!(manager.toggle_mute().unwrap().volume, 200.0);
+            manager.shutdown();
+        }
+        let reopened = crate::database::DatabaseState::initialize(&root).unwrap();
+        assert_eq!(
+            crate::database::audio_preferences_repository::load(&reopened)
+                .unwrap()
+                .volume,
+            200
+        );
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn audio_write_failure_is_retryable_without_stopping_playback() {
+        use std::sync::atomic::Ordering;
+        let root = std::env::temp_dir().join(format!("luna-audio-errors-{}", uuid::Uuid::new_v4()));
+        let database = crate::database::DatabaseState::initialize(&root).unwrap();
+        let counts = Arc::new(WarmCounts::default());
+        let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts.clone())));
+        manager.initialize_audio_preferences(database.clone());
+        let (path, reference) = media_fixture("mp4", b"test");
+        manager.open(reference).unwrap();
+        manager.play().unwrap();
+        manager.set_volume(160.0).unwrap();
+        database.connection().unwrap().execute_batch("CREATE TRIGGER fail_audio BEFORE UPDATE ON playback_audio_preferences BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
+        let result = manager.set_volume(180.0).unwrap();
+        assert_eq!(result.status, PlaybackStatus::Playing);
+        assert_eq!(result.volume, 180.0);
+        assert!(result.error.is_none());
+        assert!(manager.audio_state().save_error.is_some());
+        assert_eq!(
+            crate::database::audio_preferences_repository::load(&database)
+                .unwrap()
+                .volume,
+            160
+        );
+        database
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_audio;")
+            .unwrap();
+        manager.retry_audio_save().unwrap();
+        assert!(manager.audio_state().save_error.is_none());
+        counts.reject_volume.store(true, Ordering::SeqCst);
+        assert!(manager.set_volume(200.0).is_err());
+        assert_eq!(manager.audio_state().volume, 180);
+        assert_eq!(manager.state().status, PlaybackStatus::Playing);
+        assert_eq!(
+            crate::database::audio_preferences_repository::load(&database)
+                .unwrap()
+                .volume,
+            180
+        );
+        manager.shutdown();
+        drop(manager);
+        drop(database);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_wheel_uses_global_audio_and_persists_without_a_frontend() {
+        let root = std::env::temp_dir().join(format!("luna-wheel-audio-{}", uuid::Uuid::new_v4()));
+        let database = crate::database::DatabaseState::initialize(&root).unwrap();
+        let factory = Arc::new(WarmFactory(Arc::new(WarmCounts::default())));
+        let manager = PlaybackManager::new_with_factory(factory.clone());
+        manager.initialize_audio_preferences(database.clone());
+        let (path, reference) = media_fixture("mp4", b"test");
+        let mut engine = Some(factory.create());
+        engine.as_mut().unwrap().open(&reference).unwrap();
+        super::apply_native_volume_steps(&mut engine, &manager.shared, &[12]);
+        assert_eq!(manager.audio_state().volume, 160);
+        assert_eq!(
+            crate::database::audio_preferences_repository::load(&database)
+                .unwrap()
+                .volume,
+            160
+        );
+        super::apply_native_volume_steps(&mut engine, &manager.shared, &[20, -1]);
+        assert_eq!(manager.audio_state().volume, 195);
+        super::apply_native_volume_steps(&mut engine, &manager.shared, &[-100]);
+        let saved = crate::database::audio_preferences_repository::load(&database).unwrap();
+        assert_eq!((saved.volume, saved.last_non_zero_volume), (0, 195));
+        engine.as_mut().unwrap().close().unwrap();
+        drop(engine);
+        drop(manager);
+        drop(database);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[allow(dead_code)]
     fn _trait_shape_is_object_safe(

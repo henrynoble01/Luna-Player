@@ -33,8 +33,8 @@ pub(crate) fn save(
             .execute(
                 "INSERT INTO app_settings
                     (id, last_folder, last_opened_media, view_mode, density,
-                     thumbnail_size, sort_field, sort_direction, theme)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET
                     last_folder = excluded.last_folder,
                     last_opened_media = excluded.last_opened_media,
@@ -43,7 +43,9 @@ pub(crate) fn save(
                     thumbnail_size = excluded.thumbnail_size,
                     sort_field = excluded.sort_field,
                     sort_direction = excluded.sort_direction,
-                    theme = excluded.theme",
+                    theme = excluded.theme,
+                    library_browse_mode = excluded.library_browse_mode,
+                    equalizer_gains = excluded.equalizer_gains",
                 params![
                     row.last_folder,
                     row.last_opened_media,
@@ -53,6 +55,8 @@ pub(crate) fn save(
                     row.sort_field,
                     row.sort_direction,
                     row.theme,
+                    row.library_browse_mode,
+                    row.equalizer_gains,
                 ],
             )
             .map_err(|_| database_error("The application preferences could not be saved."))?;
@@ -70,6 +74,18 @@ impl SettingsRow {
         let sort_field = enum_string(&settings.sort_field, "sortField")?;
         let sort_direction = enum_string(&settings.sort_direction, "sortDirection")?;
         let theme = enum_string(&settings.theme, "theme")?;
+        let library_browse_mode = enum_string(&settings.library_browse_mode, "libraryBrowseMode")?;
+        if settings
+            .equalizer_gains
+            .iter()
+            .any(|gain| !(-12..=12).contains(gain))
+        {
+            return Err(invalid_settings_error(
+                "Equalizer gains must be between -12 and 12 dB.",
+            ));
+        }
+        let equalizer_gains = serde_json::to_string(&settings.equalizer_gains)
+            .map_err(|_| invalid_settings_error("The equalizer settings are invalid."))?;
         let thumbnail_size =
             models::to_non_negative_integer(settings.thumbnail_size, "thumbnailSize")?;
 
@@ -122,6 +138,8 @@ impl SettingsRow {
             sort_field,
             sort_direction,
             theme,
+            library_browse_mode,
+            equalizer_gains,
         })
     }
 }
@@ -146,7 +164,7 @@ fn query_row(transaction: &Transaction<'_>) -> Result<SettingsRow, CommandError>
     transaction
         .query_row(
             "SELECT last_folder, last_opened_media, view_mode, density,
-                    thumbnail_size, sort_field, sort_direction, theme
+                    thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains
                FROM app_settings WHERE id = 1",
             [],
             SettingsRow::from_row,
@@ -162,6 +180,8 @@ fn _settings_json_shape(row: &SettingsRow) -> serde_json::Value {
         "lastFolder": row.last_folder,
         "lastOpenedMedia": row.last_opened_media,
         "viewMode": row.view_mode,
+        "libraryBrowseMode": row.library_browse_mode,
+        "equalizerGains": serde_json::from_str::<serde_json::Value>(&row.equalizer_gains).ok(),
         "density": row.density,
         "thumbnailSize": row.thumbnail_size,
         "sortField": row.sort_field,

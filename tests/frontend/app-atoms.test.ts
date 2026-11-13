@@ -7,7 +7,10 @@ import {
   clearPlayerAtom,
   commandErrorAtom,
   completedMediaIdsAtom,
+  equalizerSaveStatusAtom,
   handleMediaCompletedAtom,
+  persistEqualizerGainsAtom,
+  persistSettingsChangesAtom,
   persistSettingsAtom,
   persistSettingsPatchAtom,
   queueAtom,
@@ -88,6 +91,16 @@ describe("application atoms", () => {
     expect(savePreferencesMock).toHaveBeenNthCalledWith(2, secondSettings);
   });
 
+  it("preserves Library browsing mode when another preference changes", async () => {
+    savePreferencesMock.mockResolvedValue(undefined);
+    const store = createStore();
+    await store.set(persistSettingsPatchAtom, { libraryBrowseMode: "all" });
+    await store.set(persistSettingsPatchAtom, { viewMode: "list" });
+    expect(savePreferencesMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      libraryBrowseMode: "all", viewMode: "list",
+    }));
+  });
+
   it("refreshes completed media and reports patch persistence failures", async () => {
     getHistoryMock.mockResolvedValue([
       {
@@ -113,5 +126,36 @@ describe("application atoms", () => {
 
     store.set(acceptSettingsAtom, DEFAULT_SETTINGS);
     expect(store.get(settingsAtom)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("retains equalizer gains across overlapping navigation and library preference writes", async () => {
+    savePreferencesMock.mockResolvedValue(undefined);
+    const store = createStore();
+    await Promise.all([
+      store.set(persistEqualizerGainsAtom, [-3, -1, 7, 4, 0]),
+      store.set(persistSettingsChangesAtom, { lastOpenedMedia: "C:\\Media\\next.mp4" }),
+      store.set(persistSettingsPatchAtom, { libraryBrowseMode: "all", viewMode: "list" }),
+      store.set(persistSettingsChangesAtom, { lastFolder: "C:\\Media" }),
+    ]);
+    expect(store.get(settingsAtom).equalizerGains).toEqual([-3, -1, 7, 4, 0]);
+    expect(savePreferencesMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      equalizerGains: [-3, -1, 7, 4, 0], lastOpenedMedia: "C:\\Media\\next.mp4",
+      lastFolder: "C:\\Media", libraryBrowseMode: "all", viewMode: "list",
+    }));
+  });
+
+  it("does not let an older failed equalizer save replace the newest save status", async () => {
+    let failFirst: (reason: Error) => void = () => undefined;
+    savePreferencesMock.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { failFirst = reject; }))
+      .mockResolvedValueOnce(undefined);
+    const store = createStore();
+    const first = store.set(persistEqualizerGainsAtom, [6, 3, 0, 0, 0]);
+    const second = store.set(persistEqualizerGainsAtom, [6, 3, 0, 0, 5]);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    failFirst(new Error("Temporary failure"));
+    await Promise.all([first, second]);
+    expect(store.get(equalizerSaveStatusAtom)).toBe("saved");
+    expect(store.get(commandErrorAtom)).toBeNull();
+    expect(savePreferencesMock).toHaveBeenLastCalledWith(expect.objectContaining({ equalizerGains: [6, 3, 0, 0, 5] }));
   });
 });

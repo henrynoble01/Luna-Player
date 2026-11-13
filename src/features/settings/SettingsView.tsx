@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ArrowLeft, Check, Grid2X2, List, LockKeyhole, Monitor, Moon, Palette, ShieldCheck, Sun, Trash2 } from "lucide-react";
 import type {
   AppSettings,
   CommandError,
@@ -13,13 +15,13 @@ import {
 } from "../../services/tauriApi";
 import {
   Button,
-  Card,
   ConfirmDialog,
   Select,
   Slider,
 } from "../../components/ui";
-import { PageHeader, SectionHeader } from "../../components/layout";
+import { TopBarContentContext } from "../../components/layout/TopBarContentContext";
 import { describeSettingsError, settingsEqual } from "./settingsFormatters";
+import "./settings.css";
 
 export interface SettingsViewProps {
   settings: AppSettings;
@@ -35,25 +37,63 @@ function ChoiceButton<T extends string>({
   selected,
   label,
   onChange,
+  icon,
 }: {
   value: T;
   selected: boolean;
   label: string;
   onChange: (value: T) => void;
+  icon?: ReactNode;
 }) {
   return (
     <button
       type="button"
       aria-pressed={selected}
-      className={`rounded-lg border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent ${
-        selected
-          ? "border-luna-accent bg-luna-accent-soft text-luna-text"
-          : "border-luna-border bg-luna-surface text-luna-muted hover:border-luna-accent"
-      }`}
+      className="lp-settings-choice"
       onClick={() => onChange(value)}
     >
-      {label}
+      {icon}{label}
     </button>
+  );
+}
+
+function ThemeChoice({ theme, selected, onChange }: {
+  theme: Theme;
+  selected: boolean;
+  onChange: (theme: Theme) => void;
+}) {
+  const label = theme === "system" ? "System" : theme === "light" ? "Light" : "Dark";
+  const Icon = theme === "system" ? Monitor : theme === "light" ? Sun : Moon;
+  return (
+    <button type="button" aria-pressed={selected} aria-label={label}
+      className="lp-settings-theme" onClick={() => onChange(theme)}>
+      <span className={`lp-settings-theme-preview lp-settings-theme-preview-${theme}`} aria-hidden="true">
+        <span className="lp-settings-preview-rail"><span /><span /><span /></span>
+        <span className="lp-settings-preview-content"><span /><span /><span /></span>
+      </span>
+      <span className="lp-settings-theme-label"><Icon size={15} aria-hidden="true" />{label}
+        <span className="lp-settings-theme-check" aria-hidden="true">{selected && <Check size={12} />}</span>
+      </span>
+    </button>
+  );
+}
+
+function SettingsSection({ id, title, description, icon, children }: {
+  id: string;
+  title: string;
+  description: string;
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="lp-settings-section" aria-labelledby={id}>
+      <div className="lp-settings-section-heading">
+        <span className="lp-settings-section-icon" aria-hidden="true">{icon}</span>
+        <h2 id={id}>{title}</h2>
+        <p>{description}</p>
+      </div>
+      <div className="lp-settings-section-content">{children}</div>
+    </section>
   );
 }
 
@@ -89,6 +129,7 @@ export function SettingsView({
   onNavigate,
   onHistoryCleared,
 }: SettingsViewProps) {
+  const topBarContent = useContext(TopBarContentContext);
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [confirmed, setConfirmed] = useState<AppSettings>(settings);
   const [isSaving, setIsSaving] = useState(false);
@@ -120,11 +161,15 @@ export function SettingsView({
         ...draftRef.current,
         lastFolder: settings.lastFolder,
         lastOpenedMedia: settings.lastOpenedMedia,
+        libraryBrowseMode: settings.libraryBrowseMode,
+        equalizerGains: settings.equalizerGains,
       };
       const nextConfirmed = {
         ...confirmedRef.current,
         lastFolder: settings.lastFolder,
         lastOpenedMedia: settings.lastOpenedMedia,
+        libraryBrowseMode: settings.libraryBrowseMode,
+        equalizerGains: settings.equalizerGains,
       };
       draftRef.current = nextDraft;
       confirmedRef.current = nextConfirmed;
@@ -229,40 +274,31 @@ export function SettingsView({
     }
   };
 
+  const pageHeader = (
+    <div className="lp-settings-header">
+      <div className="lp-settings-title">
+        <h1>Settings</h1>
+        <p>Appearance, library, and local data.</p>
+      </div>
+      <div className="lp-settings-save">
+        <span className="lp-settings-save-status" data-dirty={isDirty || undefined} role="status" aria-live="polite">
+          {isDirty ? <span className="lp-settings-unsaved-dot" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
+          {isSaving ? "Saving…" : isDirty ? "Unsaved changes" : lastSavedAt || statusMessage ? "Saved" : "All changes saved"}
+        </span>
+        <Button type="button" variant="primary" className="lp-settings-save-button" loading={isSaving}
+          disabled={!isDirty || isSaving} onClick={() => void handleSave()}>
+          {isSaving ? "Saving…" : "Save changes"}
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
-    <main className="space-y-6" aria-label="Settings">
-      <PageHeader
-        title="Settings"
-        description="Tune the library to your screen and keep your local preferences under your control."
-        actions={
-          <div className="flex items-center gap-3">
-            <span
-              className="text-sm text-luna-muted"
-              role="status"
-              aria-live="polite"
-            >
-              {isSaving
-                ? "Saving…"
-                : isDirty
-                ? "Unsaved changes"
-                : lastSavedAt || statusMessage
-                ? "Saved"
-                : "Saved values"}
-            </span>
-            <Button
-              type="button"
-              variant="primary"
-              disabled={!isDirty || isSaving}
-              onClick={() => void handleSave()}
-            >
-              {isSaving ? "Saving…" : "Save changes"}
-            </Button>
-          </div>
-        }
-      />
+    <section className="lp-settings" aria-label="Settings preferences">
+      {topBarContent ? createPortal(pageHeader, topBarContent) : <header className="lp-settings-local-header">{pageHeader}</header>}
       {(saveError || statusMessage) && (
         <div
-          className={`rounded-lg border p-4 text-sm ${
+          className={`lp-settings-notice rounded-lg border p-4 text-sm ${
             saveError
               ? "border-luna-danger/30 bg-luna-danger/5"
               : "border-luna-success/30 bg-luna-success/5"
@@ -274,54 +310,41 @@ export function SettingsView({
         </div>
       )}
 
-      <div className="space-y-5">
-          <Card className="space-y-5 p-5">
-            <SectionHeader title="Appearance" />
-            <fieldset className="space-y-3">
-              <legend className="text-sm font-medium">Theme</legend>
-              <div className="grid gap-2 sm:grid-cols-3">
-                <ChoiceButton
-                  value="system"
-                  selected={draft.theme === "system"}
-                  label="System"
-                  onChange={(value) => updateDraft("theme", value)}
-                />
-                <ChoiceButton
-                  value="light"
-                  selected={draft.theme === "light"}
-                  label="Light"
-                  onChange={(value) => updateDraft("theme", value)}
-                />
-                <ChoiceButton
-                  value="dark"
-                  selected={draft.theme === "dark"}
-                  label="Dark"
-                  onChange={(value) => updateDraft("theme", value)}
-                />
+      <div className="lp-settings-sections">
+          <SettingsSection id="settings-appearance" title="Appearance" icon={<Palette size={18} />}
+            description="Choose a look that feels right for you.">
+            <fieldset className="lp-settings-field">
+              <legend>Theme</legend>
+              <div className="lp-settings-themes">
+                {(["system", "light", "dark"] as const).map((theme) => (
+                  <ThemeChoice key={theme} theme={theme} selected={draft.theme === theme}
+                    onChange={(value) => updateDraft("theme", value)} />
+                ))}
               </div>
-              <p className="text-xs text-luna-muted">
-                Theme preview is applied by the composition layer and is saved
-                when you choose Save changes.
+              <p className="lp-settings-hint">
+                Preview a theme, then save your choice. System follows your device's appearance.
               </p>
             </fieldset>
-          </Card>
+          </SettingsSection>
 
-          <Card className="space-y-5 p-5">
-            <SectionHeader title="Library" />
-            <div className="grid gap-5 lg:grid-cols-2">
-              <fieldset className="space-y-3">
-                <legend className="text-sm font-medium">Default view</legend>
-                <div className="grid grid-cols-2 gap-2">
+          <SettingsSection id="settings-library" title="Library" icon={<Grid2X2 size={18} />}
+            description="Make your video collection easier to browse.">
+            <div className="lp-settings-library-grid">
+              <fieldset className="lp-settings-field">
+                <legend>Default view</legend>
+                <div className="lp-settings-segmented">
                   <ChoiceButton
                     value="grid"
                     selected={draft.viewMode === "grid"}
                     label="Grid"
+                    icon={<Grid2X2 size={15} aria-hidden="true" />}
                     onChange={(value) => updateDraft("viewMode", value)}
                   />
                   <ChoiceButton
                     value="list"
                     selected={draft.viewMode === "list"}
                     label="List"
+                    icon={<List size={15} aria-hidden="true" />}
                     onChange={(value) => updateDraft("viewMode", value)}
                   />
                 </div>
@@ -339,26 +362,28 @@ export function SettingsView({
                 onChange={(value) => updateDraft("density", value)}
               />
 
-              <Slider
-                id="settings-thumbnail-size"
-                className="lg:col-span-2"
-                label="Thumbnail size"
-                valueLabel={`${draft.thumbnailSize}px`}
-                min={120}
-                max={360}
-                step={10}
-                value={draft.thumbnailSize}
-                hint="Applies to grid thumbnails when the library view supports them."
-                onChange={(event) =>
-                  updateDraft(
-                    "thumbnailSize",
-                    Number(event.currentTarget.value),
-                  )}
-              />
+              <div className="lp-settings-thumbnail-field">
+                <Slider
+                  id="settings-thumbnail-size"
+                  className="lp-settings-range"
+                  label="Thumbnail size"
+                  valueLabel={<span className="lp-settings-value">{draft.thumbnailSize}<span>px</span></span>}
+                  min={120}
+                  max={360}
+                  step={10}
+                  value={draft.thumbnailSize}
+                  hint="Adjust the size of video thumbnails in grid view."
+                  onChange={(event) =>
+                    updateDraft(
+                      "thumbnailSize",
+                      Number(event.currentTarget.value),
+                    )}
+                />
+              </div>
 
               <SettingSelect<SortField>
                 id="settings-sort-field"
-                label="Default sort field"
+                label="Sort by"
                 value={draft.sortField}
                 options={[
                   { value: "name", label: "Name" },
@@ -381,35 +406,41 @@ export function SettingsView({
                 onChange={(value) => updateDraft("sortDirection", value)}
               />
             </div>
-          </Card>
+          </SettingsSection>
 
-          <Card className="space-y-5 p-5">
-            <SectionHeader title="Privacy and history" />
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="max-w-2xl text-sm text-luna-muted">
+          <SettingsSection id="settings-privacy" title="Privacy and history" icon={<ShieldCheck size={18} />}
+            description="Your collection stays on your device.">
+            <div className="lp-settings-privacy">
+              <span className="lp-settings-local-badge"><LockKeyhole size={13} aria-hidden="true" /> Stored locally</span>
+              <p>
                 Luna keeps preferences, playback positions, and history locally
-                on this device. Nothing in this screen sends your library to a
+                on this device. Nothing in this app sends your library to a
                 server.
               </p>
-              <Button
-                type="button"
-                variant="danger"
-                onClick={() => setIsClearDialogOpen(true)}
-                disabled={isClearingHistory}
-              >
-                Clear history
-              </Button>
+              <div className="lp-settings-history-row">
+                <div><h3>Playback history</h3><p>Remove watch history and saved playback positions.</p></div>
+                <Button
+                  type="button"
+                  variant="danger"
+                  className="lp-settings-clear-button"
+                  onClick={() => setIsClearDialogOpen(true)}
+                  disabled={isClearingHistory}
+                >
+                  <Trash2 size={14} aria-hidden="true" /> Clear history
+                </Button>
+              </div>
             </div>
-          </Card>
+          </SettingsSection>
         </div>
 
       {onNavigate && (
         <Button
           type="button"
           variant="ghost"
+          className="lp-settings-back"
           onClick={() => onNavigate("library")}
         >
-          Back to library
+          <ArrowLeft size={15} aria-hidden="true" /> Back to library
         </Button>
       )}
 
@@ -428,6 +459,6 @@ export function SettingsView({
           }
         }}
       />
-    </main>
+    </section>
   );
 }

@@ -7,12 +7,14 @@
 
 use super::engine::{PlaybackBackendFactory, PlaybackEngine};
 use super::runtime::NativeRuntimeLocator;
+use super::subtitles::{self, SubtitleFile};
 use super::surface::{NativeSurfaceTarget, VideoSizingMode};
 use super::types::{
     idle_snapshot, loaded_snapshot, no_media_error, validate_media_file, CommandErrorCode,
     MediaReference, PlaybackError, PlaybackEventType, PlaybackSnapshot, PlaybackStatus,
     PlaybackTrack, PlaybackTrackKind,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::time::Duration;
@@ -53,6 +55,8 @@ pub struct MpvBackend {
     path: Option<String>,
     gpu_validated: bool,
     equalizer_active: bool,
+    subtitle_preference: String,
+    external_subtitles: HashMap<PathBuf, SubtitleFile>,
     logger: Option<crate::diagnostics::DiagnosticLogger>,
     open_started: Option<Instant>,
     #[cfg(windows)]
@@ -80,6 +84,8 @@ impl MpvBackend {
             path: None,
             gpu_validated: false,
             equalizer_active: false,
+            subtitle_preference: "auto".into(),
+            external_subtitles: HashMap::new(),
             logger: None,
             open_started: None,
             #[cfg(windows)]
@@ -185,10 +191,14 @@ impl PlaybackEngine for MpvBackend {
                 runtime.set_option(handle, "demuxer-thread", "yes")?;
                 runtime.set_option(handle, "wid", &self.surface.child.to_string())?;
                 runtime.set_option(handle, "pause", "yes")?;
+                runtime.set_option(handle, "volume-max", &super::engine::MAX_VOLUME.to_string())?;
                 runtime.set_option(handle, "keep-open", "yes")?;
                 runtime.set_option(handle, "idle", "yes")?;
                 runtime.set_option(handle, "force-window", "yes")?;
                 runtime.set_option(handle, "config", "no")?;
+                runtime.set_option(handle, "sub-auto", "exact")?;
+                runtime.set_option(handle, "sub-auto-exts", subtitles::EXTENSIONS)?;
+                runtime.set_option(handle, "sub-file-paths", "")?;
                 runtime.set_option(handle, "resume-playback", "no")?;
                 runtime.set_option(handle, "osc", "no")?;
                 runtime.set_option(handle, "input-default-bindings", "no")?;
@@ -219,6 +229,8 @@ impl PlaybackEngine for MpvBackend {
 
     fn open_at(&mut self, media: &MediaReference, position_ms: u64) -> Result<(), PlaybackError> {
         let _ = validate_media_file(media)?;
+        self.external_subtitles.clear();
+        self.subtitle_preference = "auto".into();
         self.path = Some(media.canonical_path.clone());
         #[cfg(not(windows))]
         {
@@ -236,6 +248,9 @@ impl PlaybackEngine for MpvBackend {
             let runtime = self.runtime.as_ref().unwrap();
             let handle = self.handle.unwrap();
             runtime
+                .set_property(handle, "sid", "auto")
+                .map_err(|message| self.error(message))?;
+            runtime
                 .set_property(handle, "pause", "yes")
                 .map_err(|message| self.error(message))?;
             // Set before loadfile, and reset for every file. This avoids a
@@ -247,6 +262,14 @@ impl PlaybackEngine for MpvBackend {
                 .load_file(handle, &media.canonical_path)
                 .map_err(|message| self.error(message))?;
             Self::wait_for_file_loaded(runtime, handle).map_err(|message| self.error(message))?;
+            let actual_path = runtime
+                .property_string(handle, "path")
+                .ok_or_else(|| self.error("libmpv did not report the opened file."))?;
+            let requested_file = std::fs::canonicalize(&media.canonical_path)
+                .map_err(|_| self.error("The requested video is no longer available."))?;
+            if std::fs::canonicalize(&actual_path).ok().as_ref() != Some(&requested_file) {
+                return Err(self.error("libmpv opened a different video than the selected file."));
+            }
             self.log_timing("file_load_ms", load_started);
             self.snapshot = loaded_snapshot(media);
             self.snapshot.position_ms = position_ms;
@@ -255,8 +278,18 @@ impl PlaybackEngine for MpvBackend {
             self.gpu_validated = false;
             // Ignore clicks from a previous file or while this file loaded.
             super::surface::take_clicks(self.surface.child);
+            super::surface::clear_wheel(self.surface.child);
             self.refresh_state()?;
             self.refresh_tracks();
+            for path in self
+                .external_subtitle_paths()
+                .into_iter()
+                .map(|(_, path)| path)
+            {
+                if let Ok(file) = subtitles::validate(&path) {
+                    self.external_subtitles.insert(path, file);
+                }
+            }
             Ok(())
         }
     }
@@ -393,6 +426,15 @@ impl PlaybackEngine for MpvBackend {
 
     fn select_subtitle_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError> {
         self.require_media()?;
+        if id.is_some_and(|id| {
+            !self
+                .snapshot
+                .subtitle_tracks
+                .iter()
+                .any(|track| track.id == id)
+        }) {
+            return Err(self.error("This subtitle track is no longer available."));
+        }
         #[cfg(windows)]
         self.set_property(
             "sid",
@@ -400,8 +442,104 @@ impl PlaybackEngine for MpvBackend {
                 .as_str(),
         )?;
         self.snapshot.subtitle_track = id;
+        self.subtitle_preference = id.map_or_else(|| "no".into(), |id| id.to_string());
         self.refresh_tracks();
         Ok(())
+    }
+
+    fn set_subtitle_automatic(&mut self) -> Result<(), PlaybackError> {
+        self.require_media()?;
+        #[cfg(windows)]
+        self.set_property("sid", "auto")?;
+        self.subtitle_preference = "auto".into();
+        self.refresh_tracks();
+        Ok(())
+    }
+
+    fn load_subtitle(&mut self, path: &str) -> Result<(), PlaybackError> {
+        self.require_media()?;
+        let file = subtitles::validate(std::path::Path::new(path))?;
+        #[cfg(not(windows))]
+        {
+            let _ = file;
+            return Err(self.error("Native subtitles require Windows."));
+        }
+        #[cfg(windows)]
+        {
+            let existing = self
+                .external_subtitle_paths()
+                .into_iter()
+                .find(|(_, path)| path == &file.path)
+                .map(|(id, _)| id);
+            if let Some(id) = existing {
+                if self.external_subtitles.get(&file.path) == Some(&file) {
+                    return self.select_subtitle_track(Some(id));
+                }
+            }
+            let previous_preference = self.subtitle_preference.clone();
+            let previous_ids: Vec<_> = self
+                .snapshot
+                .subtitle_tracks
+                .iter()
+                .map(|track| track.id)
+                .collect();
+            let path = file.path.to_string_lossy();
+            let title = file.path.file_name().unwrap_or_default().to_string_lossy();
+            let runtime = self
+                .runtime
+                .as_ref()
+                .ok_or_else(|| self.error("libmpv is not initialized."))?;
+            let handle = self.handle.unwrap();
+            let added = runtime.run_command(handle, &["sub-add", &path, "select", &title]);
+            self.refresh_tracks();
+            let new_id = self
+                .external_subtitle_paths()
+                .into_iter()
+                .find(|(id, path)| path == &file.path && !previous_ids.contains(id))
+                .map(|(id, _)| id);
+            let result = added.and_then(|()| {
+                new_id.ok_or_else(|| "The subtitle file did not produce a track.".into())
+            });
+            match result {
+                Ok(id) => {
+                    // Load the replacement before removing the old track, so a failed
+                    // reload can leave the previous selection and cues intact.
+                    if let Some(old_id) = existing {
+                        if let Err(message) = self
+                            .runtime
+                            .as_ref()
+                            .unwrap()
+                            .run_command(handle, &["sub-remove", &old_id.to_string()])
+                        {
+                            let _ = self
+                                .runtime
+                                .as_ref()
+                                .unwrap()
+                                .run_command(handle, &["sub-remove", &id.to_string()]);
+                            let _ = self.set_property("sid", &previous_preference);
+                            self.refresh_tracks();
+                            return Err(self.error(message));
+                        }
+                    }
+                    self.subtitle_preference = id.to_string();
+                    self.external_subtitles.insert(file.path.clone(), file);
+                    self.refresh_tracks();
+                    Ok(())
+                }
+                Err(message) => {
+                    if let Some(id) = new_id {
+                        let _ = self
+                            .runtime
+                            .as_ref()
+                            .unwrap()
+                            .run_command(handle, &["sub-remove", &id.to_string()]);
+                    }
+                    let _ = self.set_property("sid", &previous_preference);
+                    self.refresh_tracks();
+                    Err(self.error(message))
+                }
+            }
+        }
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<(), PlaybackError> {
@@ -556,6 +694,8 @@ impl PlaybackEngine for MpvBackend {
         }
         self.snapshot = idle_snapshot();
         self.path = None;
+        self.external_subtitles.clear();
+        self.subtitle_preference = "auto".into();
         self.open_started = None;
         self.gpu_validated = false;
         Ok(())
@@ -567,6 +707,8 @@ impl PlaybackEngine for MpvBackend {
             runtime.terminate(handle);
         }
         self.equalizer_active = false;
+        self.external_subtitles.clear();
+        self.subtitle_preference = "auto".into();
         if self.surface.child != 0 {
             super::surface::hide(self.surface.child);
         }
@@ -581,6 +723,36 @@ impl PlaybackEngine for MpvBackend {
 
 #[cfg(windows)]
 impl MpvBackend {
+    fn external_subtitle_paths(&self) -> Vec<(i32, PathBuf)> {
+        let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) else {
+            return vec![];
+        };
+        let count = runtime
+            .property_string(handle, "track-list/count")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(64);
+        (0..count)
+            .filter_map(|index| {
+                let prefix = format!("track-list/{index}");
+                if runtime
+                    .property_string(handle, &format!("{prefix}/type"))
+                    .as_deref()
+                    != Some("sub")
+                {
+                    return None;
+                }
+                let path =
+                    runtime.property_string(handle, &format!("{prefix}/external-filename"))?;
+                let id = runtime
+                    .property_string(handle, &format!("{prefix}/id"))?
+                    .parse()
+                    .ok()?;
+                Some((id, std::fs::canonicalize(path).ok()?))
+            })
+            .collect()
+    }
+
     fn wait_for_file_loaded(runtime: &MpvRuntime, handle: MpvHandle) -> Result<(), String> {
         const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
         let deadline = Instant::now() + OPEN_TIMEOUT;
@@ -636,7 +808,8 @@ impl MpvBackend {
         }
         if let Some(value) = runtime.property_f64(handle, "volume") {
             if value.is_finite() {
-                self.snapshot.volume = value.clamp(0.0, 100.0) as f32;
+                self.snapshot.volume =
+                    value.clamp(0.0, f64::from(super::engine::MAX_VOLUME)) as f32;
             }
         }
         if let Some(value) = runtime.property_f64(handle, "speed") {
@@ -689,7 +862,7 @@ impl MpvBackend {
             if id <= 0 {
                 continue;
             }
-            let label = runtime
+            let mut label = runtime
                 .property_string(handle, &format!("{prefix}/title"))
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| format!("Track {id}"));
@@ -703,6 +876,20 @@ impl MpvBackend {
                 .property_string(handle, &format!("{prefix}/external"))
                 .as_deref()
                 == Some("yes");
+            if external {
+                if let Some(path) =
+                    runtime.property_string(handle, &format!("{prefix}/external-filename"))
+                {
+                    if let Some(filename) = std::path::Path::new(&path).file_name() {
+                        let filename = filename.to_string_lossy();
+                        label = if label == format!("Track {id}") || label == filename {
+                            filename.into_owned()
+                        } else {
+                            format!("{label} · {filename}")
+                        };
+                    }
+                }
+            }
             let track = PlaybackTrack {
                 id,
                 kind: if kind == "audio" {
@@ -1026,49 +1213,284 @@ use std::os::windows::ffi::OsStrExt;
 #[cfg(all(test, windows))]
 mod startup_tests {
     use super::*;
-    use std::os::windows::process::CommandExt;
+    use std::io::Write;
+
+    #[test]
+    #[ignore = "requires approved Windows libmpv; writes subtitle screenshot evidence"]
+    fn real_runtime_subtitle_loading_and_selection() {
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/release/resources");
+        let dll = NativeRuntimeLocator::new(Some(resources))
+            .libmpv_path()
+            .unwrap();
+        use sha2::Digest;
+        eprintln!(
+            "libmpv_sha256={:x}",
+            sha2::Sha256::digest(std::fs::read(&dll).unwrap())
+        );
+        let root = std::env::temp_dir().join(format!("luna-subtitles-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let video = root.join("Movie.mkv");
+        // libmpv sniffs this synthetic Y4M stream; the application-facing path
+        // uses a supported video extension and needs no external media corpus.
+        {
+            let mut output = std::io::BufWriter::new(std::fs::File::create(&video).unwrap());
+            output
+                .write_all(b"YUV4MPEG2 W640 H360 F24:1 Ip A1:1 C420jpeg\n")
+                .unwrap();
+            let mut frame = vec![32; 640 * 360];
+            frame.extend(vec![128; 320 * 180 * 2]);
+            for _ in 0..120 {
+                output.write_all(b"FRAME\n").unwrap();
+                output.write_all(&frame).unwrap();
+            }
+        }
+        let srt = "1\n00:00:00,000 --> 00:00:04,500\nAUTOMATIC SUBTITLE\n";
+        std::fs::write(root.join("Movie.en.srt"), srt).unwrap();
+        std::fs::write(root.join("Movie 2.srt"), srt).unwrap();
+        let runtime = MpvRuntime::load(&dll).unwrap();
+        let handle = runtime.create().unwrap();
+        for (key, value) in [
+            ("config", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("pause", "yes"),
+            ("idle", "yes"),
+            ("keep-open", "yes"),
+            ("terminal", "no"),
+            ("sub-auto", "exact"),
+            ("sub-auto-exts", subtitles::EXTENSIONS),
+            ("sub-file-paths", ""),
+        ] {
+            runtime.set_option(handle, key, value).unwrap();
+        }
+        runtime.initialize(handle).unwrap();
+        let mut backend = MpvBackend::new();
+        backend.runtime = Some(runtime);
+        backend.handle = Some(handle);
+        let reference = MediaReference {
+            id: "subtitle-native".into(),
+            canonical_path: video.to_string_lossy().into_owned(),
+            size_bytes: std::fs::metadata(&video).unwrap().len(),
+            modified_at: "test".into(),
+        };
+        backend.open_at(&reference, 1_000).unwrap();
+        assert_eq!(
+            backend.state().subtitle_tracks.len(),
+            1,
+            "Exact discovery must exclude Movie 2.srt"
+        );
+        assert!(
+            backend.state().subtitle_track.is_some(),
+            "Automatic must select the matched file"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while backend.runtime.as_ref().unwrap().wait_event(handle, 0.05)
+            != Some(MPV_EVENT_PLAYBACK_RESTART)
+        {
+            assert!(Instant::now() < deadline, "No initial decoded frame");
+        }
+        let evidence =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../artifacts/subtitle-validation");
+        std::fs::create_dir_all(&evidence).unwrap();
+        let capture = |backend: &MpvBackend, name: &str| {
+            let path = evidence.join(format!("{name}.png"));
+            backend
+                .runtime
+                .as_ref()
+                .unwrap()
+                .run_command(
+                    handle,
+                    &["screenshot-to-file", &path.to_string_lossy(), "subtitles"],
+                )
+                .unwrap();
+            assert!(path.is_file());
+        };
+        capture(&backend, "automatic");
+        backend.select_subtitle_track(None).unwrap();
+        assert_eq!(backend.state().subtitle_track, None);
+        capture(&backend, "off");
+        backend.set_subtitle_automatic().unwrap();
+        assert!(backend.state().subtitle_track.is_some());
+        backend.set_volume(80.0).unwrap();
+        backend.set_speed(1.5).unwrap();
+        let ass = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,30,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,20,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:04.50,Default,,0,0,0,,MANUAL ASS SUBTITLE\n";
+        let ssa = "[Script Info]\nScriptType: v4.00\n[V4 Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding\nStyle: Default,Arial,30,16777215,65535,65535,0,0,0,1,2,0,2,10,10,20,0,1\n[Events]\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: Marked=0,0:00:00.00,0:00:04.50,Default,,0,0,0,,MANUAL SSA SUBTITLE\n";
+        for (extension, text) in [
+            ("SRT", srt),
+            ("ass", ass),
+            ("ssa", ssa),
+            (
+                "vtt",
+                "WEBVTT\n\n00:00:00.000 --> 00:00:04.500\nMANUAL VTT SUBTITLE\n",
+            ),
+        ] {
+            let path = root.join(format!("手動 captions.{extension}"));
+            std::fs::write(&path, text).unwrap();
+            let before = backend.state();
+            backend.load_subtitle(&path.to_string_lossy()).unwrap();
+            assert_eq!(
+                backend.state().subtitle_tracks.len(),
+                before.subtitle_tracks.len() + 1
+            );
+            assert_eq!(backend.state().position_ms, before.position_ms);
+            assert_eq!(backend.state().status, before.status);
+            assert_eq!(backend.state().volume, before.volume);
+            assert_eq!(backend.state().speed, before.speed);
+            let selected = backend.state().subtitle_track;
+            backend.load_subtitle(&path.to_string_lossy()).unwrap();
+            assert_eq!(backend.state().subtitle_track, selected);
+            assert_eq!(
+                backend.state().subtitle_tracks.len(),
+                before.subtitle_tracks.len() + 1
+            );
+            capture(&backend, &format!("manual-{extension}"));
+            std::fs::write(&path, text.replace("SUBTITLE", "UPDATED SUBTITLE")).unwrap();
+            backend.load_subtitle(&path.to_string_lossy()).unwrap();
+            assert_eq!(
+                backend.state().subtitle_tracks.len(),
+                before.subtitle_tracks.len() + 1
+            );
+            let preserved = backend.state().subtitle_track;
+            assert!(backend
+                .load_subtitle(&root.join("missing.srt").to_string_lossy())
+                .is_err());
+            assert_eq!(backend.state().subtitle_track, preserved);
+        }
+        std::fs::write(root.join("broken.srt"), "not subtitle data").unwrap();
+        let preserved = backend.state().subtitle_track;
+        assert!(backend
+            .load_subtitle(&root.join("broken.srt").to_string_lossy())
+            .is_err());
+        assert_eq!(backend.state().subtitle_track, preserved);
+        backend.seek(2_000).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while backend.runtime.as_ref().unwrap().wait_event(handle, 0.05)
+            != Some(MPV_EVENT_PLAYBACK_RESTART)
+        {
+            assert!(Instant::now() < deadline, "No frame after seeking");
+        }
+        capture(&backend, "after-seek");
+        backend.select_subtitle_track(None).unwrap();
+        backend.open_at(&reference, 0).unwrap();
+        assert_eq!(backend.state().subtitle_tracks.len(), 1);
+        assert!(
+            backend.state().subtitle_track.is_some(),
+            "Reopen must reset Off to Automatic"
+        );
+        backend.close().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        eprintln!("subtitle evidence: {}", evidence.display());
+    }
+
+    /// Measures decoded samples, without changing any speaker/system volume.
+    #[test]
+    #[ignore = "requires bundled Windows libmpv with PCM output"]
+    fn real_runtime_software_volume_amplifies_pcm_up_to_200_percent() {
+        let root = std::env::temp_dir().join(format!("luna-gain-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("quiet.wav");
+        let samples: Vec<i16> = (0..48_000)
+            .map(|i| ((i as f64 * std::f64::consts::TAU / 48.0).sin() * 1000.0).round() as i16)
+            .collect();
+        let size = (samples.len() * 2) as u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + size).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(48_000u32.to_le_bytes());
+        wav.extend(96_000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(size.to_le_bytes());
+        for sample in samples {
+            wav.extend(sample.to_le_bytes());
+        }
+        std::fs::write(&input, wav).unwrap();
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let dll = NativeRuntimeLocator::new(Some(resources))
+            .libmpv_path()
+            .unwrap();
+        for volume in [0, 50, 100, 160, 200] {
+            let runtime = MpvRuntime::load(&dll).unwrap();
+            let output = root.join(format!("volume-{volume}.pcm"));
+            let handle = runtime.create().unwrap();
+            let result = (|| -> Result<(), String> {
+                for (key, value) in [
+                    ("config", "no"),
+                    ("vo", "null"),
+                    ("ao", "pcm"),
+                    ("ao-pcm-waveheader", "no"),
+                    ("audio-format", "s16"),
+                    ("audio-channels", "mono"),
+                    ("pause", "yes"),
+                    ("idle", "yes"),
+                    ("terminal", "no"),
+                    ("volume-max", "200"),
+                ] {
+                    runtime.set_option(handle, key, value)?;
+                }
+                runtime.set_option(handle, "ao-pcm-file", &output.to_string_lossy())?;
+                runtime.initialize(handle)?;
+                runtime.load_file(handle, &input.to_string_lossy())?;
+                MpvBackend::wait_for_file_loaded(&runtime, handle)?;
+                runtime.set_property(handle, "volume", &volume.to_string())?;
+                assert_eq!(runtime.property_f64(handle, "volume"), Some(volume as f64));
+                runtime.set_property(handle, "pause", "no")?;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    if runtime.wait_event(handle, 0.05) == Some(MPV_EVENT_END_FILE) {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("PCM capture did not finish".into());
+                    }
+                }
+                Ok(())
+            })();
+            runtime.terminate(handle);
+            result.unwrap();
+            let pcm = std::fs::read(output).unwrap();
+            assert!(pcm.len() >= 48_000, "No decoded audio samples");
+            let peak = pcm
+                .chunks_exact(2)
+                .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs())
+                .max()
+                .unwrap();
+            let expected = 1000.0 * (volume as f64 / 100.0).powi(3);
+            eprintln!("volume={volume}% decoded_peak={peak} expected={expected:.1}");
+            assert!(
+                (f64::from(peak) - expected).abs() < 5.0,
+                "Unexpected software gain curve"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// Exercises the bundled decoder without opening a desktop window. Run
-    /// explicitly on Windows with the provisioned libmpv and FFmpeg runtimes.
-    /// Set LUNA_TEST_FFMPEG to a full FFmpeg build for fixture generation;
-    /// production core packages intentionally omit the H.264 encoder.
+    /// explicitly on Windows with the provisioned libmpv runtime. Raw Y4M
+    /// fixtures need no external encoders and distinguish same-named files.
     #[test]
-    #[ignore = "requires bundled Windows libmpv and FFmpeg"]
+    #[ignore = "requires bundled Windows libmpv"]
     fn real_runtime_resumes_and_reopens_without_reinitializing() {
         let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
-        let path = std::env::temp_dir().join(format!("luna-startup-{}.mp4", uuid::Uuid::new_v4()));
-        let fixture_ffmpeg = std::env::var_os("LUNA_TEST_FFMPEG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| resources.join("media-tools/ffmpeg.exe"));
-        let output = std::process::Command::new(fixture_ffmpeg)
-            .creation_flags(0x08000000)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=blue:s=160x90:r=24",
-                "-t",
-                "30",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-g",
-                "48",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&path)
-            .output()
-            .expect("FFmpeg must generate the seek fixture");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let root = std::env::temp_dir().join(format!("luna-startup-{}", uuid::Uuid::new_v4()));
+        let paths = [root.join("a/music.y4m"), root.join("b/music.y4m")];
+        for (index, path) in paths.iter().enumerate() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+            file.write_all(b"YUV4MPEG2 W160 H90 F24:1 Ip A1:1 C420jpeg\n")
+                .unwrap();
+            let mut frame = vec![if index == 0 { 41 } else { 81 }; 160 * 90];
+            frame.extend(vec![if index == 0 { 240 } else { 90 }; 80 * 45]);
+            frame.extend(vec![if index == 0 { 110 } else { 240 }; 80 * 45]);
+            for _ in 0..720 {
+                file.write_all(b"FRAME\n").unwrap();
+                file.write_all(&frame).unwrap();
+            }
+        }
         let dll = NativeRuntimeLocator::new(Some(resources))
             .libmpv_path()
             .unwrap();
@@ -1088,12 +1510,19 @@ mod startup_tests {
                 runtime.set_option(handle, key, value)?;
             }
             runtime.initialize(handle)?;
-            for target in [12.0, 0.0, 5.25, 22.0] {
+            for (index, target) in [12.0, 0.0, 5.25, 22.0].into_iter().enumerate() {
+                let path = &paths[index % 2];
                 let started = Instant::now();
                 runtime.set_property(handle, "pause", "yes")?;
                 runtime.set_property(handle, "start", &target.to_string())?;
                 runtime.load_file(handle, &path.to_string_lossy())?;
                 MpvBackend::wait_for_file_loaded(&runtime, handle)?;
+                let actual_path = runtime
+                    .property_string(handle, "path")
+                    .ok_or("No decoder path")?;
+                if std::fs::canonicalize(actual_path).ok() != std::fs::canonicalize(path).ok() {
+                    return Err("The decoder opened the previous file".into());
+                }
                 let deadline = Instant::now() + Duration::from_secs(5);
                 loop {
                     if runtime.wait_event(handle, 0.05) == Some(MPV_EVENT_PLAYBACK_RESTART) {
@@ -1111,6 +1540,23 @@ mod startup_tests {
                         "Requested {target}s but decoder started at {actual}s"
                     ));
                 }
+                if index == 1 {
+                    runtime.run_command(
+                        handle,
+                        &[
+                            "af",
+                            "add",
+                            "@luna-equalizer:lavfi=[equalizer=f=100:t=q:w=1:g=3]",
+                        ],
+                    )?;
+                    runtime.set_property(handle, "time-pos", "0")?;
+                    let active = runtime
+                        .property_string(handle, "path")
+                        .ok_or("No path after Start over")?;
+                    if std::fs::canonicalize(active).ok() != std::fs::canonicalize(path).ok() {
+                        return Err("Start over changed the decoder file".into());
+                    }
+                }
                 eprintln!(
                     "resume_s={target} first_frame_ready_ms={}",
                     started.elapsed().as_millis()
@@ -1123,7 +1569,7 @@ mod startup_tests {
             Ok(())
         })();
         runtime.terminate(handle);
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(root);
         result.unwrap();
     }
 }

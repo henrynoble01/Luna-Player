@@ -1,4 +1,6 @@
-import type { Density, SortDirection, SortField, ViewMode } from "../../types";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { Check } from "lucide-react";
+import type { AppSettings, Density, SortDirection, SortField, ViewMode } from "../../types";
 import { LibraryIcon } from "./libraryIcons";
 
 export interface LibraryToolbarProps {
@@ -16,6 +18,9 @@ export interface LibraryToolbarProps {
   onThumbnailSizeChange: (thumbnailSize: number) => void;
   disabled?: boolean;
   globalLibrary?: boolean;
+  browseMode?: AppSettings["libraryBrowseMode"];
+  onBrowseModeChange?: (mode: AppSettings["libraryBrowseMode"]) => void;
+  browseButtonRef?: RefObject<HTMLButtonElement | null>;
 }
 
 const sortLabels: Record<SortField, string> = {
@@ -42,6 +47,85 @@ function toolbarButtonClass(active = false): string {
   ].join(" ");
 }
 
+function LibraryBrowseMenu({ mode, onChange, disabled, buttonRef }: {
+  mode: AppSettings["libraryBrowseMode"];
+  onChange: (mode: AppSettings["libraryBrowseMode"]) => void;
+  disabled: boolean;
+  buttonRef: RefObject<HTMLButtonElement | null>;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef<(HTMLButtonElement | null)[]>([]);
+  const menuId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    optionsRef.current[mode === "folders" ? 0 : 1]?.focus();
+    const dismiss = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [mode, open]);
+
+  return (
+    <div ref={rootRef} className="relative shrink-0" onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+    }} onKeyDown={(event) => {
+      if (!open) return;
+      if (event.key === "Escape" || event.key === "Tab") {
+        if (event.key === "Escape" || event.shiftKey) event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    }}>
+      <button ref={buttonRef} type="button" className={toolbarButtonClass(open) + " w-9 px-0"}
+        aria-label="Library browsing" title={`Browse library: ${mode === "folders" ? "Folders" : "All videos"}`}
+        aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
+        disabled={disabled} onClick={() => setOpen((current) => !current)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}>
+        <LibraryIcon name={mode === "folders" ? "folder" : "video"} size={18} />
+      </button>
+      {open && (
+        <div id={menuId} role="menu" aria-label="Library browsing options"
+          className="absolute left-0 top-[calc(100%+0.5rem)] z-40 w-44 rounded-xl border border-luna-border bg-luna-surface p-1.5 shadow-xl"
+          onKeyDown={(event) => {
+            const index = optionsRef.current.findIndex((option) => option === document.activeElement);
+            const next = event.key === "ArrowDown" ? (index + 1) % 2
+              : event.key === "ArrowUp" ? (index - 1 + 2) % 2
+              : event.key === "Home" ? 0 : event.key === "End" ? 1 : null;
+            if (next !== null) {
+              event.preventDefault();
+              event.stopPropagation();
+              optionsRef.current[next]?.focus();
+            }
+          }}>
+          {(["folders", "all"] as const).map((value, index) => (
+            <button key={value} ref={(element) => { optionsRef.current[index] = element; }}
+              type="button" role="menuitemradio" aria-checked={mode === value} tabIndex={-1}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-luna-text hover:bg-luna-surface-hover focus:bg-luna-surface-hover focus:outline-none"
+              onClick={() => {
+                setOpen(false);
+                buttonRef.current?.focus();
+                onChange(value);
+              }}>
+              <LibraryIcon name={value === "folders" ? "folder" : "video"} size={16} />
+              <span className="flex-1">{value === "folders" ? "Folders" : "All videos"}</span>
+              {mode === value && <Check size={14} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function LibraryToolbar({
   query,
   onQueryChange,
@@ -57,13 +141,21 @@ export function LibraryToolbar({
   onThumbnailSizeChange,
   disabled = false,
   globalLibrary = false,
+  browseMode = "folders",
+  onBrowseModeChange,
+  browseButtonRef,
 }: LibraryToolbarProps) {
+  const localBrowseButtonRef = useRef<HTMLButtonElement>(null);
   const searchLabel = globalLibrary
     ? "Search folders and videos"
     : "Search this folder";
 
   return (
     <div className='flex shrink-0 flex-wrap items-center gap-2 rounded-2xl border border-luna-border bg-luna-surface p-2.5'>
+      {globalLibrary && onBrowseModeChange && (
+        <LibraryBrowseMenu mode={browseMode} onChange={onBrowseModeChange} disabled={disabled}
+          buttonRef={browseButtonRef ?? localBrowseButtonRef} />
+      )}
       <label className='relative min-w-48 flex-1 sm:max-w-md'>
         <span className='sr-only'>{searchLabel}</span>
         <LibraryIcon

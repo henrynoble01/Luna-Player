@@ -1,6 +1,7 @@
 import { getPreferences } from "../services/tauriApi";
 import type { AppSettings } from "../types";
+import { DEFAULT_SETTINGS } from "./appConstants";
 
 export async function loadAppSettings(): Promise<AppSettings> {
-  return getPreferences();
+  return { ...DEFAULT_SETTINGS, ...await getPreferences() };
 }

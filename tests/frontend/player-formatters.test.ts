@@ -38,7 +38,9 @@ describe("player playback contracts", () => {
   });
 
   it("clamps controls and formats time predictably", () => {
-    expect(clampVolume(140)).toBe(100);
+    expect(clampVolume(140)).toBe(140);
+    expect(clampVolume(250)).toBe(200);
+    expect(clampVolume(Number.NaN)).toBe(0);
     expect(clampVolume(-1)).toBe(0);
     expect(clampSpeed(4)).toBe(4);
     expect(clampSpeed(0.25)).toBe(0.25);

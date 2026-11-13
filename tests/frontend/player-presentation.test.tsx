@@ -15,7 +15,7 @@ it("opens volume without muting, places the icon and percentage beside the slide
   expect(onToggleMute).not.toHaveBeenCalled();
   const group = screen.getByRole("group", { name: "Volume adjustment" });
   expect(group.children[0]).toBe(within(group).getByRole("button", { name: "Mute audio" }));
-  expect(group.children[1]).toBe(within(group).getByRole("slider"));
+  expect(group.children[1]).toContainElement(within(group).getByRole("slider"));
   expect(group.children[2]).toHaveTextContent("59%");
   fireEvent.change(within(group).getByRole("slider"), { target: { value: "35" } });
   expect(onVolumeChange).toHaveBeenCalledWith(35);

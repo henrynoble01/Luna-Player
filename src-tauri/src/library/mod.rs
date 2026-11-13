@@ -19,6 +19,6 @@ mod watch;
 pub(crate) use global_scan::{probe_indexed_video, LibraryScanState};
 pub use metadata::{read_media_metadata_with_probe, FfprobeMediaProbe};
 pub use models::{DirectoryOptions, MediaItem};
+pub(crate) use recycle::recycle_media;
 pub(crate) use scanner::{directory_fingerprint, scan_directory_with_probe};
 pub(crate) use watch::DirectoryWatchers;
-pub(crate) use recycle::recycle_media;

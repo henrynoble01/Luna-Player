@@ -4,7 +4,7 @@ use crate::contracts::CommandError;
 
 use super::database_error;
 
-pub(crate) const CURRENT_VERSION: u32 = 3;
+pub(crate) const CURRENT_VERSION: u32 = 6;
 
 pub(crate) struct Migration {
     pub(crate) version: u32,
@@ -23,6 +23,18 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 3,
         sql: include_str!("migrations/0003_library_probe_cache.sql"),
+    },
+    Migration {
+        version: 4,
+        sql: include_str!("migrations/0004_library_browse_mode.sql"),
+    },
+    Migration {
+        version: 5,
+        sql: include_str!("migrations/0005_equalizer_preferences.sql"),
+    },
+    Migration {
+        version: 6,
+        sql: include_str!("migrations/0006_playback_audio_preferences.sql"),
     },
 ];
 
@@ -107,6 +119,63 @@ mod tests {
     use rusqlite::{Connection, OptionalExtension};
 
     #[test]
+    fn library_browse_upgrade_preserves_existing_preferences() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_migrations(&mut connection, &MIGRATIONS[..3]).unwrap();
+        connection.execute("UPDATE app_settings SET last_opened_media = 'C:\\Videos\\music.mp4', theme = 'dark' WHERE id = 1", []).unwrap();
+        run(&mut connection).unwrap();
+        let settings: (String, String, String) = connection.query_row(
+            "SELECT last_opened_media, theme, library_browse_mode FROM app_settings WHERE id = 1", [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(
+            settings,
+            (
+                "C:\\Videos\\music.mp4".into(),
+                "dark".into(),
+                "folders".into()
+            )
+        );
+    }
+
+    #[test]
+    fn equalizer_upgrade_defaults_to_flat_without_changing_existing_preferences() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_migrations(&mut connection, &MIGRATIONS[..4]).unwrap();
+        connection.execute("UPDATE app_settings SET last_opened_media = 'C:\\Videos\\music.mp4', theme = 'dark', library_browse_mode = 'all' WHERE id = 1", []).unwrap();
+        run(&mut connection).unwrap();
+        // Running migrations again must preserve any newly saved curve as well.
+        let before: (String, String, String, String) = connection.query_row(
+            "SELECT last_opened_media, theme, library_browse_mode, equalizer_gains FROM app_settings WHERE id = 1", [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(
+            before,
+            (
+                "C:\\Videos\\music.mp4".into(),
+                "dark".into(),
+                "all".into(),
+                "[0,0,0,0,0]".into()
+            )
+        );
+        connection
+            .execute(
+                "UPDATE app_settings SET equalizer_gains = '[-3,-1,7,4,0]' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        run(&mut connection).unwrap();
+        let gains: String = connection
+            .query_row(
+                "SELECT equalizer_gains FROM app_settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(gains, "[-3,-1,7,4,0]");
+    }
+
+    #[test]
     fn a_failed_migration_rolls_back_every_statement() {
         let mut connection = Connection::open_in_memory().expect("in-memory database");
         let migrations = [Migration {
@@ -135,5 +204,56 @@ mod tests {
 
         assert!(schema_exists.is_none());
         assert!(probe_exists.is_none());
+    }
+
+    #[test]
+    fn audio_upgrade_defaults_and_constraints_preserve_existing_settings() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_migrations(&mut connection, &MIGRATIONS[..5]).unwrap();
+        connection
+            .execute(
+                "UPDATE app_settings SET theme = 'dark', equalizer_gains = '[1,2,3,4,5]'",
+                [],
+            )
+            .unwrap();
+        run(&mut connection).unwrap();
+        let defaults: (i64, i64) = connection
+            .query_row(
+                "SELECT volume, last_non_zero_volume FROM playback_audio_preferences",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(defaults, (100, 100));
+        connection
+            .execute(
+                "UPDATE playback_audio_preferences SET volume = 0, last_non_zero_volume = 160",
+                [],
+            )
+            .unwrap();
+        for sql in [
+            "UPDATE playback_audio_preferences SET volume = 201",
+            "UPDATE playback_audio_preferences SET volume = -1",
+            "UPDATE playback_audio_preferences SET last_non_zero_volume = 0",
+        ] {
+            assert!(connection.execute(sql, []).is_err());
+        }
+        run(&mut connection).unwrap();
+        let saved: (i64, i64) = connection
+            .query_row(
+                "SELECT volume, last_non_zero_volume FROM playback_audio_preferences",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, (0, 160));
+        let settings: (String, String) = connection
+            .query_row(
+                "SELECT theme, equalizer_gains FROM app_settings",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(settings, ("dark".into(), "[1,2,3,4,5]".into()));
     }
 }

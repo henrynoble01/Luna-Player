@@ -176,14 +176,23 @@ export interface CommandError {
   path?: string;
 }
 
+export interface PlaybackAudioState {
+  volume: number;
+  lastNonZeroVolume: number;
+  revision: number;
+  saveError: string | null;
+}
+
 export interface PlaybackEvent {
   type: PlaybackEventType;
   mediaId: string | null;
+  /** Identity of this video opening, used to guard subtitle operations. */
+  subtitleSessionId?: string | null;
   /** Current playback position in milliseconds. */
   positionMs: number;
   /** Current media duration in milliseconds. */
   durationMs: number;
-  /** Volume as a percentage from 0 to 100. */
+  /** Software volume as a percentage from 0 to 200. */
   volume: number;
   speed: number;
   audioTracks: PlaybackTrack[];
@@ -197,12 +206,14 @@ export interface PlaybackEvent {
 
 export interface PlaybackSnapshot {
   mediaId: string | null;
+  subtitleSessionId?: string | null;
   /** Current playback position in milliseconds. */
   positionMs: number;
   /** Current media duration in milliseconds. */
   durationMs: number;
-  /** Volume as a percentage from 0 to 100. */
+  /** Software volume as a percentage from 0 to 200. */
   volume: number;
+  audioState?: PlaybackAudioState;
   speed: number;
   audioTracks: PlaybackTrack[];
   subtitleTracks: PlaybackTrack[];
@@ -224,11 +235,16 @@ export interface PlaybackSurfaceBounds {
 
 export type VideoSizingMode = "fit" | "fill" | "stretch";
 
+export interface PlaybackOverlayBounds extends PlaybackSurfaceBounds {
+  /** Uniform corner radius in CSS pixels; omitted for rectangular controls. */
+  borderRadius?: number;
+}
+
 /** WebView controls to keep above the native video, in CSS viewport pixels. */
 export interface PlaybackPresentation {
   fullscreen: boolean;
   controlsHidden: boolean;
-  overlays: PlaybackSurfaceBounds[];
+  overlays: PlaybackOverlayBounds[];
 }
 
 export interface ScanProgressEvent {
@@ -270,10 +286,15 @@ export interface ExternalFileOpenedEvent {
   error: CommandError | null;
 }
 
+/** Gains in dB: 100 Hz, 300 Hz, 1 kHz, 3 kHz, 10 kHz. */
+export type EqualizerGains = [number, number, number, number, number];
+
 export interface AppSettings {
   lastFolder: string | null;
   lastOpenedMedia: string | null;
   viewMode: ViewMode;
+  libraryBrowseMode: "folders" | "all";
+  equalizerGains: EqualizerGains;
   density: Density;
   thumbnailSize: number;
   sortField: SortField;

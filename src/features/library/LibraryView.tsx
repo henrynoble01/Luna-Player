@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useStore } from "jotai";
 import { createPortal } from "react-dom";
 import { TopBarContentContext } from "../../components/layout/TopBarContentContext";
@@ -21,7 +21,7 @@ import { MediaList } from "./MediaList";
 import { groupMediaByDirectFolder } from "./mediaGrouping";
 import { displayFolderName } from "./libraryFormatters";
 import type { LibraryRouteContext } from "./libraryTypes";
-import { libraryScrollOffsetAtom } from "./libraryState";
+import { libraryScrollOffsetAtom, libraryVideoScrollOffsetAtom } from "./libraryState";
 import { useLibraryController } from "./useLibraryController";
 import { useMediaActions } from "./useMediaActions";
 import { MediaActions } from "./MediaActions";
@@ -92,7 +92,25 @@ function emptyStateKind(
   return "folder-empty";
 }
 
-export function LibraryView({
+export function LibraryView(props: LibraryViewProps) {
+  const browseButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreBrowseFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (restoreBrowseFocus.current) {
+      browseButtonRef.current?.focus();
+      restoreBrowseFocus.current = false;
+    }
+  }, [props.settings.libraryBrowseMode]);
+  return <LibraryContent key={props.globalLibrary ? props.settings.libraryBrowseMode ?? "folders" : "directory"}
+    {...props} browseButtonRef={browseButtonRef} onSettingsChange={(changes) => {
+      if (changes.libraryBrowseMode && changes.libraryBrowseMode !== props.settings.libraryBrowseMode) {
+        restoreBrowseFocus.current = document.activeElement === browseButtonRef.current;
+      }
+      props.onSettingsChange(changes);
+    }} />;
+}
+
+function LibraryContent({
   initialFolderPath = null,
   onOpenMedia,
   onSelectFolder,
@@ -103,16 +121,19 @@ export function LibraryView({
   completedMediaIds,
   settings,
   onSettingsChange,
-}: LibraryViewProps) {
+  browseButtonRef,
+}: LibraryViewProps & { browseButtonRef: RefObject<HTMLButtonElement | null> }) {
   const topBarContent = useContext(TopBarContentContext);
   const libraryScrollRef = useRef<HTMLDivElement>(null);
   const store = useStore();
-  const [initialScrollOffset] = useState(() => globalLibrary ? store.get(libraryScrollOffsetAtom) : 0);
+  const allVideos = globalLibrary && settings.libraryBrowseMode === "all";
+  const scrollOffsetAtom = allVideos ? libraryVideoScrollOffsetAtom : libraryScrollOffsetAtom;
+  const [initialScrollOffset] = useState(() => globalLibrary ? store.get(scrollOffsetAtom) : 0);
   useLayoutEffect(() => {
     const scrollRoot = libraryScrollRef.current;
     if (!globalLibrary || !scrollRoot) return;
-    return () => store.set(libraryScrollOffsetAtom, scrollRoot.scrollTop);
-  }, [globalLibrary, store]);
+    return () => store.set(scrollOffsetAtom, scrollRoot.scrollTop);
+  }, [globalLibrary, scrollOffsetAtom, store]);
 
   const controller = useLibraryController({
     initialFolderPath,
@@ -221,7 +242,7 @@ export function LibraryView({
   const folderName =
   displayFolderName(lastBreadcrumbName) || displayFolderName(controller.path);
   const pageTitle = globalLibrary
-    ? "Choose a folder"
+    ? allVideos ? "All videos" : "Choose a folder"
     : folderName || "Choose a folder";
   const showPageHeader = globalLibrary || routeContext !== "videos";
   const fillAvailableHeight = !globalLibrary && routeContext === "videos";
@@ -266,6 +287,9 @@ export function LibraryView({
 
         <LibraryToolbar
           globalLibrary={globalLibrary}
+          browseButtonRef={browseButtonRef}
+          browseMode={settings.libraryBrowseMode}
+          onBrowseModeChange={(libraryBrowseMode) => onSettingsChange({ libraryBrowseMode })}
           density={controller.density}
           onDensityChange={controller.setDensity}
           onQueryChange={controller.setQuery}
@@ -323,7 +347,7 @@ export function LibraryView({
 
           {showEntries && hasVisibleEntries ? (
             <div className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-5" : "space-y-5"}>
-              {globalLibrary ? (
+              {globalLibrary && !allVideos ? (
                 <FolderGrid
                   density={controller.density}
                   folders={videoFolders}
@@ -358,6 +382,8 @@ export function LibraryView({
 
                   {controller.viewMode === "list" ? (
                     <MediaList
+                      initialScrollOffset={allVideos ? initialScrollOffset : undefined}
+                      showFolderContext={allVideos}
                       fillAvailableHeight={fillAvailableHeight}
                       {...mediaActions.cardInteractions}
                       density={controller.density}
@@ -372,6 +398,8 @@ export function LibraryView({
                     />
                   ) : (
                     <MediaGrid
+                      initialScrollOffset={allVideos ? initialScrollOffset : undefined}
+                      showFolderContext={allVideos}
                       fillAvailableHeight={fillAvailableHeight}
                       {...mediaActions.cardInteractions}
                       density={controller.density}

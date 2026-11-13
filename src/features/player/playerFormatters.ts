@@ -14,7 +14,15 @@ export function clampNumber(value: number, min: number, max: number): number {
 }
 
 export function clampVolume(volume: number): number {
-  return Math.round(clampNumber(volume, 0, 100));
+  return Math.round(clampNumber(volume, 0, MAX_VOLUME));
+}
+
+export const MAX_VOLUME = 200;
+export const NORMAL_VOLUME = 100;
+export const VOLUME_STEP = 5;
+
+export function volumeLabel(volume: number): string {
+  return `${volume}%${volume > NORMAL_VOLUME ? ", boosted" : ""}`;
 }
 
 export function clampSpeed(speed: number): number {

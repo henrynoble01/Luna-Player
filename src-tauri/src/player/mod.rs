@@ -6,6 +6,7 @@ pub mod engine;
 pub mod fallback;
 pub mod mpv;
 pub mod runtime;
+mod subtitles;
 pub mod surface;
 pub mod types;
 

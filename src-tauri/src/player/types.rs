@@ -22,9 +22,11 @@ pub type PlaybackError = CommandError;
 pub fn idle_snapshot() -> PlaybackSnapshot {
     PlaybackSnapshot {
         media_id: None,
+        subtitle_session_id: None,
         position_ms: 0,
         duration_ms: 0,
         volume: 100.0,
+        audio_state: None,
         speed: 1.0,
         audio_tracks: Vec::new(),
         subtitle_tracks: Vec::new(),
@@ -63,6 +65,7 @@ pub fn event_from_snapshot(
     PlaybackEvent {
         event_type,
         media_id: snapshot.media_id.clone(),
+        subtitle_session_id: snapshot.subtitle_session_id.clone(),
         position_ms: snapshot.position_ms,
         duration_ms: snapshot.duration_ms,
         volume: snapshot.volume,

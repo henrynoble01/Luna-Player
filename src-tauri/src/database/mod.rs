@@ -3,6 +3,7 @@
 //! This module deliberately owns all SQLite access. Command modules should only
 //! translate Tauri arguments and delegate to the repositories below.
 
+pub(crate) mod audio_preferences_repository;
 mod connection;
 mod directory_cache_repository;
 mod history_repository;
@@ -287,7 +288,10 @@ mod tests {
                 row.get(0)
             })
             .expect("migration count");
-        assert_eq!(migration_count, i64::from(super::migrations::CURRENT_VERSION));
+        assert_eq!(
+            migration_count,
+            i64::from(super::migrations::CURRENT_VERSION)
+        );
         drop(reopened);
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(format!("{}-wal", path.display()));
@@ -695,6 +699,87 @@ mod tests {
             settings_repository::get(database.state()).expect("defaults after rejection"),
             AppSettings::default()
         );
+    }
+
+    #[test]
+    fn library_browse_mode_survives_reopen_and_other_preference_changes() {
+        let database = TestDatabase::new();
+        let mut settings = settings_repository::get(database.state()).unwrap();
+        settings.library_browse_mode = crate::contracts::LibraryBrowseMode::All;
+        settings_repository::save(database.state(), &settings).unwrap();
+        settings.theme = crate::contracts::Theme::Dark;
+        settings_repository::save(database.state(), &settings).unwrap();
+        let reopened = DatabaseState::open_for_test(database.path.clone()).unwrap();
+        assert_eq!(settings_repository::get(&reopened).unwrap(), settings);
+        let mut legacy = serde_json::to_value(&settings).unwrap();
+        legacy.as_object_mut().unwrap().remove("libraryBrowseMode");
+        let legacy: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            legacy.library_browse_mode,
+            crate::contracts::LibraryBrowseMode::Folders
+        );
+    }
+
+    #[test]
+    fn equalizer_presets_custom_gains_and_reset_survive_database_reopen() {
+        let database = TestDatabase::new();
+        let mut settings = settings_repository::get(database.state()).unwrap();
+        assert_eq!(settings.equalizer_gains, [0; 5]);
+        for gains in [
+            [6, 3, 0, 0, 0],
+            [-3, -1, 3, 4, 0],
+            [-12, -4, 2, 8, 12],
+            [0; 5],
+        ] {
+            settings.equalizer_gains = gains;
+            settings_repository::save(database.state(), &settings).unwrap();
+            let reopened = DatabaseState::open_for_test(database.path.clone()).unwrap();
+            assert_eq!(
+                settings_repository::get(&reopened).unwrap().equalizer_gains,
+                gains
+            );
+            // Other preferences can change without altering the restored curve.
+            let mut restored = settings_repository::get(&reopened).unwrap();
+            restored.theme = crate::contracts::Theme::Dark;
+            settings_repository::save(&reopened, &restored).unwrap();
+            assert_eq!(
+                settings_repository::get(database.state())
+                    .unwrap()
+                    .equalizer_gains,
+                gains
+            );
+        }
+        let mut legacy = serde_json::to_value(&settings).unwrap();
+        legacy.as_object_mut().unwrap().remove("equalizerGains");
+        let legacy: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.equalizer_gains, [0; 5]);
+    }
+
+    #[test]
+    fn invalid_equalizer_gains_are_rejected_without_overwriting_saved_curve() {
+        let database = TestDatabase::new();
+        let mut settings = settings_repository::get(database.state()).unwrap();
+        settings.equalizer_gains = [-3, -1, 7, 4, 0];
+        settings_repository::save(database.state(), &settings).unwrap();
+        for invalid in [-13, 13] {
+            let mut invalid_settings = settings.clone();
+            invalid_settings.equalizer_gains[4] = invalid;
+            let error = settings_repository::save(database.state(), &invalid_settings).unwrap_err();
+            assert_eq!(error.code, CommandErrorCode::InvalidSettings);
+            assert_eq!(
+                settings_repository::get(database.state()).unwrap(),
+                settings
+            );
+        }
+        for invalid in [
+            serde_json::json!([0, 0, 0, 0]),
+            serde_json::json!([0, 0, 0, 0, 0, 0]),
+            serde_json::json!([0, 0, 0.5, 0, 0]),
+        ] {
+            let mut value = serde_json::to_value(&settings).unwrap();
+            value["equalizerGains"] = invalid;
+            assert!(serde_json::from_value::<AppSettings>(value).is_err());
+        }
     }
 
     #[test]

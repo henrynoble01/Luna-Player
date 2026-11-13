@@ -86,7 +86,7 @@ fn initialize_application_state(
             let _ = scan_app.emit("library_catalog_batch", videos);
         },
     )?);
-    app.manage(database);
+    app.manage(database.clone());
     app.manage(logger.clone());
     app.manage(thumbnails);
     app.manage(media_tools);
@@ -97,6 +97,7 @@ fn initialize_application_state(
         resource_dir,
     );
     playback.set_logger(logger.clone());
+    playback.initialize_audio_preferences(database);
     app.manage(playback);
     windows::initialize().map_err(std::io::Error::other)?;
     initialize_external_file_forwarding(app.handle());
@@ -176,10 +177,17 @@ pub fn run() {
             commands::playback::playback_pause,
             commands::playback::playback_seek,
             commands::playback::playback_set_volume,
+            commands::playback::playback_adjust_volume,
+            commands::playback::playback_toggle_mute,
+            commands::playback::playback_get_audio_state,
+            commands::playback::playback_retry_audio_save,
+            commands::playback::playback_audio_flush_complete,
             commands::playback::playback_set_speed,
             commands::playback::playback_set_equalizer,
             commands::playback::playback_select_audio_track,
             commands::playback::playback_select_subtitle_track,
+            commands::playback::playback_load_subtitle,
+            commands::playback::playback_set_subtitle_automatic,
             commands::playback::playback_resize,
             commands::playback::playback_set_fullscreen,
             commands::playback::playback_set_video_sizing,
@@ -216,6 +224,13 @@ pub fn run() {
                         let exit_stage = exit_stage.clone();
                         tauri::async_runtime::spawn_blocking(move || {
                             if let Some(playback) = app.try_state::<player::PlaybackManager>() {
+                                // Keep accepting audio commands until the frontend
+                                // has sent its final coalesced slider adjustment.
+                                if playback.has_audio_client()
+                                    && app.emit("playback_flush_audio", ()).is_ok()
+                                {
+                                    playback.wait_for_audio_flush();
+                                }
                                 playback.shutdown_worker();
                             }
                             exit_stage.store(2, Ordering::SeqCst);

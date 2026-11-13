@@ -29,14 +29,17 @@ const media: PlayerMedia = {
 };
 const second = { ...media, id: "two", fileName: "two.mp4", canonicalPath: "C:\\Videos\\two.mp4" };
 
-function renderPlayer(fallbackSource?: string) {
+function renderPlayer(fallbackSource?: string, resumePositionMs = 0) {
   const snapshot: PlaybackSnapshot = {
     mediaId: media.id, positionMs: 0, durationMs: 60000, volume: 100, speed: 1,
     audioTracks: [], subtitleTracks: [], audioTrack: null, subtitleTrack: null,
     status: "paused", error: null,
   };
   const service: PlaybackService = {
-    getResumeState: vi.fn().mockResolvedValue(null),
+    getResumeState: vi.fn().mockResolvedValue(resumePositionMs > 0 ? {
+      mediaId: media.id, positionMs: resumePositionMs, durationMs: 60_000, completed: false,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    } : null),
     savePlaybackState: vi.fn().mockResolvedValue(undefined),
     playbackOpen: vi.fn().mockResolvedValue(snapshot),
     playbackPlay: vi.fn().mockResolvedValue({ ...snapshot, status: "playing" }),
@@ -98,6 +101,33 @@ it("toggles playback once per click on the WebView surface", async () => {
   expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument();
   fireEvent.click(await surface().findByRole("button", { name: "Play video" }));
   await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(2));
+});
+
+it.each([
+  [undefined, false], [undefined, true],
+  ["http://luna-media.localhost/test", false], ["http://luna-media.localhost/test", true],
+] as const)("starts over after reading the banner without pausing (source=%s, fullscreen=%s)", async (source, fullscreen) => {
+  const { service } = renderPlayer(source, 12_000);
+  await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(1));
+  if (fullscreen) {
+    fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+    await screen.findByRole("button", { name: "Exit fullscreen" });
+  }
+  vi.useFakeTimers();
+  try {
+    await act(async () => vi.advanceTimersByTime(3_500));
+    const banner = screen.getByRole("region", { name: "Resumed playback" });
+    expect(banner.closest("[inert]")).toBeNull();
+    expect(banner.closest(".lp-player")).not.toHaveClass("lp-player-controls-hidden");
+    await act(async () => fireEvent.click(within(banner).getByRole("button", { name: "Start over" })));
+    expect(service.playbackSeek).toHaveBeenLastCalledWith(0);
+    expect(service.playbackPlay).toHaveBeenCalledTimes(2);
+    expect(service.playbackPause).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: `${media.fileName} playback surface` })).toHaveAttribute("data-playback-status", "playing");
+    expect(screen.queryByRole("region", { name: "Resumed playback" })).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([undefined, "http://luna-media.localhost/test"])(

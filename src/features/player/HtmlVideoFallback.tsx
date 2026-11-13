@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
+import { acquireFallbackAudio } from "./fallbackAudio";
+import { clampVolume } from "./playerFormatters";
 
 import type { PlaybackCommandError, PlaybackEvent } from "./playerTypes";
 
@@ -57,6 +59,9 @@ export function HtmlVideoFallback({
   onPlaybackEvent,
 }: HtmlVideoFallbackProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<ReturnType<typeof acquireFallbackAudio> | null>(null);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   const pendingPositionMsRef = useRef<number | null>(null);
   const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -105,7 +110,7 @@ export function HtmlVideoFallback({
         durationMs: Number.isFinite(video.duration)
           ? Math.round(video.duration * 1000)
           : 0,
-        volume: Math.round(video.volume * 100),
+        volume: clampVolume(volumeRef.current),
         speed: video.playbackRate,
         error: null,
       });
@@ -146,13 +151,41 @@ export function HtmlVideoFallback({
 
   useEffect(() => clearBufferingTimer, [clearBufferingTimer]);
 
+  const audioErrorRef = useRef<(error: unknown) => void>(() => undefined);
+  audioErrorRef.current = (error) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.pause();
+    onPlaybackEvent?.({ type: "error", mediaId, mediaSource: source,
+      positionMs: safePositionMs(video.currentTime * 1000),
+      durationMs: safePositionMs(video.duration * 1000),
+      volume: clampVolume(volumeRef.current), speed: video.playbackRate,
+      error: createFallbackError(error) });
+  };
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    let audio: ReturnType<typeof acquireFallbackAudio> | undefined;
+    try {
+      audio = acquireFallbackAudio(video);
+      audioRef.current = audio;
+      audio.setVolume(volumeRef.current);
+    } catch (error) {
+      video.muted = true;
+      audioErrorRef.current(error);
+    }
+    return () => { audio?.release(); audioRef.current = null; };
+  }, []);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) {
       return;
     }
 
-    video.volume = Math.min(Math.max(volume / 100, 0), 1);
+    try { audioRef.current?.setVolume(volume); }
+    catch (error) { audioErrorRef.current(error); }
     video.playbackRate = speed;
   }, [speed, volume]);
 
@@ -191,7 +224,14 @@ export function HtmlVideoFallback({
     // ordering, automatic resume can start the element at 0 and let its first
     // `playing` event race the currentTime update.
     if (isPlaying && video.paused) {
-      void video.play().catch((error: unknown) => {
+      let cancelled = false;
+      const play = () => {
+        if (cancelled) return Promise.resolve();
+        return video.play();
+      };
+      const resumeAudio = audioRef.current?.resume();
+      void (resumeAudio ? resumeAudio.then(play) : play()).catch((error: unknown) => {
+        if (cancelled) return;
         onPlaybackEvent?.({
           type: "error",
           mediaId,
@@ -202,11 +242,12 @@ export function HtmlVideoFallback({
           durationMs: Number.isFinite(video.duration)
             ? Math.round(video.duration * 1000)
             : 0,
-          volume: Math.round(video.volume * 100),
+          volume: clampVolume(volumeRef.current),
           speed: video.playbackRate,
           error: createFallbackError(error),
         });
       });
+      return () => { cancelled = true; };
     } else if (!isPlaying && !video.paused) {
       video.pause();
     }
@@ -216,6 +257,7 @@ export function HtmlVideoFallback({
     <video
       ref={videoRef}
       className="lp-player-fallback-video"
+      crossOrigin="anonymous"
       src={source}
       preload="auto"
       playsInline
@@ -274,7 +316,7 @@ export function HtmlVideoFallback({
           durationMs: Number.isFinite(video.duration)
             ? Math.round(video.duration * 1000)
             : 0,
-          volume: Math.round(video.volume * 100),
+          volume: clampVolume(volumeRef.current),
           speed: video.playbackRate,
           error: {
             code: "browser_playback",

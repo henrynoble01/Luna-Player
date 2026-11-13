@@ -212,7 +212,9 @@ fn filter_invalid_ts_catalog(
             Some(true) => visible.push(video),
             Some(false) => {}
             None => {
-                if let Some(validated) = library::probe_indexed_video(database, &probe, video.clone())? {
+                if let Some(validated) =
+                    library::probe_indexed_video(database, &probe, video.clone())?
+                {
                     visible.push(validated);
                 } else if database::library_probe_result(database, &video)? == Some(true) {
                     visible.push(video);
@@ -311,12 +313,22 @@ pub async fn recycle_media(
     app: AppHandle,
     media_reference: crate::contracts::MediaReference,
 ) -> Result<(), CommandError> {
-    let parent = Path::new(&media_reference.canonical_path).parent().map(|path| path.to_string_lossy().into_owned());
+    let parent = Path::new(&media_reference.canonical_path)
+        .parent()
+        .map(|path| path.to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || library::recycle_media(&media_reference))
         .await
-        .map_err(|error| CommandError::new(CommandErrorCode::Internal, format!("Recycle Bin worker failed: {error}")))??;
+        .map_err(|error| {
+            CommandError::new(
+                CommandErrorCode::Internal,
+                format!("Recycle Bin worker failed: {error}"),
+            )
+        })??;
     if let Some(path) = parent {
-        let _ = app.emit("directory_invalidated", crate::contracts::DirectoryInvalidatedEvent { path });
+        let _ = app.emit(
+            "directory_invalidated",
+            crate::contracts::DirectoryInvalidatedEvent { path },
+        );
     }
     Ok(())
 }
@@ -337,12 +349,16 @@ pub async fn watch_directory(
 ) -> Result<(), CommandError> {
     let scan_state = scan_state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<DirectoryWatchers>().watch(&app, path, move |path| {
-            let _ = scan_state.scan_folder(path);
-        })
+        app.state::<DirectoryWatchers>()
+            .watch(&app, path, move |path| {
+                let _ = scan_state.scan_folder(path);
+            })
     })
     .await
     .map_err(|error| {
-        CommandError::new(CommandErrorCode::Internal, format!("directory watcher failed: {error}"))
+        CommandError::new(
+            CommandErrorCode::Internal,
+            format!("directory watcher failed: {error}"),
+        )
     })?
 }

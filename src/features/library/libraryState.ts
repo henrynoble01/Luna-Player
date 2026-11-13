@@ -19,7 +19,13 @@ export const libraryCatalogAtom = atom<LibraryCatalog>({
 export const libraryScanProgressAtom = atom<LibraryScanProgressEvent | null>(null);
 export const libraryQueryAtom = atom("");
 export const libraryScrollOffsetAtom = atom(0);
+export const libraryVideoScrollOffsetAtom = atom(0);
 export const libraryGridMeasurementsAtom = atom<{
+  width: number;
+  layout: string;
+  rows: VirtualItem[];
+} | null>(null);
+export const libraryMediaMeasurementsAtom = atom<{
   width: number;
   layout: string;
   rows: VirtualItem[];

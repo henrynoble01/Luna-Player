@@ -38,6 +38,7 @@ function App() {
     subscribeToExternalFileOpen: true,
   });
   const isLibraryPage = location.pathname === ROUTE_PATHS.library;
+  const isSettingsPage = location.pathname === ROUTE_PATHS.settings;
   const isFolderVideosPage = location.pathname === FOLDER_VIDEOS_PATH;
   const showFolderBackButton = new URLSearchParams(location.search).has("path") &&
     (isFolderVideosPage ||
@@ -84,7 +85,7 @@ function App() {
     <AppShell
       onBeforeRouteChange={navigation.handleBeforeRouteChange}
       playerMode={navigation.isPlayerRoute}
-      customHeader={isLibraryPage}
+      customHeader={isLibraryPage || isSettingsPage}
       contentClassName={isLibraryPage || isFolderVideosPage ? "flex h-full min-h-0 flex-col" : undefined}
       title={navigation.isPlayerRoute && selectedMedia
         ? selectedMedia.fileName

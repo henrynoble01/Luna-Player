@@ -36,8 +36,8 @@ function createService(
   return {
     getResumeState: vi.fn().mockResolvedValue(resumeState),
     savePlaybackState: vi.fn().mockResolvedValue(undefined),
-    playbackOpen: vi.fn().mockResolvedValue({
-      mediaId: media.id,
+    playbackOpen: vi.fn().mockImplementation(async (reference) => ({
+      mediaId: reference.id,
       positionMs: 0,
       durationMs: media.durationMs ?? 0,
       volume: 100,
@@ -48,7 +48,7 @@ function createService(
       subtitleTrack: null,
       status: "loaded",
       error: null,
-    }),
+    })),
     playbackPlay: vi.fn().mockResolvedValue({}),
     playbackPause: vi.fn().mockResolvedValue({}),
     playbackSeek: vi.fn().mockResolvedValue({}),
@@ -530,6 +530,121 @@ describe("player controller behavior", () => {
     expect(service.savePlaybackState).toHaveBeenLastCalledWith(
       expect.objectContaining({ positionMs: 0, completed: false }),
     );
+  });
+
+  it("ignores resume data belonging to another video", async () => {
+    const service = createService({
+      mediaId: "previous-video", positionMs: 25_000, durationMs: 90_000, completed: true,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: 2, lastSubtitleTrack: 3,
+    });
+    const { result } = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    expect(service.playbackOpen).toHaveBeenCalledWith(expect.objectContaining({ id: media.id }), 0);
+    expect(result.current.resumeNotice).toBeNull();
+    expect(result.current.lastAudioTrack).toBeNull();
+  });
+
+  it.each([[60_000, true], [60_000, false], [0, true], [0, false]] as const)("starts playing from zero after a seek-time pause event (duration=%s, autoplay=%s)", async (durationMs, autoPlay) => {
+    const service = createService({
+      mediaId: media.id, positionMs: 12_000, durationMs, completed: false,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    });
+    const selected = { ...media, durationMs };
+    vi.mocked(service.playbackOpen).mockResolvedValue({
+      mediaId: media.id, positionMs: 12_000, durationMs, status: "paused", volume: 100, speed: 1,
+      audioTracks: [], subtitleTracks: [], audioTrack: null, subtitleTrack: null, error: null,
+    });
+    const { result } = renderHook(() => usePlaybackController({ media: selected, service, autoPlay }));
+    await flushPlaybackEffects();
+    expect(result.current.resumeNotice).not.toBeNull();
+    vi.mocked(service.playbackSeek).mockImplementationOnce(async () => {
+      result.current.handlePlaybackEvent({ type: "paused", mediaId: media.id, positionMs: 0,
+        durationMs, volume: 100, speed: 1, error: null });
+      return { mediaId: media.id, positionMs: 0, durationMs, status: "paused", volume: 100, speed: 1,
+        audioTracks: [], subtitleTracks: [], audioTrack: null, subtitleTrack: null, error: null };
+    });
+    await act(async () => { await result.current.startOver(); });
+    expect(service.playbackSeek).toHaveBeenLastCalledWith(0);
+    expect(service.playbackPlay).toHaveBeenCalledTimes(autoPlay ? 2 : 1);
+    expect(result.current.status).toBe("playing");
+    expect(result.current.isPlaying).toBe(true);
+    expect(result.current.positionMs).toBe(0);
+    expect(result.current.resumeNotice).toBeNull();
+  });
+
+  it("rejects an open acknowledgement for a different video before playing or saving", async () => {
+    const service = createService();
+    const response = await service.playbackOpen(media);
+    vi.mocked(service.playbackOpen).mockResolvedValue({ ...response, mediaId: "previous-video" });
+    const { result } = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    expect(result.current.status).toBe("error");
+    expect(service.playbackPlay).not.toHaveBeenCalled();
+    expect(service.savePlaybackState).not.toHaveBeenCalled();
+  });
+
+  it("waits for a previous controller's close before opening on a new mount", async () => {
+    const service = createService();
+    let finishClose!: () => void;
+    vi.mocked(service.playbackClose).mockImplementationOnce(() => new Promise((resolve) => {
+      finishClose = () => resolve({} as Awaited<ReturnType<PlaybackService["playbackClose"]>>);
+    }));
+    const previous = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    previous.unmount();
+    const next = { ...media, id: "next-video", canonicalPath: "C:\\Media\\next.mp4" };
+    renderHook(() => usePlaybackController({ media: next, service }));
+    await flushPlaybackEffects();
+    expect(service.playbackOpen).toHaveBeenCalledTimes(1);
+    await act(async () => finishClose());
+    await flushPlaybackEffects();
+    expect(service.playbackOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: next.id }), 0);
+  });
+
+  it("ignores queued events from an earlier session when the same file is reopened", async () => {
+    const service = createService();
+    const listeners: Array<(event: PlaybackEvent) => void> = [];
+    const subscribe: PlaybackEventSubscriber = (listener) => {
+      listeners.push(listener); return () => undefined;
+    };
+    const { result, rerender } = renderHook(({ selected }) => usePlaybackController({
+      media: selected, service, subscribeToPlaybackEvent: subscribe,
+    }), { initialProps: { selected: media } });
+    await flushPlaybackEffects();
+    rerender({ selected: { ...media, id: "intermediate" } });
+    await flushPlaybackEffects();
+    rerender({ selected: media });
+    await flushPlaybackEffects();
+    act(() => listeners[0]({ type: "ended", mediaId: media.id, positionMs: 60_000,
+      durationMs: 60_000, volume: 100, speed: 1, error: null }));
+    expect(result.current.status).toBe("playing");
+    expect(result.current.positionMs).toBe(0);
+  });
+
+  it("finishes an in-flight Start over before replacing the decoder and never plays from the disposed controller", async () => {
+    const service = createService({
+      mediaId: media.id, positionMs: 12_000, durationMs: 60_000, completed: false,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    });
+    let finishSeek!: () => void;
+    vi.mocked(service.playbackSeek).mockImplementationOnce(() => new Promise((resolve) => {
+      finishSeek = () => resolve({} as Awaited<ReturnType<PlaybackService["playbackSeek"]>>);
+    }));
+    const previous = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    let restart!: Promise<void>;
+    act(() => { restart = previous.result.current.startOver(); });
+    previous.unmount();
+    const next = { ...media, id: "next-after-restart", canonicalPath: "C:\\Media\\next.mp4" };
+    renderHook(() => usePlaybackController({ media: next, service }));
+    await flushPlaybackEffects();
+    expect(service.playbackOpen).toHaveBeenCalledTimes(1);
+    await act(async () => { finishSeek(); await restart; });
+    await flushPlaybackEffects();
+    expect(service.playbackOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: next.id }), 0);
+    expect(service.playbackPlay).toHaveBeenCalledTimes(2);
+    await act(async () => previous.result.current.play());
+    expect(service.playbackPlay).toHaveBeenCalledTimes(2);
   });
 
   it("updates from an async playback stream and debounces position saves", async () => {

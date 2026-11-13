@@ -2,6 +2,9 @@ import { formatDuration } from "./playerFormatters";
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 
+const DISPLAY_MS = 8_000;
+const FADE_FALLBACK_MS = 500;
+
 export interface ResumeBannerProps {
   positionMs: number;
   onDismiss: () => void;
@@ -14,23 +17,34 @@ export function ResumeBanner({
   onStartOver,
 }: ResumeBannerProps) {
   const [fading, setFading] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const interacting = hovered || focused;
 
   useEffect(() => {
-    const fadeTimer = setTimeout(() => setFading(true), 1_000);
+    setFading(false);
+    if (interacting) return;
+    const fadeTimer = setTimeout(() => setFading(true), DISPLAY_MS);
     return () => clearTimeout(fadeTimer);
-  }, []);
+  }, [interacting]);
 
   useEffect(() => {
     if (!fading) return;
     // Normally transitionend removes the banner. Allow the full fade even if
     // a delayed render starts it late, with a fallback for interrupted transitions.
-    const dismissTimer = setTimeout(onDismiss, 2_200);
+    const dismissTimer = setTimeout(onDismiss, FADE_FALLBACK_MS);
     return () => clearTimeout(dismissTimer);
   }, [fading, onDismiss]);
 
   return (
     <section className={`lp-player-resume-banner${fading ? " is-fading" : ""}`}
-      aria-label="Resumed playback" inert={fading} data-player-overlay
+      aria-label="Resumed playback" data-player-overlay
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
       onTransitionEnd={(event) => {
         if (fading && event.target === event.currentTarget && event.propertyName === "opacity") {
           onDismiss();

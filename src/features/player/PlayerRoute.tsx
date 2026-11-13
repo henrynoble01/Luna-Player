@@ -33,34 +33,37 @@ export function PlayerRoute({
 }: PlayerRouteProps) {
   const location = useLocation();
   const path = new URLSearchParams(location.search).get("path");
-  const [loadedMedia, setLoadedMedia] = useState<PlayerMedia | null>(null);
-  const [loadError, setLoadError] = useState<unknown>(null);
+  // A restored route can disagree with the previous in-memory selection.
+  // Never mount the old video while resolving the requested file.
+  const selectedMedia = media && (!path || media.canonicalPath === path) ? media : null;
+  const [loaded, setLoaded] = useState<{ path: string; media: PlayerMedia } | null>(null);
+  const [failure, setFailure] = useState<{ path: string; error: unknown } | null>(null);
+  const activeMedia = selectedMedia ?? (loaded?.path === path ? loaded.media : null);
 
   useEffect(() => {
-    if (media || !path) return;
+    if (activeMedia || !path) return;
 
     let cancelled = false;
-    setLoadedMedia(null);
-    setLoadError(null);
+    setLoaded(null);
+    setFailure(null);
 
     void readMediaMetadata(path)
       .then((nextMedia) => {
         if (cancelled) return;
-        setLoadedMedia(nextMedia);
+        setLoaded({ path, media: nextMedia });
         onMediaLoaded(nextMedia);
       })
       .catch((error: unknown) => {
-        if (!cancelled) setLoadError(error);
+        if (!cancelled) setFailure({ path, error });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [media, onMediaLoaded, path]);
+  }, [activeMedia, onMediaLoaded, path]);
 
-  const activeMedia = media ?? loadedMedia;
   if (!activeMedia) {
-    if (loadError) {
+    if (failure?.path === path) {
       return (
         <ErrorState
           title="Luna could not open this media"
@@ -80,7 +83,8 @@ export function PlayerRoute({
   return (
     <PlayerView
       media={activeMedia}
-      queue={queue.length > 0 ? queue : [activeMedia]}
+      queue={queue.some((item) => item.id === activeMedia.id && item.canonicalPath === activeMedia.canonicalPath)
+        ? queue : [activeMedia]}
       playbackService={playbackService}
       subscribeToPlaybackEvent={subscribeToPlaybackEvent}
       subscribeToPlaybackError={subscribeToPlaybackError}

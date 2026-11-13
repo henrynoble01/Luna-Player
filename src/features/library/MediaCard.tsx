@@ -4,10 +4,12 @@ import {
   formatBytes,
   formatDate,
   formatDuration,
+  formatDisplayPath,
 } from "./libraryFormatters";
 import { LibraryIcon } from "./libraryIcons";
 import type { ThumbnailState } from "./libraryTypes";
 import { Check } from "lucide-react";
+import { directFolderForMedia } from "./mediaGrouping";
 
 export interface MediaMenuTarget {
   media: MediaItem;
@@ -38,6 +40,7 @@ export interface MediaCardProps extends MediaCardInteractions {
   resume?: MediaResumeState | null;
   completed?: boolean;
   selected?: boolean;
+  showFolderContext?: boolean;
 }
 
 function mediaKindLabel(media: MediaItem): string {
@@ -91,12 +94,15 @@ export function MediaCard({
   resume = null,
   completed = false,
   selected = false,
+  showFolderContext = false,
   selectionMode = false,
   onToggleSelection,
   onContextMenu,
 }: MediaCardProps) {
   const cardRef = useRef<HTMLButtonElement>(null);
-  const label = media.fileName + ", " + metadataLabel(media);
+  const folderPath = showFolderContext ? formatDisplayPath(directFolderForMedia(media.canonicalPath).path) : null;
+  const label = media.fileName + ", " + metadataLabel(media) + (folderPath ? ", " + folderPath : "");
+  const folderContext = folderPath ? <span className="block truncate text-xs text-luna-muted" title={folderPath}>{folderPath}</span> : null;
   const isCompletedVideo = completed && media.mediaType === "video";
   const interactionProps = {
     "aria-pressed": selectionMode ? selected : undefined,
@@ -189,7 +195,7 @@ export function MediaCard({
         data-media-id={media.id}
         {...interactionProps}
         ref={cardRef}
-        title={media.fileName}
+        title={showFolderContext ? formatDisplayPath(media.canonicalPath) : media.fileName}
         type="button"
       >
         <span
@@ -230,6 +236,7 @@ export function MediaCard({
           <span className="block truncate text-sm font-medium text-luna-text">
             {media.fileName}
           </span>
+          {folderContext}
           <span className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-luna-muted">
             <span>{formatBytes(media.sizeBytes)}</span>
             <span>{formatDate(media.modifiedAt, false)}</span>
@@ -262,7 +269,7 @@ export function MediaCard({
       data-media-id={media.id}
       {...interactionProps}
       ref={cardRef}
-      title={media.fileName}
+      title={showFolderContext ? formatDisplayPath(media.canonicalPath) : media.fileName}
       type="button"
     >
       <span
@@ -310,6 +317,7 @@ export function MediaCard({
         <span className="block truncate text-sm font-semibold text-luna-text">
           {media.fileName}
         </span>
+        {folderContext}
         <span className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-luna-muted">
           <span>{formatBytes(media.sizeBytes)}</span>
           <span>{formatDate(media.modifiedAt, false)}</span>

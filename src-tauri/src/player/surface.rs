@@ -31,11 +31,14 @@ pub enum VideoSizingMode {
 }
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OverlayRect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    #[serde(default)]
+    pub border_radius: f64,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -50,11 +53,12 @@ impl SurfacePresentation {
     pub fn validate(&self) -> Result<(), String> {
         if self.overlays.len() > 32
             || self.overlays.iter().any(|rect| {
-                ![rect.x, rect.y, rect.width, rect.height]
+                ![rect.x, rect.y, rect.width, rect.height, rect.border_radius]
                     .iter()
                     .all(|v| v.is_finite() && v.abs() <= 100_000.0)
                     || rect.width < 0.0
                     || rect.height < 0.0
+                    || rect.border_radius < 0.0
             })
         {
             return Err("Invalid native player overlay bounds.".into());
@@ -92,6 +96,7 @@ mod windows_surface {
     const WM_CAPTURECHANGED: u32 = 0x0215;
     const WM_NCDESTROY: u32 = 0x0082;
     const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_MOUSEWHEEL: u32 = 0x020A;
     const WM_SETCURSOR: u32 = 0x0020;
     const INPUT_SUBCLASS_ID: usize = 1;
 
@@ -100,6 +105,9 @@ mod windows_surface {
         pressed: bool,
         double_pressed: bool,
         clicks: usize,
+        wheel_delta: i32,
+        wheel_steps: Vec<i32>,
+        wheel_at: Option<std::time::Instant>,
         activity: Option<PointerActivity>,
         last_pointer: Option<isize>,
         presentation: SurfacePresentation,
@@ -163,6 +171,9 @@ mod windows_surface {
         fn ShowWindow(window: Hwnd, command: i32) -> i32;
         fn GetDpiForWindow(window: Hwnd) -> u32;
         fn GetClientRect(window: Hwnd, rect: *mut Rect) -> i32;
+        fn ScreenToClient(window: Hwnd, point: *mut Point) -> i32;
+        #[cfg(test)]
+        fn ClientToScreen(window: Hwnd, point: *mut Point) -> i32;
         fn SetCapture(window: Hwnd) -> Hwnd;
         fn ReleaseCapture() -> i32;
         fn SetWindowRgn(window: Hwnd, region: *mut c_void, redraw: i32) -> i32;
@@ -176,6 +187,14 @@ mod windows_surface {
     #[link(name = "gdi32")]
     extern "system" {
         fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> *mut c_void;
+        fn CreateRoundRectRgn(
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+            ellipse_width: i32,
+            ellipse_height: i32,
+        ) -> *mut c_void;
         fn CombineRgn(
             destination: *mut c_void,
             first: *mut c_void,
@@ -197,6 +216,52 @@ mod windows_surface {
         _data: usize,
     ) -> isize {
         match message {
+            WM_MOUSEWHEEL => {
+                // Wheel coordinates are screen coordinates; clicks use client coordinates.
+                let mut point = Point {
+                    x: (lparam as u16 as i16) as i32,
+                    y: ((lparam >> 16) as u16 as i16) as i32,
+                };
+                let mut rect = Rect::default();
+                if wparam & 0x0008 == 0
+                    && ScreenToClient(window, &mut point) != 0
+                    && GetClientRect(window, &mut rect) != 0
+                    && point.x >= 0
+                    && point.y >= 0
+                    && point.x < rect.right
+                    && point.y < rect.bottom
+                {
+                    let delta = ((wparam >> 16) as u16 as i16) as i32;
+                    if let Ok(mut input) = INPUT.lock() {
+                        let state = input.entry(window as usize).or_default();
+                        let now = std::time::Instant::now();
+                        if state.wheel_delta.signum() != delta.signum()
+                            || state
+                                .wheel_at
+                                .is_some_and(|last| now.duration_since(last).as_millis() > 250)
+                        {
+                            state.wheel_delta = 0;
+                        }
+                        state.wheel_at = Some(now);
+                        state.wheel_delta = state.wheel_delta.saturating_add(delta);
+                        let steps = state.wheel_delta / 120;
+                        state.wheel_delta %= 120;
+                        if steps != 0 {
+                            if let Some(last) = state
+                                .wheel_steps
+                                .last_mut()
+                                .filter(|last| last.signum() == steps.signum())
+                            {
+                                *last = last.saturating_add(steps);
+                            } else {
+                                state.wheel_steps.push(steps);
+                            }
+                        }
+                    }
+                }
+                // Consume once here; do not forward to mpv or the WebView.
+                return 0;
+            }
             WM_SETCURSOR => {
                 let hidden = INPUT
                     .lock()
@@ -304,6 +369,28 @@ mod windows_surface {
             .unwrap_or(0)
     }
 
+    pub fn take_wheel_steps(child: usize) -> Vec<i32> {
+        INPUT
+            .lock()
+            .ok()
+            .and_then(|mut input| {
+                input
+                    .get_mut(&child)
+                    .map(|state| std::mem::take(&mut state.wheel_steps))
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn clear_wheel(child: usize) {
+        if let Ok(mut input) = INPUT.lock() {
+            if let Some(state) = input.get_mut(&child) {
+                state.wheel_delta = 0;
+                state.wheel_steps.clear();
+                state.wheel_at = None;
+            }
+        }
+    }
+
     pub fn take_activity(child: usize) -> Option<PointerActivity> {
         INPUT.lock().ok().and_then(|mut input| {
             input
@@ -378,7 +465,19 @@ mod windows_surface {
                 let top = (rect.y * scale).floor() as i32 - target.y;
                 let right = ((rect.x + rect.width) * scale).ceil() as i32 - target.x;
                 let bottom = ((rect.y + rect.height) * scale).ceil() as i32 - target.y;
-                let cutout = CreateRectRgn(left, top, right, bottom);
+                // Match the CSS panel rather than exposing its transparent
+                // square corners to the black WebView behind the native video.
+                let diameter = (rect.border_radius * scale * 2.0)
+                    .round()
+                    .min(f64::from((right - left).min(bottom - top)))
+                    as i32;
+                let cutout = if diameter > 0 {
+                    // GDI's rounded region omits the last right/bottom pixel.
+                    // Include it so its straight edges match CreateRectRgn/CSS.
+                    CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter)
+                } else {
+                    CreateRectRgn(left, top, right, bottom)
+                };
                 if cutout.is_null() {
                     DeleteObject(region);
                     return Err("Windows could not create a control region.".into());
@@ -571,6 +670,57 @@ mod windows_surface {
             unsafe { SendMessageW(host.child as Hwnd, message, 0, point) };
         }
 
+        fn send_wheel(host: &TestHost, delta: i16, control: bool, x: i32, y: i32) {
+            let mut point = Point { x, y };
+            assert_ne!(unsafe { ClientToScreen(host.child as Hwnd, &mut point) }, 0);
+            let lparam = ((u32::from(point.y as u16) << 16) | u32::from(point.x as u16)) as isize;
+            let wparam = ((delta as u16 as usize) << 16) | if control { 0x0008 } else { 0 };
+            unsafe { SendMessageW(host.child as Hwnd, WM_MOUSEWHEEL, wparam, lparam) };
+        }
+
+        #[test]
+        fn native_wheel_accumulates_fractional_steps_and_consumes_each_input_once() {
+            let host = test_host();
+            for fullscreen in [false, true] {
+                let target = NativeSurfaceTarget {
+                    parent: host.parent,
+                    child: host.child,
+                    width: 100,
+                    height: 100,
+                    ..Default::default()
+                };
+                set_presentation(
+                    target,
+                    SurfacePresentation {
+                        fullscreen,
+                        controls_hidden: fullscreen,
+                        overlays: vec![],
+                    },
+                )
+                .unwrap();
+                for _ in 0..3 {
+                    send_wheel(&host, 30, false, 25, 25);
+                }
+                assert!(take_wheel_steps(host.child).is_empty());
+                send_wheel(&host, 30, false, 25, 25);
+                assert_eq!(take_wheel_steps(host.child), vec![1]);
+                assert!(take_wheel_steps(host.child).is_empty());
+                send_wheel(&host, -240, false, 25, 25);
+                assert_eq!(take_wheel_steps(host.child), vec![-2]);
+                send_wheel(&host, 120, true, 25, 25);
+                send_wheel(&host, 120, false, -1, 25);
+                assert!(take_wheel_steps(host.child).is_empty());
+                send_wheel(&host, 120, false, 25, 25);
+                send_wheel(&host, -120, false, 25, 25);
+                assert_eq!(take_wheel_steps(host.child), vec![1, -1]);
+                send_wheel(&host, 60, false, 25, 25);
+                clear_wheel(host.child);
+                send_wheel(&host, 60, false, 25, 25);
+                assert!(take_wheel_steps(host.child).is_empty());
+                clear_wheel(host.child);
+            }
+        }
+
         #[test]
         fn native_video_host_accepts_mouse_hit_tests() {
             let host = test_host();
@@ -582,8 +732,11 @@ mod windows_surface {
                 hit, HTCLIENT,
                 "the video host must not pass mouse clicks through"
             );
-            assert_ne!(unsafe { GetClassLongPtrW(host.child as Hwnd, -26) } & 0x0008, 0,
-                "the host class must receive OS double-click messages");
+            assert_ne!(
+                unsafe { GetClassLongPtrW(host.child as Hwnd, -26) } & 0x0008,
+                0,
+                "the host class must receive OS double-click messages"
+            );
         }
 
         #[test]
@@ -654,7 +807,11 @@ mod windows_surface {
             assert_eq!(take_clicks(host.child), 0);
             assert_eq!(take_activity(host.child), None);
             send_mouse(&host, WM_MOUSEMOVE, 25, 25);
-            assert_eq!(take_activity(host.child), None, "capture changes must not wake controls");
+            assert_eq!(
+                take_activity(host.child),
+                None,
+                "capture changes must not wake controls"
+            );
             send_mouse(&host, WM_LBUTTONDBLCLK, 25, 25);
             assert_eq!(take_clicks(host.child), 0, "wait for the second release");
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
@@ -675,6 +832,75 @@ mod windows_surface {
             send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
             assert_eq!(take_clicks(host.child), 1);
+        }
+
+        #[test]
+        fn overlay_corner_radius_defaults_to_square_and_rejects_invalid_values() {
+            let mut overlay: super::super::OverlayRect =
+                serde_json::from_value(serde_json::json!({
+                    "x": 20, "y": 10, "width": 64, "height": 80,
+                }))
+                .unwrap();
+            assert_eq!(overlay.border_radius, 0.0);
+            for invalid in [-1.0, f64::NAN, f64::INFINITY, 100_001.0] {
+                overlay.border_radius = invalid;
+                let presentation = SurfacePresentation {
+                    overlays: vec![overlay],
+                    ..Default::default()
+                };
+                assert!(presentation.validate().is_err());
+            }
+        }
+
+        #[test]
+        fn rounded_overlay_keeps_video_visible_in_all_four_corners() {
+            let host = test_host();
+            let target = NativeSurfaceTarget {
+                parent: host.parent,
+                child: host.child,
+                width: 100,
+                height: 100,
+                ..Default::default()
+            };
+            let scale = f64::from(unsafe { GetDpiForWindow(host.parent as Hwnd).max(96) }) / 96.0;
+            let overlay = serde_json::from_value(serde_json::json!({
+                "x": 20.0 / scale, "y": 10.0 / scale,
+                "width": 64.0 / scale, "height": 80.0 / scale, "borderRadius": 18.0 / scale,
+            }))
+            .unwrap();
+            set_presentation(
+                target,
+                SurfacePresentation {
+                    overlays: vec![overlay],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            unsafe {
+                let region = CreateRectRgn(0, 0, 0, 0);
+                assert_ne!(GetWindowRgn(host.child as Hwnd, region), 0);
+                for (x, y) in [(20, 10), (83, 10), (20, 89), (83, 89)] {
+                    assert_ne!(
+                        PtInRegion(region, x, y),
+                        0,
+                        "video must show through rounded corner ({x}, {y})"
+                    );
+                }
+                for (x, y) in [(52, 10), (20, 50), (83, 50), (52, 88), (52, 50)] {
+                    assert_eq!(
+                        PtInRegion(region, x, y),
+                        0,
+                        "the rounded panel itself must be exposed to the WebView at ({x}, {y})"
+                    );
+                }
+                set_presentation(target, SurfacePresentation::default()).unwrap();
+                assert_eq!(
+                    GetWindowRgn(host.child as Hwnd, region),
+                    0,
+                    "dismissal must restore the full video surface"
+                );
+                DeleteObject(region);
+            }
         }
 
         #[test]
@@ -700,6 +926,7 @@ mod windows_surface {
                         y: 20.0 / scale,
                         width: 100.0 / scale,
                         height: 30.0 / scale,
+                        border_radius: 0.0,
                     }],
                 },
             )
@@ -739,13 +966,18 @@ mod windows_surface {
 
 #[cfg(windows)]
 pub use windows_surface::{
-    apply, create, destroy, hide, is_valid, scale_css_bounds, set_presentation, take_activity,
-    take_clicks,
+    apply, clear_wheel, create, destroy, hide, is_valid, scale_css_bounds, set_presentation,
+    take_activity, take_clicks, take_wheel_steps,
 };
 
 #[cfg(not(windows))]
 pub fn take_activity(_child: usize) -> Option<PointerActivity> {
     None
+}
+
+#[cfg(not(windows))]
+pub fn take_wheel_steps(_child: usize) -> Vec<i32> {
+    Vec::new()
 }
 
 #[cfg(not(windows))]

@@ -12,6 +12,7 @@ import type {
   MediaItem,
   MediaReference,
   PlaybackSnapshot,
+  PlaybackAudioState,
   PlaybackSurfaceBounds,
   PlaybackPresentation,
   VideoSizingMode,
@@ -149,6 +150,16 @@ export async function chooseFile(): Promise<string | null> {
   }
 }
 
+export async function chooseSubtitleFile(): Promise<string | null> {
+  try {
+    const selected = await open({
+      title: "Load subtitles", directory: false, multiple: false,
+      filters: [{ name: "Subtitle files", extensions: ["srt", "ass", "ssa", "vtt", "SRT", "ASS", "SSA", "VTT"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  } catch (error: unknown) { throw normalizeCommandError(error); }
+}
+
 /** `path` must be a user-selected or Rust-returned path; Rust validates it again. */
 export function listDirectory(path: string, options: DirectoryOptions): Promise<DirectorySnapshot> {
   return invokeCommand<DirectorySnapshot>("list_directory", { path, options });
@@ -264,6 +275,26 @@ export function playbackSetVolume(value: number): Promise<PlaybackSnapshot> {
   return invokeCommand<PlaybackSnapshot>("playback_set_volume", { value });
 }
 
+export function playbackAdjustVolume(delta: number): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_adjust_volume", { delta });
+}
+
+export function playbackToggleMute(): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_toggle_mute");
+}
+
+export function playbackGetAudioState(): Promise<PlaybackAudioState> {
+  return invokeCommand<PlaybackAudioState>("playback_get_audio_state");
+}
+
+export function playbackRetryAudioSave(): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_retry_audio_save");
+}
+
+export function playbackAudioFlushComplete(): Promise<void> {
+  return invokeCommand<void>("playback_audio_flush_complete");
+}
+
 export function playbackSetSpeed(value: number): Promise<PlaybackSnapshot> {
   return invokeCommand<PlaybackSnapshot>("playback_set_speed", { value });
 }
@@ -276,8 +307,16 @@ export function playbackSelectAudioTrack(id: number | null): Promise<PlaybackSna
   return invokeCommand<PlaybackSnapshot>("playback_select_audio_track", { id });
 }
 
-export function playbackSelectSubtitleTrack(id: number | null): Promise<PlaybackSnapshot> {
-  return invokeCommand<PlaybackSnapshot>("playback_select_subtitle_track", { id });
+export function playbackSelectSubtitleTrack(id: number | null, subtitleSessionId: string): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_select_subtitle_track", { id, subtitleSessionId });
+}
+
+export function playbackLoadSubtitle(path: string, subtitleSessionId: string): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_load_subtitle", { path, subtitleSessionId });
+}
+
+export function playbackSetSubtitleAutomatic(subtitleSessionId: string): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_set_subtitle_automatic", { subtitleSessionId });
 }
 
 export function playbackGetState(): Promise<PlaybackSnapshot> {

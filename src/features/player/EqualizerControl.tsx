@@ -1,9 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
+import { useAtomValue, useSetAtom } from "jotai";
+import { equalizerSaveStatusAtom, persistEqualizerGainsAtom, settingsAtom } from "../../app/state/appAtoms";
+import type { EqualizerGains } from "../../types";
 import type { PlaybackService } from "./playerTypes";
 
 const BANDS = ["100 Hz", "300 Hz", "1 kHz", "3 kHz", "10 kHz"];
-const PRESETS: Record<string, number[]> = {
+const PRESETS: Record<string, EqualizerGains> = {
   Flat: [0, 0, 0, 0, 0],
   "Bass boost": [6, 3, 0, 0, 0],
   Voice: [-3, -1, 3, 4, 0],
@@ -17,7 +20,9 @@ export function EqualizerControl({ mediaId, ready, available, service, open, onO
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [gains, setGains] = useState(PRESETS.Flat);
+  const gains = useAtomValue(settingsAtom).equalizerGains;
+  const setGains = useSetAtom(persistEqualizerGainsAtom);
+  const saveStatus = useAtomValue(equalizerSaveStatusAtom);
   const [error, setError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -28,6 +33,7 @@ export function EqualizerControl({ mediaId, ready, available, service, open, onO
   const popupId = useId();
   const appliedToMedia = useRef<string | null>(null);
   const preset = Object.keys(PRESETS).find((name) => PRESETS[name].every((value, i) => value === gains[i])) ?? "Custom";
+  const saveError = saveStatus === "error" ? "Could not save equalizer settings. Try again." : null;
 
   useEffect(() => {
     if (!open) return;
@@ -72,13 +78,13 @@ export function EqualizerControl({ mediaId, ready, available, service, open, onO
     </button>
     {open && <div id={popupId} className="lp-player-equalizer-popover" role="group" aria-label="Audio equalizer" data-player-overlay>
       <div className="lp-player-equalizer-heading"><strong>Equalizer</strong>
-        <button type="button" onClick={() => setGains([...PRESETS.Flat])} disabled={!available || !ready}>Reset</button>
+        <button type="button" onClick={() => void setGains([...PRESETS.Flat])} disabled={!available || !ready}>Reset</button>
       </div>
       {!available && <p>Equalizer is available with native playback.</p>}
       {available && !ready && <p>Equalizer will be available when the video opens.</p>}
       <fieldset disabled={!available || !ready}>
         <label className="lp-player-equalizer-preset">Preset
-          <select aria-label="Equalizer preset" value={preset} onChange={(event) => setGains([...PRESETS[event.target.value]])}>
+          <select aria-label="Equalizer preset" value={preset} onChange={(event) => void setGains([...PRESETS[event.target.value]])}>
             {Object.keys(PRESETS).map((name) => <option key={name}>{name}</option>)}
             {preset === "Custom" && <option disabled>Custom</option>}
           </select>
@@ -87,13 +93,19 @@ export function EqualizerControl({ mediaId, ready, available, service, open, onO
           <span>{band}</span>
           <input type="range" min={-12} max={12} step={1} value={gains[index]}
             aria-label={`${band} gain`} aria-valuetext={`${gains[index]} decibels`}
-            onChange={(event) => setGains((current) => current.map((value, i) => i === index ? Number(event.target.value) : value))} />
+            onChange={(event) => {
+              const gain = Number(event.currentTarget.value);
+              void setGains((current) => current.map((value, i) => i === index ? gain : value) as EqualizerGains);
+            }} />
           <output>{gains[index] > 0 ? "+" : ""}{gains[index]} dB</output>
         </label>)}
       </fieldset>
-      {error ? <div className="lp-player-equalizer-status" role="alert">{error}
-        <button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button>
-      </div> : <p className="lp-player-equalizer-status" aria-live="polite">{available && ready ? applying ? "Applying…" : "Applied" : "−12 to +12 dB"}</p>}
+      {error || saveError ? <div className="lp-player-equalizer-status" role="alert">{[error, saveError].filter(Boolean).join(" ")}
+        <button type="button" onClick={() => {
+          if (error) setRetry((value) => value + 1);
+          if (saveError) void setGains((current) => current);
+        }}>Retry</button>
+      </div> : <p className="lp-player-equalizer-status" aria-live="polite">{available && ready ? applying ? "Applying…" : saveStatus === "saving" ? "Saving…" : "Applied" : "−12 to +12 dB"}</p>}
     </div>}
   </div>;
 }

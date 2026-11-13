@@ -27,7 +27,7 @@ import { useCurrentNavigation } from "./useCurrentNavigation";
 import {
   clearPlayerAtom,
   currentFolderAtom,
-  persistSettingsAtom,
+  persistSettingsChangesAtom,
   queueAtom,
   reportCommandErrorAtom,
   selectedMediaAtom,
@@ -74,19 +74,18 @@ export function useNavigationCommands({
   const setSelectedMedia = useSetAtom(selectedMediaAtom);
   const setQueue = useSetAtom(queueAtom);
   const clearPlayer = useSetAtom(clearPlayerAtom);
-  const persistSettings = useSetAtom(persistSettingsAtom);
+  const persistSettings = useSetAtom(persistSettingsChangesAtom);
   const reportCommandError = useSetAtom(reportCommandErrorAtom);
 
   const selectFolder = useCallback(async (path: string) => {
-    const nextSettings = { ...settings, lastFolder: path };
     setCurrentFolder(path);
     setStaleFolder(null);
     try {
-      await persistSettings(nextSettings);
+      await persistSettings({ lastFolder: path });
     } catch (error: unknown) {
       reportCommandError(error);
     }
-  }, [persistSettings, reportCommandError, setCurrentFolder, setStaleFolder, settings]);
+  }, [persistSettings, reportCommandError, setCurrentFolder, setStaleFolder]);
 
   const closeActivePlayer = useCallback(() => {
     if (!selectedMedia) return;
@@ -144,16 +143,12 @@ export function useNavigationCommands({
       state: playerNavigationState(`${location.pathname}${location.search}`),
     });
 
-    const nextSettings = {
-      ...settings,
-      lastOpenedMedia: media.canonicalPath,
-    };
     try {
-      await persistSettings(nextSettings);
+      await persistSettings({ lastOpenedMedia: media.canonicalPath });
     } catch (error: unknown) {
       reportCommandError(error);
     }
-  }, [location.pathname, location.search, navigate, persistSettings, reportCommandError, setQueue, setSelectedMedia, settings]);
+  }, [location.pathname, location.search, navigate, persistSettings, reportCommandError, setQueue, setSelectedMedia]);
 
   const openFile = useCallback(async (path: string) => {
     const media = await readMediaMetadata(path);
@@ -227,14 +222,12 @@ export function useNavigationCommands({
 
   const handleDirectMediaLoaded = useCallback((media: PlayerMedia) => {
     setSelectedMedia(media);
-    const nextSettings = {
-      ...settings,
-      lastOpenedMedia: media.canonicalPath,
-    };
-    void persistSettings(nextSettings).catch((error: unknown) => {
+    setQueue((current) => current.some((item) => item.id === media.id && item.canonicalPath === media.canonicalPath)
+      ? current : [media]);
+    void persistSettings({ lastOpenedMedia: media.canonicalPath }).catch((error: unknown) => {
       reportCommandError(error);
     });
-  }, [persistSettings, reportCommandError, setSelectedMedia, settings]);
+  }, [persistSettings, reportCommandError, setQueue, setSelectedMedia]);
 
   return {
     isPlayerRoute: location.pathname === PLAYER_PATH,

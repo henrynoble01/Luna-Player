@@ -12,6 +12,7 @@ import type {
   VideoSizingMode,
   PlaybackState,
   PlaybackTrack,
+  PlaybackAudioState,
   PlaybackLifecycle,
   SavePlaybackStateInput as SharedSavePlaybackStateInput,
 } from "../../types";
@@ -85,9 +86,19 @@ export interface PlaybackService {
   playbackPause(): Promise<PlaybackSnapshot>;
   playbackSeek(positionMs: number): Promise<PlaybackSnapshot>;
   playbackSetVolume(value: number): Promise<PlaybackSnapshot>;
+  /** Global audio support; optional for legacy/test playback adapters. */
+  playbackGetAudioState?(): Promise<PlaybackAudioState>;
+  playbackAdjustVolume?(delta: number): Promise<PlaybackSnapshot>;
+  playbackToggleMute?(): Promise<PlaybackSnapshot>;
+  playbackRetryAudioSave?(): Promise<PlaybackSnapshot>;
+  subscribeToAudioState?(listener: (audio: PlaybackAudioState) => void): MaybePromise<Unsubscribe>;
+  subscribeToAudioFlush?(listener: () => void): MaybePromise<Unsubscribe>;
+  playbackAudioFlushComplete?(): Promise<void>;
   playbackSetSpeed(value: number): Promise<PlaybackSnapshot>;
   playbackSelectAudioTrack(id: number | null): Promise<PlaybackSnapshot>;
-  playbackSelectSubtitleTrack(id: number | null): Promise<PlaybackSnapshot>;
+  playbackSelectSubtitleTrack(id: number | null, subtitleSessionId: string): Promise<PlaybackSnapshot>;
+  playbackLoadSubtitle?(path: string, subtitleSessionId: string): Promise<PlaybackSnapshot>;
+  playbackSetSubtitleAutomatic?(subtitleSessionId: string): Promise<PlaybackSnapshot>;
   playbackGetState(): Promise<PlaybackSnapshot>;
   playbackClose(): Promise<PlaybackSnapshot>;
   /** Optional for lightweight test adapters; native Tauri service implements it. */
@@ -129,6 +140,11 @@ export interface PlaybackControllerState {
   } | null;
   lastAudioTrack: number | null;
   lastSubtitleTrack: number | null;
+  subtitleSessionId: string | null;
+  subtitleMode: "automatic" | "off" | "manual";
+  subtitleBusy: boolean;
+  subtitlePicking: boolean;
+  subtitleError: string | null;
   audioTracks: PlaybackTrack[];
   subtitleTracks: PlaybackTrack[];
   mediaSource: string | null;

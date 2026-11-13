@@ -4,6 +4,8 @@ export function settingsEqual(left: AppSettings, right: AppSettings): boolean {
   return left.lastFolder === right.lastFolder &&
     left.lastOpenedMedia === right.lastOpenedMedia &&
     left.viewMode === right.viewMode &&
+    left.libraryBrowseMode === right.libraryBrowseMode &&
+    left.equalizerGains.every((gain, index) => gain === right.equalizerGains[index]) &&
     left.density === right.density &&
     left.thumbnailSize === right.thumbnailSize &&
     left.sortField === right.sortField &&

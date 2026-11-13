@@ -9,10 +9,13 @@ import { PlaybackSurface } from "./PlaybackSurface";
 import { PlayerControls, VIDEO_SIZING_MODES } from "./PlayerControls";
 import { PlayerHeader } from "./PlayerHeader";
 import { PlayerTrackMenu } from "./PlayerTrackMenu";
+import { SubtitleMenu } from "./SubtitleMenu";
 import { PlaybackSpeedMenu } from "./PlaybackSpeedMenu";
 import { EqualizerControl } from "./EqualizerControl";
 import { RepeatControl, type RepeatMode } from "./RepeatControl";
 import { VolumeControl } from "./VolumeControl";
+import { WheelVolumeControl } from "./WheelVolumeControl";
+import { VOLUME_STEP } from "./playerFormatters";
 import { useFullscreenControls } from "./useFullscreenControls";
 import { useNativePresentation } from "./useNativePresentation";
 import { PlayerQueue } from "./PlayerQueue";
@@ -33,6 +36,7 @@ import {
 } from "./playerTypes";
 import { usePlaybackController } from "./usePlaybackController";
 import { usePlayerKeyboardShortcuts } from "./usePlayerKeyboardShortcuts";
+import { usePlayerVolumeWheel } from "./usePlayerVolumeWheel";
 import "./player.css";
 
 export interface PlayerViewProps {
@@ -99,10 +103,15 @@ export function PlayerView({
     subscribeToPlaybackError,
     autoPlay,
   });
+  const [volumeWheelActivity, setVolumeWheelActivity] = useState(0);
+  usePlayerVolumeWheel(playerRef, media.id, (delta) => {
+    setVolumeWheelActivity((revision) => revision + 1);
+    void controller.adjustVolume(delta);
+  });
   const chrome = useFullscreenControls({ fullscreen: isFullscreen,
-    pinned: volumeOpen || speedOpen || equalizerOpen || !!trackMenu || !!controller.error ||
+    pinned: controller.subtitleBusy || volumeOpen || speedOpen || equalizerOpen || !!trackMenu || !!controller.error || !!controller.resumeNotice ||
       (isFullscreen && !!shell && !shell.sidebarCollapsed), rootRef, service: playbackService,
-    onNativePress: () => { setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); } });
+    onNativePress: () => { if (controller.subtitlePicking) return; setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); } });
   useNativePresentation(rootRef, playbackService, isFullscreen, chrome.hidden, setPlayerNotice);
   useEffect(() => { shell?.setFullscreen(isFullscreen); }, [isFullscreen, shell?.setFullscreen]);
   useEffect(() => { shell?.setControlsHidden(chrome.hidden); }, [chrome.hidden, shell?.setControlsHidden]);
@@ -308,10 +317,10 @@ export function PlayerView({
       void controller.skip(10);
     },
     onVolumeUp: () => {
-      void controller.setVolume(controller.volume + 5);
+      void controller.adjustVolume(VOLUME_STEP);
     },
     onVolumeDown: () => {
-      void controller.setVolume(controller.volume - 5);
+      void controller.adjustVolume(-VOLUME_STEP);
     },
     onToggleMute: () => {
       void controller.toggleMute();
@@ -348,14 +357,19 @@ export function PlayerView({
     <div ref={playerRef} className={`lp-player${isFullscreen ? " lp-player-fullscreen" : ""}${chrome.hidden ? " lp-player-controls-hidden" : ""}`} aria-label="Luna Player">
       <div className={`lp-player-main${sidebarTarget ? " lp-player-main-with-sidebar" : ""}`}>
         <section className="lp-player-stage" aria-label="Video player">
+          <WheelVolumeControl key={`wheel-volume:${media.id}`} volume={controller.volume} activity={volumeWheelActivity}
+            enabled={sizingReady && !volumeOpen} onVolumeChange={(volume) => void controller.setVolume(volume)} />
           <div className="lp-player-upper lp-player-chrome" inert={chrome.hidden} data-player-overlay>
             <PlayerHeader media={media} onClose={() => void closePlayer()} actions={<>
               <PlayerTrackMenu kind="audio" tracks={controller.audioTracks} selected={controller.lastAudioTrack}
                 open={trackMenu === "audio"} onOpenChange={(open) => { setTrackMenu(open ? "audio" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); }}
                 onChange={(id) => void controller.selectAudioTrack(id)} />
-              <PlayerTrackMenu kind="subtitle" tracks={controller.subtitleTracks} selected={controller.lastSubtitleTrack}
+              <SubtitleMenu key={controller.subtitleSessionId ?? media.id} tracks={controller.subtitleTracks} selected={controller.lastSubtitleTrack}
+                mode={controller.subtitleMode} ready={sizingReady} available={!(controller.mediaSource ?? fallbackSource)}
+                busy={controller.subtitleBusy} picking={controller.subtitlePicking} error={controller.subtitleError}
                 open={trackMenu === "subtitle"} onOpenChange={(open) => { setTrackMenu(open ? "subtitle" : null); setVolumeOpen(false); setSpeedOpen(false); setEqualizerOpen(false); }}
-                onChange={(id) => void controller.selectSubtitleTrack(id)} />
+                onSelect={(id) => void controller.selectSubtitleTrack(id)}
+                onAutomatic={() => void controller.setSubtitleAutomatic()} onLoad={controller.loadSubtitleFile} />
             </>} />
             <div className="lp-player-shortcuts" aria-label="Playback shortcuts">
               <PlaybackSpeedMenu speed={controller.speed} onSpeedChange={(speed) => void controller.setSpeed(speed)}
@@ -366,6 +380,7 @@ export function PlayerView({
                 onOpenChange={(open) => { setEqualizerOpen(open); setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); }} />
               <RepeatControl mode={repeatMode} onChange={setRepeatMode} />
               <VolumeControl volume={controller.volume} muted={controller.muted}
+                error={controller.volumeError} onRetry={() => void controller.retryVolumeSave()}
                 open={volumeOpen} onOpenChange={(open) => { setVolumeOpen(open); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); }}
                 onVolumeChange={(volume) => void controller.setVolume(volume)} onToggleMute={() => void controller.toggleMute()} />
             </div>
