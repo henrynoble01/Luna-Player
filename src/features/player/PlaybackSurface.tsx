@@ -68,20 +68,29 @@ export function PlaybackSurface({
       return;
     }
 
+    let previousKey = "";
     const measure = () => {
       const bounds = frame.getBoundingClientRect();
-      onResize({
+      const next = {
         x: bounds.left,
         y: bounds.top,
         width: bounds.width,
         height: bounds.height,
-      });
+      };
+      const key = `${next.x},${next.y},${next.width},${next.height}`;
+      if (key === previousKey) return;
+      previousKey = key;
+      onResize(next);
     };
     measure();
     const observer = typeof ResizeObserver === "undefined"
       ? null
       : new ResizeObserver(measure);
     observer?.observe(frame);
+    const sidebar = frame.closest(".lp-player-shell")?.querySelector(".lp-shell-sidebar");
+    if (sidebar) {
+      observer?.observe(sidebar);
+    }
     window.addEventListener("resize", measure);
     // The native child window is positioned in OS coordinates, so keep it
     // aligned when the player is scrolled inside the app shell as well.

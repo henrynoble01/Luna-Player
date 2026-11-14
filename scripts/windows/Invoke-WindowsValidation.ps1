@@ -84,7 +84,7 @@ function Get-LunaUninstallEntries {
         Get-ChildItem -Path $location -ErrorAction SilentlyContinue |
             ForEach-Object {
                 $properties = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
-                if ($properties.DisplayName -like "*Luma Player*") {
+                if ($properties.DisplayName -like "*Luna Player*") {
                     $properties | Add-Member -NotePropertyName RegistryKey -NotePropertyValue $_.PSChildName -PassThru
                 }
             }
@@ -101,10 +101,10 @@ function Find-LunaExecutable {
     }
 
     $candidates = @(
-        (Join-Path $env:LOCALAPPDATA "Luma Player\luna-player.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\Luma Player\luna-player.exe"),
-        (Join-Path ${env:ProgramFiles} "Luma Player\luna-player.exe"),
-        (Join-Path ${env:ProgramFiles(x86)} "Luma Player\luna-player.exe")
+        (Join-Path $env:LOCALAPPDATA "Luna Player\luna-player.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Luna Player\luna-player.exe"),
+        (Join-Path ${env:ProgramFiles} "Luna Player\luna-player.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Luna Player\luna-player.exe")
     )
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -219,7 +219,7 @@ function Test-InstalledAssociation {
                     $commandPath = Join-Path (Join-Path $root $progid) "shell\open\command"
                     if (Test-Path -LiteralPath $commandPath) {
                         $command = (Get-Item -LiteralPath $commandPath).GetValue("")
-                        if ($command -match "(?i)(luma|luna)[-_ ]player") {
+                        if ($command -match "(?i)luna[-_ ]player") {
                             $association = "$extension -> $command"
                             break
                         }
@@ -232,7 +232,7 @@ function Test-InstalledAssociation {
     if ($association) {
         Add-ValidationResult "Explorer Open With registration" "PASS" $association
     } else {
-        Add-ValidationResult "Explorer Open With registration" "FAIL" "No installed video association points to Luma Player."
+        Add-ValidationResult "Explorer Open With registration" "FAIL" "No installed video association points to Luna Player."
     }
 }
 
@@ -376,7 +376,7 @@ function Invoke-Uninstaller {
         else { $_.WindowsInstaller -ne 1 }
     } | Select-Object -First 1
     if (-not $entry) {
-        Add-ValidationResult "$Kind uninstall" "FAIL" "No matching Luma Player uninstall registration was found."
+        Add-ValidationResult "$Kind uninstall" "FAIL" "No matching Luna Player uninstall registration was found."
         return
     }
 
@@ -517,7 +517,7 @@ try {
 
     $exe = Find-LunaExecutable
     if ($RunUi -and -not $exe) {
-        Add-ValidationResult "Installed executable discovery" "BLOCKED" "Pass -ExecutablePath or install a Luma Player artifact first."
+        Add-ValidationResult "Installed executable discovery" "BLOCKED" "Pass -ExecutablePath or install a Luna Player artifact first."
     } elseif ($RunUi) {
         $processName = [System.IO.Path]::GetFileNameWithoutExtension($exe)
         $existing = @(Get-Process -Name $processName -ErrorAction SilentlyContinue)

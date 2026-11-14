@@ -12,7 +12,7 @@ export function BrandLogo({ collapsed = false, className }: BrandLogoProps) {
         viewBox="0 0 512 512"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        aria-label="Luma Player"
+        aria-label="Luna Player"
         role="img"
         className={cn("size-9 shrink-0 text-luna-text", className)}
       >
@@ -28,7 +28,7 @@ export function BrandLogo({ collapsed = false, className }: BrandLogoProps) {
     <svg
       viewBox="280 90 690 430"
       xmlns="http://www.w3.org/2000/svg"
-      aria-label="Luma Player"
+      aria-label="Luna Player"
       role="img"
       className={cn("h-12 w-28 shrink-0 text-luna-text", className)}
     >
@@ -44,7 +44,7 @@ export function BrandLogo({ collapsed = false, className }: BrandLogoProps) {
         <rect x="300" y="400" width="15" height="80" />
         <rect x="329" y="465" width="34" height="15" />
 
-        {/* uma */}
+        {/* una */}
         <text
           x="372"
           y="480"
@@ -53,7 +53,7 @@ export function BrandLogo({ collapsed = false, className }: BrandLogoProps) {
           fontSize="115"
           stroke="none"
         >
-          uma
+          una
         </text>
 
         {/* P */}

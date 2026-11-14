@@ -65,9 +65,9 @@ function describeHomeError(error: unknown): string {
     case "not_found":
       return "The saved library location is no longer available. Choose another folder to continue.";
     case "access_denied":
-      return "Luma could not read the saved library location. Check its permissions or choose another folder.";
+      return "Luna could not read the saved library location. Check its permissions or choose another folder.";
     case "database":
-      return "Your local library data could not be read. The rest of Luma is still available, and you can try again.";
+      return "Your local library data could not be read. The rest of Luna is still available, and you can try again.";
     default:
       return getErrorMessage(
         error,
@@ -81,15 +81,15 @@ function describeActionError(error: unknown): string {
     case "not_found":
       return "That location is no longer available. Choose a different folder or file.";
     case "access_denied":
-      return "Luma could not open that location because access was denied.";
+      return "Luna could not open that location because access was denied.";
     case "unsupported_media":
       return "That file is not a supported media file.";
     case "database":
-      return "Luma could not save the latest library selection. Try again.";
+      return "Luna could not save the latest library selection. Try again.";
     default:
       return getErrorMessage(
         error,
-        "Luma could not complete that action. Try again.",
+        "Luna could not complete that action. Try again.",
       );
   }
 }
@@ -358,14 +358,14 @@ export function HomeView(
         <Card className="overflow-hidden p-6 md:p-8">
           <div className="max-w-2xl space-y-4">
             <p className="text-sm font-medium uppercase tracking-[0.18em] text-luna-accent">
-              Welcome to Luma
+              Welcome to Luna
             </p>
             <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">
               Your local media library, ready when you are.
             </h2>
             <p className="max-w-xl text-luna-muted">
               Choose a folder to browse your videos, or open one file directly.
-              Luma keeps your library and playback history on this device.
+              Luna keeps your library and playback history on this device.
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <Button
@@ -462,7 +462,7 @@ export function HomeView(
                   {sections.lastOpenedFolder}
                 </p>
                 <p className="mt-2 text-xs text-luna-muted">
-                  If the drive is disconnected, choose another folder and Luma
+                  If the drive is disconnected, choose another folder and Luna
                   will keep the rest of the page usable.
                 </p>
               </div>
@@ -485,7 +485,7 @@ export function HomeView(
 
       {hasHistory && (
         <p className="text-xs text-luna-muted">
-          Media stays local. File details update when Luma can reach the
+          Media stays local. File details update when Luna can reach the
           original path; unavailable entries can be removed from History.
         </p>
       )}

@@ -1,4 +1,4 @@
-# Luma Player native resources
+# Luna Player native resources
 
 Packaged Windows builds resolve media tools from this directory before falling
 back to the developer PATH. The approved layout is:

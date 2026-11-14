@@ -476,7 +476,7 @@ export function SettingsView({
             <div className="lp-settings-privacy">
               <span className="lp-settings-local-badge"><LockKeyhole size={13} aria-hidden="true" /> Stored locally</span>
               <p>
-                Luma keeps preferences, playback positions, and history locally
+                Luna keeps preferences, playback positions, and history locally
                 on this device. Nothing in this app sends your library to a
                 server.
               </p>

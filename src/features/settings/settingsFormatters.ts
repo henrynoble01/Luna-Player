@@ -44,9 +44,9 @@ export function describeSettingsError(
 
   if (action === "clear") {
     if (code === "database") {
-      return "Luma could not clear local history because the database is unavailable. Try again.";
+      return "Luna could not clear local history because the database is unavailable. Try again.";
     }
-    return errorMessage(error, "Luma could not clear history. Try again.");
+    return errorMessage(error, "Luna could not clear history. Try again.");
   }
 
   switch (code) {
@@ -57,7 +57,7 @@ export function describeSettingsError(
         ? "Saved preferences could not be read. The controls below use the current app values."
         : "Saved preferences could not be written. Your current choices are still shown; try saving again.";
     case "access_denied":
-      return "Luma could not access its local preferences. Check app permissions and try again.";
+      return "Luna could not access its local preferences. Check app permissions and try again.";
     default:
       return errorMessage(
         error,

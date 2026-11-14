@@ -87,10 +87,14 @@ it("places the queue in the left sidebar and preserves selection and sorting", a
   expect(within(queue).getAllByRole("listitem")[0]).toHaveTextContent("two.mp4");
   fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
   expect(queue).not.toBeVisible();
+  expect(queue.closest(".lp-player-sidebar-slot")).toHaveAttribute("inert");
+  expect(queue.closest(".lp-player-sidebar-slot")).toHaveAttribute("data-collapsed");
   expect(within(sidebar).getAllByRole("button", { name: /sidebar/ })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Show playback queue" })).not.toBeInTheDocument();
   fireEvent.click(within(sidebar).getByRole("button", { name: "Expand sidebar" }));
   expect(queue).toBeVisible();
+  expect(queue.closest(".lp-player-sidebar-slot")).not.toHaveAttribute("inert");
+  expect(queue.closest(".lp-player-sidebar-slot")).not.toHaveAttribute("data-collapsed");
   expect(service.playbackOpen).toHaveBeenCalledTimes(1);
 });
 

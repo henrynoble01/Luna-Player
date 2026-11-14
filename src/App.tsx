@@ -62,11 +62,11 @@ function App() {
   }, [theme]);
 
   const content = startupLoading
-    ? <LoadingState label="Restoring your Luma library" />
+    ? <LoadingState label="Restoring your Luna library" />
     : startupError && !currentFolder
     ? (
       <ErrorState
-        title="Luma could not restore its local state"
+        title="Luna could not restore its local state"
         description={startupError.message}
         action={
           <Button

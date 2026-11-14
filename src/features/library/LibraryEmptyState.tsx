@@ -44,7 +44,7 @@ const copy: Record<
   "no-videos-found": {
     title: "No videos found yet",
     description:
-      "Luma scans all installed and attached drives in the background. You can keep using the app while the scan finishes.",
+      "Luna scans all installed and attached drives in the background. You can keep using the app while the scan finishes.",
     icon: "video",
   },
 };

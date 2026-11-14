@@ -31,7 +31,7 @@ describe("desktop accessibility surface", () => {
     expect(screen.queryByRole("link", { name: "Home" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Library" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Folders" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("img", { name: "Luma Player" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Luna Player" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Choose folder" })).toBeEnabled();
     expect(screen.getByRole("complementary", { name: "Primary navigation" })).toHaveClass("w-16");
     expect(screen.queryByRole("button", { name: /Expand sidebar|Collapse sidebar|Toggle navigation/ })).not.toBeInTheDocument();
@@ -55,7 +55,7 @@ describe("desktop accessibility surface", () => {
 
     const expandButton = screen.getByRole("button", { name: "Expand sidebar" });
     expect(expandButton).toBeInTheDocument();
-    expect(screen.queryByRole("img", { name: "Luma Player" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Luna Player" })).not.toBeInTheDocument();
 
     fireEvent.click(expandButton);
     expect(onToggleCollapse).toHaveBeenCalledTimes(1);

@@ -1,6 +1,6 @@
-# Luma Player
+# Luna Player
 
-Luma Player is a local-first Windows media library built with React, Vite, and Tauri.
+Luna Player is a local-first Windows media library built with React, Vite, and Tauri.
 
 ## Prerequisites
 

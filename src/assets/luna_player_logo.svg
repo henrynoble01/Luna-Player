@@ -11,8 +11,8 @@
     <rect x="300" y="400" width="15" height="80"/>
     <rect x="329" y="465" width="34" height="15"/>
 
-    <!-- uma -->
-    <text x="372" y="480" font-family="Titillium Web, Arial, Helvetica, sans-serif" font-weight="700" font-size="115" stroke="none">uma</text>
+    <!-- una -->
+    <text x="372" y="480" font-family="Titillium Web, Arial, Helvetica, sans-serif" font-weight="700" font-size="115" stroke="none">una</text>
 
     <!-- P -->
     <rect x="628" y="400" width="15" height="80"/>

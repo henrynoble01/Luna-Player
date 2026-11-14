@@ -62,7 +62,7 @@ export function SidebarMenu({ collapsed, disabled, onBeforeRouteChange }: {
               links[next]?.focus();
             }
           }}>
-          <div className="px-3 py-2 text-xs text-luna-dim">Luma Player</div>
+          <div className="px-3 py-2 text-xs text-luna-dim">Luna Player</div>
           {items.map((item) => (
             <NavLink key={item.route} to={ROUTE_PATHS[item.route]} role="menuitem" tabIndex={-1}
               className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-normal text-luna-text hover:bg-luna-surface-hover focus:bg-luna-surface-hover focus:outline-none"
@@ -79,7 +79,10 @@ export function SidebarMenu({ collapsed, disabled, onBeforeRouteChange }: {
       <button ref={triggerRef} type="button" aria-label="Open app menu" aria-haspopup="menu"
         aria-expanded={open} aria-controls={open ? menuId : undefined} disabled={disabled}
         title={collapsed ? "App menu" : undefined}
-        className={cn("flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-2 text-sm font-normal text-luna-muted hover:bg-luna-surface-hover hover:text-luna-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent", collapsed && "justify-center")}
+        className={cn(
+          "flex min-h-11 w-full items-center overflow-hidden rounded-xl px-2 py-2 text-sm font-normal text-luna-muted transition-[gap,color,background-color] duration-280 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none hover:bg-luna-surface-hover hover:text-luna-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent",
+          collapsed ? "gap-0" : "gap-3",
+        )}
         onClick={() => setOpen((current) => !current)}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -89,7 +92,16 @@ export function SidebarMenu({ collapsed, disabled, onBeforeRouteChange }: {
           }
         }}>
         <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-luna-surface-hover"><Icon name="sliders" className="size-4" /></span>
-        {!collapsed && <><span className="flex-1 text-left">Luma Player</span><span aria-hidden="true" className="px-1">···</span></>}
+        <span
+          aria-hidden={collapsed || undefined}
+          className={cn(
+            "flex min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap transition-[opacity,transform,max-width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
+            collapsed ? "max-w-0 -translate-x-1 opacity-0" : "max-w-52 translate-x-0 opacity-100",
+          )}
+        >
+          <span className="flex-1 text-left">Luna Player</span>
+          <span aria-hidden="true" className="px-1">···</span>
+        </span>
       </button>
     </div>
   );
