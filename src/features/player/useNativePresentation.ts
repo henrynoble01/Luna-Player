@@ -2,15 +2,33 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { PlaybackPresentation } from "../../types";
 import type { PlaybackService } from "./playerTypes";
 
+function subtitleBottomInset(root: HTMLElement, fullscreen: boolean, controlsHidden: boolean): number {
+  if (!fullscreen || controlsHidden) return 0;
+  const viewport = root.querySelector<HTMLElement>(".lp-player-surface-frame");
+  const controls = root.querySelector<HTMLElement>(".lp-player-bottom");
+  if (!viewport || !controls || !controls.getClientRects().length) return 0;
+  const style = getComputedStyle(controls);
+  if (style.visibility === "hidden" || style.display === "none") return 0;
+  const video = viewport.getBoundingClientRect();
+  const bar = controls.getBoundingClientRect();
+  if (video.height <= 0 || bar.height <= 0 || bar.top >= video.bottom || bar.bottom <= video.top ||
+    bar.right <= video.left || bar.left >= video.right) return 0;
+  // CSS coordinates cancel out in this ratio, including Windows DPI scaling.
+  // Leave a small gap above the seek bar as well as the occupied controls area.
+  return Math.min(1, Math.ceil((video.bottom - Math.max(video.top, bar.top) + 8) / video.height * 1000) / 1000);
+}
+
 /** Keep one native viewport; reveal WebView controls using window regions. */
 export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, service: PlaybackService,
   fullscreen: boolean, controlsHidden: boolean, onError: (message: string) => void) {
   const state = useRef({ fullscreen, controlsHidden, onError });
+  const scheduleMeasurement = useRef<() => void>(() => undefined);
   state.current = { fullscreen, controlsHidden, onError };
   useEffect(() => {
     const root = rootRef.current;
     const send = service.playbackSetPresentation;
     if (!root || !send) return;
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     let stopped = false, running = false, frame = 0, previous = "";
     let pending: PlaybackPresentation | null = null;
     const flush = async () => {
@@ -37,12 +55,17 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
             ...(Number.isFinite(radius) && radius > 0
               ? { borderRadius: Math.min(radius, rect.width / 2, rect.height / 2) } : {}) };
         }).filter((rect) => rect.width > 0 && rect.height > 0).slice(0, 32);
-      const next = { fullscreen: state.current.fullscreen, controlsHidden: state.current.controlsHidden, overlays };
+      const inset = subtitleBottomInset(root, state.current.fullscreen, state.current.controlsHidden);
+      const next = { fullscreen: state.current.fullscreen, controlsHidden: state.current.controlsHidden, overlays,
+        animateSubtitlePosition: !motion?.matches,
+        ...(inset > 0 ? { subtitleBottomInset: inset } : {}) };
       const key = JSON.stringify(next);
       if (key !== previous) { previous = key; pending = next; void flush(); }
       root.querySelectorAll<HTMLElement>("[data-player-overlay]").forEach((element) => resize?.observe(element));
     };
     const schedule = () => { if (!frame && !stopped) frame = requestAnimationFrame(measure); };
+    scheduleMeasurement.current = schedule;
+    motion?.addEventListener("change", schedule);
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
     resize?.observe(root);
     const mutations = new MutationObserver(schedule);
@@ -54,8 +77,10 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
     measure();
     return () => {
       stopped = true;
+      scheduleMeasurement.current = () => undefined;
       cancelAnimationFrame(frame);
       resize?.disconnect(); mutations.disconnect();
+      motion?.removeEventListener("change", schedule);
       root.removeEventListener("transitionend", schedule);
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
@@ -63,4 +88,5 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
       void flush();
     };
   }, [rootRef, service]);
+  useEffect(() => { scheduleMeasurement.current(); }, [fullscreen, controlsHidden]);
 }

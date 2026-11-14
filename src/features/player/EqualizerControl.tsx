@@ -1,7 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { equalizerSaveStatusAtom, persistEqualizerGainsAtom, settingsAtom } from "../../app/state/appAtoms";
+import {
+  audioCleanupSaveStatusAtom,
+  equalizerSaveStatusAtom,
+  persistAudioCleanupAtom,
+  persistEqualizerGainsAtom,
+  settingsAtom,
+} from "../../app/state/appAtoms";
 import type { EqualizerGains } from "../../types";
 import type { PlaybackService } from "./playerTypes";
 
@@ -20,20 +26,32 @@ export function EqualizerControl({ mediaId, ready, available, service, open, onO
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const gains = useAtomValue(settingsAtom).equalizerGains;
+  const settings = useAtomValue(settingsAtom);
+  const gains = settings.equalizerGains;
+  const noiseReduction = settings.audioNoiseReduction;
+  const dialogueClarity = settings.audioDialogueClarity;
   const setGains = useSetAtom(persistEqualizerGainsAtom);
+  const setAudioCleanup = useSetAtom(persistAudioCleanupAtom);
   const saveStatus = useAtomValue(equalizerSaveStatusAtom);
+  const cleanupSaveStatus = useAtomValue(audioCleanupSaveStatusAtom);
   const [error, setError] = useState<string | null>(null);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
+  const [applyingCleanup, setApplyingCleanup] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [cleanupRetry, setCleanupRetry] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const dismiss = useRef(onOpenChange);
   dismiss.current = onOpenChange;
   const popupId = useId();
   const appliedToMedia = useRef<string | null>(null);
+  const cleanupAppliedToMedia = useRef<string | null>(null);
   const preset = Object.keys(PRESETS).find((name) => PRESETS[name].every((value, i) => value === gains[i])) ?? "Custom";
-  const saveError = saveStatus === "error" ? "Could not save equalizer settings. Try again." : null;
+  const saveError = [
+    saveStatus === "error" ? "Could not save equalizer settings. Try again." : null,
+    cleanupSaveStatus === "error" ? "Could not save audio cleanup settings. Try again." : null,
+  ].filter(Boolean).join(" ") || null;
 
   useEffect(() => {
     if (!open) return;
@@ -64,6 +82,27 @@ export function EqualizerControl({ mediaId, ready, available, service, open, onO
     }, 180);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [available, gains, mediaId, ready, retry, service]);
+
+  useEffect(() => {
+    if (!ready || !available || !service.playbackSetAudioCleanup) return;
+    if (!noiseReduction && !dialogueClarity && cleanupAppliedToMedia.current !== mediaId) {
+      setApplyingCleanup(false);
+      setCleanupError(null);
+      return;
+    }
+    let cancelled = false;
+    setApplyingCleanup(true);
+    setCleanupError(null);
+    cleanupAppliedToMedia.current = mediaId;
+    void service.playbackSetAudioCleanup(noiseReduction, dialogueClarity)
+      .catch(() => {
+        if (!cancelled) setCleanupError("Could not apply audio cleanup. Try again.");
+      })
+      .finally(() => {
+        if (!cancelled) setApplyingCleanup(false);
+      });
+    return () => { cancelled = true; };
+  }, [available, cleanupRetry, dialogueClarity, mediaId, noiseReduction, ready, service]);
 
   return <div ref={root} className="lp-player-equalizer-control" data-player-hold-open={open || undefined}
     onKeyDown={(event) => {
@@ -99,13 +138,49 @@ export function EqualizerControl({ mediaId, ready, available, service, open, onO
             }} />
           <output>{gains[index] > 0 ? "+" : ""}{gains[index]} dB</output>
         </label>)}
+        <div className="lp-player-audio-cleanup" role="group" aria-label="Audio cleanup">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={noiseReduction}
+            onClick={() => void setAudioCleanup({ audioNoiseReduction: !noiseReduction })}
+          >
+            <span>
+              <strong>Noise reduction</strong>
+              <small>Reduces hiss and low rumble</small>
+            </span>
+            <span className="lp-player-switch-state" aria-hidden="true">
+              {noiseReduction ? "On" : "Off"}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={dialogueClarity}
+            onClick={() => void setAudioCleanup({ audioDialogueClarity: !dialogueClarity })}
+          >
+            <span>
+              <strong>Dialogue clarity</strong>
+              <small>Balances quiet speech and loud peaks</small>
+            </span>
+            <span className="lp-player-switch-state" aria-hidden="true">
+              {dialogueClarity ? "On" : "Off"}
+            </span>
+          </button>
+        </div>
       </fieldset>
-      {error || saveError ? <div className="lp-player-equalizer-status" role="alert">{[error, saveError].filter(Boolean).join(" ")}
+      {error || cleanupError || saveError ? <div className="lp-player-equalizer-status" role="alert">{[error, cleanupError, saveError].filter(Boolean).join(" ")}
         <button type="button" onClick={() => {
           if (error) setRetry((value) => value + 1);
-          if (saveError) void setGains((current) => current);
+          if (cleanupError) setCleanupRetry((value) => value + 1);
+          if (saveStatus === "error") {
+            void setGains((current) => current);
+          }
+          if (cleanupSaveStatus === "error") {
+            void setAudioCleanup({ audioNoiseReduction: noiseReduction, audioDialogueClarity: dialogueClarity });
+          }
         }}>Retry</button>
-      </div> : <p className="lp-player-equalizer-status" aria-live="polite">{available && ready ? applying ? "Applying…" : saveStatus === "saving" ? "Saving…" : "Applied" : "−12 to +12 dB"}</p>}
+      </div> : <p className="lp-player-equalizer-status" aria-live="polite">{available && ready ? (applying || applyingCleanup) ? "Applying…" : (saveStatus === "saving" || cleanupSaveStatus === "saving") ? "Saving…" : "Applied" : "−12 to +12 dB"}</p>}
     </div>}
   </div>;
 }

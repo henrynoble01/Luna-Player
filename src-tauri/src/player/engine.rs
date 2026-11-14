@@ -71,6 +71,15 @@ pub trait PlaybackEngine: Send {
             "Equalizer is available with native playback.",
         ))
     }
+    fn set_audio_cleanup(
+        &mut self,
+        _noise_reduction: bool,
+        _dialogue_clarity: bool,
+    ) -> Result<(), PlaybackError> {
+        Err(invalid_argument(
+            "Audio cleanup is available with native playback.",
+        ))
+    }
     /// The HTML compatibility renderer applies the same mode in CSS.
     fn set_video_sizing(&mut self, _mode: VideoSizingMode) -> Result<(), PlaybackError> {
         Ok(())
@@ -95,6 +104,16 @@ pub trait PlaybackEngine: Send {
         self.resize(target.width, target.height)
     }
     fn set_fullscreen(&mut self, enabled: bool) -> Result<(), PlaybackError>;
+    fn set_subtitle_bottom_inset(&mut self, _inset: f64) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn set_subtitle_layout(&mut self, inset: f64, _animate: bool) -> Result<(), PlaybackError> {
+        self.set_subtitle_bottom_inset(inset)
+    }
+    fn update_subtitle_animation(&mut self) {}
+    fn poll_interval(&self) -> Duration {
+        Duration::from_millis(50)
+    }
     fn set_upscale_preset(&mut self, _preset: VideoUpscalePreset) -> Result<(), PlaybackError> {
         Ok(())
     }
@@ -132,6 +151,12 @@ enum SubtitleOperation {
     Automatic,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SubtitleLayout {
+    inset: f64,
+    animate: bool,
+}
+
 enum WorkerCommand {
     Prepare(Instant),
     Open {
@@ -162,6 +187,11 @@ enum WorkerCommand {
         gains: [f32; 5],
         response: PlaybackResponse,
     },
+    SetAudioCleanup {
+        noise_reduction: bool,
+        dialogue_clarity: bool,
+        response: PlaybackResponse,
+    },
     SelectAudioTrack {
         id: Option<i32>,
         response: PlaybackResponse,
@@ -179,6 +209,7 @@ enum WorkerCommand {
         enabled: bool,
         response: PlaybackResponse,
     },
+    UpdateSubtitleLayout,
     SetUpscalePreset {
         preset: VideoUpscalePreset,
         response: PlaybackResponse,
@@ -203,6 +234,7 @@ struct SharedPlaybackState {
     generation: AtomicU64,
     active_generation: AtomicU64,
     surface: Mutex<NativeSurfaceTarget>,
+    subtitle_layout: Mutex<SubtitleLayout>,
     /// Records which backend served a media open. A silent downgrade to the
     /// WebView2 backend is indistinguishable from working playback at
     /// runtime, so the decision is always written to the diagnostics log.
@@ -215,10 +247,7 @@ impl SharedPlaybackState {
     }
 
     fn upscale_preset_value(&self) -> VideoUpscalePreset {
-        *self
-            .upscale_preset
-            .lock()
-            .expect("upscale preset poisoned")
+        *self.upscale_preset.lock().expect("upscale preset poisoned")
     }
 
     fn upscale_state(&self) -> PlaybackUpscaleState {
@@ -245,15 +274,17 @@ impl SharedPlaybackState {
 
     fn update_idle_upscale(&self, preset: VideoUpscalePreset) -> PlaybackUpscaleState {
         let next = self.reset_upscale_to_idle_with_preset(preset);
-        let _ = self.events.send(PlaybackInternalEvent::Upscale(next.clone()));
+        let _ = self
+            .events
+            .send(PlaybackInternalEvent::Upscale(next.clone()));
         next
     }
 
-    fn reset_upscale_to_idle_with_preset(&self, preset: VideoUpscalePreset) -> PlaybackUpscaleState {
-        *self
-            .upscale_preset
-            .lock()
-            .expect("upscale preset poisoned") = preset;
+    fn reset_upscale_to_idle_with_preset(
+        &self,
+        preset: VideoUpscalePreset,
+    ) -> PlaybackUpscaleState {
+        *self.upscale_preset.lock().expect("upscale preset poisoned") = preset;
         let mut guard = self.upscale.lock().expect("upscale state poisoned");
         let next = Self::idle_upscale_state(preset, guard.revision.saturating_add(1));
         *guard = next.clone();
@@ -318,6 +349,7 @@ impl PlaybackManager {
             generation: AtomicU64::new(0),
             active_generation: AtomicU64::new(0),
             surface: Mutex::new(NativeSurfaceTarget::default()),
+            subtitle_layout: Mutex::new(SubtitleLayout::default()),
             logger: Mutex::new(None),
         };
 
@@ -596,6 +628,18 @@ impl PlaybackManager {
         self.request(|response| WorkerCommand::SetEqualizer { gains, response })
     }
 
+    pub fn set_audio_cleanup(
+        &self,
+        noise_reduction: bool,
+        dialogue_clarity: bool,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
+        self.request(|response| WorkerCommand::SetAudioCleanup {
+            noise_reduction,
+            dialogue_clarity,
+            response,
+        })
+    }
+
     pub fn set_video_sizing(
         &self,
         mode: VideoSizingMode,
@@ -604,13 +648,41 @@ impl PlaybackManager {
     }
 
     pub fn set_presentation(&self, presentation: SurfacePresentation) -> Result<(), PlaybackError> {
+        presentation.validate().map_err(worker_error)?;
+        let inset = if presentation.fullscreen && !presentation.controls_hidden {
+            presentation.subtitle_bottom_inset
+        } else {
+            0.0
+        };
+        let layout = SubtitleLayout {
+            inset,
+            animate: presentation.animate_subtitle_position,
+        };
         let target = self
             .shared
             .surface
             .lock()
             .map(|target| *target)
             .map_err(|_| worker_error("Native playback surface state was poisoned."))?;
-        super::surface::set_presentation(target, presentation).map_err(worker_error)
+        super::surface::set_presentation(target, presentation).map_err(worker_error)?;
+        let changed = {
+            let mut current = self
+                .shared
+                .subtitle_layout
+                .lock()
+                .map_err(|_| worker_error("Subtitle layout state was poisoned."))?;
+            let changed = *current != layout;
+            *current = layout;
+            changed
+        };
+        if changed && !self.worker_is_missing() {
+            // Region changes stay on the UI thread; libmpv remains on its worker.
+            // Do not block the UI while a video is still opening.
+            self.ensure_worker()?
+                .send(WorkerCommand::UpdateSubtitleLayout)
+                .map_err(|_| worker_error("The playback worker is unavailable."))?;
+        }
+        Ok(())
     }
 
     pub fn select_audio_track(&self, id: Option<i32>) -> Result<PlaybackSnapshot, PlaybackError> {
@@ -872,7 +944,14 @@ fn run_worker(
     let mut prepared_at = None;
 
     loop {
-        let command = receiver.recv_timeout(Duration::from_millis(50));
+        // Tick even during command bursts, without blocking or flooding UI IPC.
+        if let Some(engine) = engine.as_mut() {
+            engine.update_subtitle_animation();
+        }
+        let interval = engine
+            .as_ref()
+            .map_or(Duration::from_millis(50), |engine| engine.poll_interval());
+        let command = receiver.recv_timeout(interval);
         // Drain native input even before Close/Shutdown, so the final wheel
         // adjustment is durable when the window closes immediately afterward.
         apply_native_volume_input(&mut engine, &shared);
@@ -966,6 +1045,21 @@ fn run_worker(
                         .and_then(|engine| engine.set_equalizer(gains).map(|()| engine.state()));
                     let _ = response.send(result);
                 }
+                WorkerCommand::SetAudioCleanup {
+                    noise_reduction,
+                    dialogue_clarity,
+                    response,
+                } => {
+                    let result = engine
+                        .as_mut()
+                        .ok_or_else(no_media_error)
+                        .and_then(|engine| {
+                            engine
+                                .set_audio_cleanup(noise_reduction, dialogue_clarity)
+                                .map(|()| engine.state())
+                        });
+                    let _ = response.send(result);
+                }
                 WorkerCommand::SelectAudioTrack { id, response } => execute_engine_command(
                     &mut engine,
                     &shared,
@@ -1048,6 +1142,11 @@ fn run_worker(
                     let result = stop_engine(&mut engine, &shared);
                     let _ = response.send(result);
                 }
+                WorkerCommand::UpdateSubtitleLayout => {
+                    if let Some(engine) = engine.as_mut() {
+                        apply_subtitle_layout(engine.as_mut(), &shared, true);
+                    }
+                }
                 WorkerCommand::Shutdown => {
                     let _ = close_engine(&mut engine, &shared);
                     break;
@@ -1092,6 +1191,22 @@ fn run_worker(
                 .events
                 .send(PlaybackInternalEvent::PointerActivity(activity));
         }
+    }
+}
+
+fn apply_subtitle_layout(
+    engine: &mut dyn PlaybackEngine,
+    shared: &SharedPlaybackState,
+    allow_animation: bool,
+) {
+    let layout = *shared
+        .subtitle_layout
+        .lock()
+        .expect("subtitle layout poisoned");
+    if let Err(error) = engine.set_subtitle_layout(layout.inset, allow_animation && layout.animate)
+    {
+        // A layout adjustment must never interrupt the playing video.
+        shared.log("playback.subtitle_layout", &error.message);
     }
 }
 
@@ -1158,6 +1273,8 @@ fn handle_open(
                 return;
             }
             shared.log("playback.backend", "native libmpv backend opened the media");
+            // Start a new video at its final position, rather than animate an unseen frame.
+            apply_subtitle_layout(candidate.as_mut(), shared, false);
             shared.log(
                 "playback.timing",
                 &format!(
@@ -1468,6 +1585,8 @@ mod tests {
         closed: std::sync::atomic::AtomicUsize,
         played_volumes: std::sync::Mutex<Vec<f32>>,
         reject_volume: std::sync::atomic::AtomicBool,
+        subtitle_insets: std::sync::Mutex<Vec<f64>>,
+        subtitle_layout_requests: std::sync::Mutex<Vec<(f64, bool)>>,
     }
     struct WarmFactory(Arc<WarmCounts>);
     struct WarmEngine {
@@ -1540,6 +1659,22 @@ mod tests {
         fn set_fullscreen(&mut self, enabled: bool) -> Result<(), super::PlaybackError> {
             self.inner.set_fullscreen(enabled)
         }
+        fn set_subtitle_bottom_inset(&mut self, inset: f64) -> Result<(), super::PlaybackError> {
+            self.counts.subtitle_insets.lock().unwrap().push(inset);
+            Ok(())
+        }
+        fn set_subtitle_layout(
+            &mut self,
+            inset: f64,
+            animate: bool,
+        ) -> Result<(), super::PlaybackError> {
+            self.counts
+                .subtitle_layout_requests
+                .lock()
+                .unwrap()
+                .push((inset, animate));
+            self.set_subtitle_bottom_inset(inset)
+        }
         fn state(&self) -> PlaybackSnapshot {
             self.inner.state()
         }
@@ -1568,6 +1703,64 @@ mod tests {
         manager.shutdown();
         assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
         assert!(manager.play().is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn subtitle_layout_is_replayed_on_open_and_restored_when_chrome_hides_or_exits() {
+        let counts = Arc::new(WarmCounts::default());
+        let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts.clone())));
+        let presentation = |fullscreen, controls_hidden, inset| super::SurfacePresentation {
+            fullscreen,
+            controls_hidden,
+            subtitle_bottom_inset: inset,
+            animate_subtitle_position: true,
+            ..Default::default()
+        };
+        manager
+            .set_presentation(presentation(true, false, 0.2))
+            .unwrap();
+        assert!(counts.subtitle_insets.lock().unwrap().is_empty());
+        let (path, reference) = media_fixture("mp4", b"test");
+        manager.open(reference.clone()).unwrap();
+        manager.play().unwrap();
+        assert_eq!(counts.subtitle_insets.lock().unwrap().as_slice(), &[0.2]);
+        assert_eq!(
+            counts.subtitle_layout_requests.lock().unwrap().last(),
+            Some(&(0.2, false))
+        );
+        manager
+            .set_presentation(presentation(true, true, 0.2))
+            .unwrap();
+        assert_eq!(manager.play().unwrap().status, PlaybackStatus::Playing);
+        assert_eq!(counts.subtitle_insets.lock().unwrap().last(), Some(&0.0));
+        manager
+            .set_presentation(presentation(true, false, 0.3))
+            .unwrap();
+        manager.play().unwrap();
+        assert_eq!(counts.subtitle_insets.lock().unwrap().last(), Some(&0.3));
+        assert_eq!(
+            counts.subtitle_layout_requests.lock().unwrap().last(),
+            Some(&(0.3, true))
+        );
+        let mut reduced = presentation(true, false, 0.3);
+        reduced.animate_subtitle_position = false;
+        manager.set_presentation(reduced).unwrap();
+        manager.play().unwrap();
+        assert_eq!(
+            counts.subtitle_layout_requests.lock().unwrap().last(),
+            Some(&(0.3, false))
+        );
+        manager.close().unwrap();
+        manager.open(reference).unwrap();
+        manager.play().unwrap();
+        assert_eq!(counts.subtitle_insets.lock().unwrap().last(), Some(&0.3));
+        manager
+            .set_presentation(presentation(false, false, 0.3))
+            .unwrap();
+        manager.play().unwrap();
+        assert_eq!(counts.subtitle_insets.lock().unwrap().last(), Some(&0.0));
+        manager.close().unwrap();
         let _ = std::fs::remove_file(path);
     }
 
@@ -2042,7 +2235,10 @@ mod tests {
 
         let state = manager.upscale_state();
         assert_eq!(state.requested_preset, VideoUpscalePreset::Balanced);
-        assert_eq!(state.effective_profile, EffectiveUpscaleProfile::Unavailable);
+        assert_eq!(
+            state.effective_profile,
+            EffectiveUpscaleProfile::Unavailable
+        );
         assert_eq!(state.status, UpscaleStatusCode::Unavailable);
 
         let updated = manager

@@ -33,8 +33,9 @@ pub(crate) fn save(
             .execute(
                 "INSERT INTO app_settings
                     (id, last_folder, last_opened_media, view_mode, density,
-                     thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset,
+                     audio_noise_reduction, audio_dialogue_clarity)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(id) DO UPDATE SET
                     last_folder = excluded.last_folder,
                     last_opened_media = excluded.last_opened_media,
@@ -46,7 +47,9 @@ pub(crate) fn save(
                     theme = excluded.theme,
                     library_browse_mode = excluded.library_browse_mode,
                     equalizer_gains = excluded.equalizer_gains,
-                    upscale_preset = excluded.upscale_preset",
+                    upscale_preset = excluded.upscale_preset,
+                    audio_noise_reduction = excluded.audio_noise_reduction,
+                    audio_dialogue_clarity = excluded.audio_dialogue_clarity",
                 params![
                     row.last_folder,
                     row.last_opened_media,
@@ -59,6 +62,8 @@ pub(crate) fn save(
                     row.library_browse_mode,
                     row.equalizer_gains,
                     row.upscale_preset,
+                    i64::from(row.audio_noise_reduction),
+                    i64::from(row.audio_dialogue_clarity),
                 ],
             )
             .map_err(|_| database_error("The application preferences could not be saved."))?;
@@ -149,6 +154,8 @@ impl SettingsRow {
             library_browse_mode,
             equalizer_gains,
             upscale_preset,
+            audio_noise_reduction: settings.audio_noise_reduction,
+            audio_dialogue_clarity: settings.audio_dialogue_clarity,
         })
     }
 }
@@ -173,7 +180,8 @@ fn query_row(transaction: &Transaction<'_>) -> Result<SettingsRow, CommandError>
     transaction
         .query_row(
             "SELECT last_folder, last_opened_media, view_mode, density,
-                    thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset
+                    thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset,
+                    audio_noise_reduction, audio_dialogue_clarity
                FROM app_settings WHERE id = 1",
             [],
             SettingsRow::from_row,
@@ -197,6 +205,8 @@ fn _settings_json_shape(row: &SettingsRow) -> serde_json::Value {
         "sortDirection": row.sort_direction,
         "theme": row.theme,
         "upscalePreset": row.upscale_preset,
+        "audioNoiseReduction": row.audio_noise_reduction,
+        "audioDialogueClarity": row.audio_dialogue_clarity,
     })
 }
 
@@ -207,7 +217,8 @@ mod tests {
 
     #[test]
     fn settings_repository_round_trips_upscale_presets_and_falls_back_on_corrupt_db_value() {
-        let root = std::env::temp_dir().join(format!("luna-settings-upscale-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("luna-settings-upscale-{}", uuid::Uuid::new_v4()));
         let db = DatabaseState::initialize(&root).unwrap();
 
         assert_eq!(get(&db).unwrap().upscale_preset, VideoUpscalePreset::Off);
@@ -237,6 +248,8 @@ mod tests {
             library_browse_mode: "folders".into(),
             equalizer_gains: "[0,0,0,0,0]".into(),
             upscale_preset: "bogus".into(),
+            audio_noise_reduction: false,
+            audio_dialogue_clarity: false,
         };
         assert_eq!(
             corrupt_row.to_contract().unwrap().upscale_preset,

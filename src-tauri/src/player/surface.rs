@@ -47,11 +47,17 @@ pub struct SurfacePresentation {
     pub fullscreen: bool,
     pub controls_hidden: bool,
     pub overlays: Vec<OverlayRect>,
+    #[serde(default)]
+    pub subtitle_bottom_inset: f64,
+    #[serde(default)]
+    pub animate_subtitle_position: bool,
 }
 
 impl SurfacePresentation {
     pub fn validate(&self) -> Result<(), String> {
-        if self.overlays.len() > 32
+        if !self.subtitle_bottom_inset.is_finite()
+            || !(0.0..=1.0).contains(&self.subtitle_bottom_inset)
+            || self.overlays.len() > 32
             || self.overlays.iter().any(|rect| {
                 ![rect.x, rect.y, rect.width, rect.height, rect.border_radius]
                     .iter()
@@ -64,6 +70,29 @@ impl SurfacePresentation {
             return Err("Invalid native player overlay bounds.".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::SurfacePresentation;
+
+    #[test]
+    fn subtitle_inset_defaults_to_zero_and_rejects_invalid_values() {
+        let presentation: SurfacePresentation = serde_json::from_value(serde_json::json!({
+            "fullscreen": true, "controlsHidden": false, "overlays": [],
+        }))
+        .unwrap();
+        assert_eq!(presentation.subtitle_bottom_inset, 0.0);
+        assert!(presentation.validate().is_ok());
+        for inset in [-0.01, 1.01, f64::NAN, f64::INFINITY] {
+            assert!(SurfacePresentation {
+                subtitle_bottom_inset: inset,
+                ..Default::default()
+            }
+            .validate()
+            .is_err());
+        }
     }
 }
 
@@ -695,6 +724,7 @@ mod windows_surface {
                         fullscreen,
                         controls_hidden: fullscreen,
                         overlays: vec![],
+                        ..Default::default()
                     },
                 )
                 .unwrap();
@@ -928,6 +958,7 @@ mod windows_surface {
                         height: 30.0 / scale,
                         border_radius: 0.0,
                     }],
+                    ..Default::default()
                 },
             )
             .unwrap();

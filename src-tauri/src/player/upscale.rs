@@ -325,7 +325,9 @@ impl AutoMonitor {
             };
             let reason = match sample.hwdec_current.as_deref() {
                 Some("no") => "Software decoding active; keeping original settings.".to_owned(),
-                Some(_) => "Hardware zero-copy decoder inactive; keeping original settings.".to_owned(),
+                Some(_) => {
+                    "Hardware zero-copy decoder inactive; keeping original settings.".to_owned()
+                }
                 None => "Checking decoder eligibility.".to_owned(),
             };
             return AutoDecision {
@@ -403,10 +405,13 @@ impl AutoMonitor {
                 self.current_steady_decision()
             }
             AutoPhase::SamplingBaseline { started_at } => {
-                let Some((output_delta, decoder_delta, avsync_ms)) = self.record_deltas(now, sample)
+                let Some((output_delta, decoder_delta, avsync_ms)) =
+                    self.record_deltas(now, sample)
                 else {
                     if self.missing_metrics_expired(now) {
-                        return self.latch_reduced("Monitoring metrics unavailable; keeping original settings.");
+                        return self.latch_reduced(
+                            "Monitoring metrics unavailable; keeping original settings.",
+                        );
                     }
                     return self.current_steady_decision();
                 };
@@ -501,23 +506,23 @@ impl AutoMonitor {
         let Some((_output_delta, _decoder_delta, avsync_ms)) = self.record_deltas(now, sample)
         else {
             if self.missing_metrics_expired(now) {
-                return Some(
-                    self.latch_reduced("Monitoring metrics became unavailable; restored original settings."),
-                );
+                return Some(self.latch_reduced(
+                    "Monitoring metrics became unavailable; restored original settings.",
+                ));
             }
             return None;
         };
 
         if self.recent_output_drops(now) >= MAX_OUTPUT_DROP_INCREASE {
-            return Some(self.latch_reduced(
-                "Reduced for smooth playback after video output drops.",
-            ));
+            return Some(
+                self.latch_reduced("Reduced for smooth playback after video output drops."),
+            );
         }
 
         if self.recent_decoder_drops(now) >= 2 {
-            return Some(self.latch_reduced(
-                "Reduced for smooth playback due to decoder headroom limits.",
-            ));
+            return Some(
+                self.latch_reduced("Reduced for smooth playback due to decoder headroom limits."),
+            );
         }
 
         let baseline = self.baseline_avsync_ms.unwrap_or(0.0);
@@ -525,9 +530,9 @@ impl AutoMonitor {
         if drift > MAX_AVSYNC_DRIFT_MS {
             let since = *self.avsync_drift_since.get_or_insert(now);
             if now.saturating_duration_since(since) >= AVSYNC_SUSTAINED_DURATION {
-                return Some(self.latch_reduced(
-                    "Reduced for smooth playback after A/V sync drift.",
-                ));
+                return Some(
+                    self.latch_reduced("Reduced for smooth playback after A/V sync drift."),
+                );
             }
         } else {
             self.avsync_drift_since = None;
@@ -603,12 +608,18 @@ impl AutoMonitor {
 
     fn recent_output_drops(&mut self, now: Instant) -> i64 {
         self.prune_windows(now);
-        self.output_drop_window.iter().map(|(_, count)| *count).sum()
+        self.output_drop_window
+            .iter()
+            .map(|(_, count)| *count)
+            .sum()
     }
 
     fn recent_decoder_drops(&mut self, now: Instant) -> i64 {
         self.prune_windows(now);
-        self.decoder_drop_window.iter().map(|(_, count)| *count).sum()
+        self.decoder_drop_window
+            .iter()
+            .map(|(_, count)| *count)
+            .sum()
     }
 
     fn rebase_counters(&mut self, sample: &AutoSample) {
@@ -689,7 +700,10 @@ mod tests {
         assert_eq!(balanced.glsl_shaders, base.glsl_shaders);
 
         let diff_to_balanced = balanced.diff_writes(Some(&base));
-        assert_eq!(diff_to_balanced, vec![("scale", "ewa_lanczossharp".to_owned())]);
+        assert_eq!(
+            diff_to_balanced,
+            vec![("scale", "ewa_lanczossharp".to_owned())]
+        );
 
         let restored = UpscaleProfileConfig::from_baseline(&base, TargetUpscaleProfile::Off);
         assert_eq!(restored, base);
@@ -724,7 +738,10 @@ mod tests {
             margin_right: 320,
             margin_bottom: 180,
         };
-        assert_eq!(native_720_in_1080_letterbox.displayed_dimensions(), Some((1280, 720)));
+        assert_eq!(
+            native_720_in_1080_letterbox.displayed_dimensions(),
+            Some((1280, 720))
+        );
         assert_eq!(native_720_in_1080_letterbox.is_enlarging(), Some(false));
 
         let downscaled_4k_in_1080 = VideoGeometry {
@@ -752,11 +769,15 @@ mod tests {
             TargetUpscaleProfile::Off
         );
         assert_eq!(
-            monitor.step(t0 + Duration::from_secs(2), &sample).target_profile,
+            monitor
+                .step(t0 + Duration::from_secs(2), &sample)
+                .target_profile,
             TargetUpscaleProfile::Off
         );
         assert_eq!(
-            monitor.step(t0 + Duration::from_secs(5), &sample).target_profile,
+            monitor
+                .step(t0 + Duration::from_secs(5), &sample)
+                .target_profile,
             TargetUpscaleProfile::Balanced
         );
         let active = monitor.step(t0 + Duration::from_secs(15), &sample);
@@ -773,13 +794,17 @@ mod tests {
         sample.reconfigured = true;
         sample.paused_or_buffering_or_seeking = true;
         assert_eq!(
-            monitor.step(t0 + Duration::from_secs(17), &sample).target_profile,
+            monitor
+                .step(t0 + Duration::from_secs(17), &sample)
+                .target_profile,
             TargetUpscaleProfile::Off
         );
         sample.reconfigured = false;
         sample.paused_or_buffering_or_seeking = false;
         assert_eq!(
-            monitor.step(t0 + Duration::from_secs(30), &sample).target_profile,
+            monitor
+                .step(t0 + Duration::from_secs(30), &sample)
+                .target_profile,
             TargetUpscaleProfile::Off
         );
 
@@ -808,12 +833,16 @@ mod tests {
         drift_mon.step(t0, &sample);
         drift_mon.step(t0 + Duration::from_secs(2), &sample);
         assert_eq!(
-            drift_mon.step(t0 + Duration::from_secs(5), &sample).target_profile,
+            drift_mon
+                .step(t0 + Duration::from_secs(5), &sample)
+                .target_profile,
             TargetUpscaleProfile::Balanced
         );
         sample.avsync_ms = Some(120.0);
         assert_eq!(
-            drift_mon.step(t0 + Duration::from_secs(6), &sample).target_profile,
+            drift_mon
+                .step(t0 + Duration::from_secs(6), &sample)
+                .target_profile,
             TargetUpscaleProfile::Balanced
         );
         let drifted = drift_mon.step(t0 + Duration::from_secs(8), &sample);
@@ -829,7 +858,10 @@ mod tests {
         missing_mon.step(t0 + Duration::from_secs(3), &sample);
         let timed_out = missing_mon.step(t0 + Duration::from_secs(5), &sample);
         assert_eq!(timed_out.target_profile, TargetUpscaleProfile::Off);
-        assert_eq!(timed_out.status, UpscaleStatusCode::ReducedForSmoothPlayback);
+        assert_eq!(
+            timed_out.status,
+            UpscaleStatusCode::ReducedForSmoothPlayback
+        );
 
         // Counter reset during pause/seek does not look like drops.
         let mut rebase_mon = AutoMonitor::new();
@@ -838,7 +870,9 @@ mod tests {
         rebase_mon.step(t0, &sample);
         rebase_mon.step(t0 + Duration::from_secs(2), &sample);
         assert_eq!(
-            rebase_mon.step(t0 + Duration::from_secs(5), &sample).target_profile,
+            rebase_mon
+                .step(t0 + Duration::from_secs(5), &sample)
+                .target_profile,
             TargetUpscaleProfile::Balanced
         );
         sample.paused_or_buffering_or_seeking = true;
@@ -847,7 +881,9 @@ mod tests {
         sample.paused_or_buffering_or_seeking = false;
         sample.frame_drop_count = Some(0);
         assert_eq!(
-            rebase_mon.step(t0 + Duration::from_secs(7), &sample).target_profile,
+            rebase_mon
+                .step(t0 + Duration::from_secs(7), &sample)
+                .target_profile,
             TargetUpscaleProfile::Balanced
         );
     }

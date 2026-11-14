@@ -47,6 +47,7 @@ vi.mock("../src/services/tauriApi", () => ({
   playbackAudioFlushComplete: vi.fn(async () => undefined),
   playbackSetSpeed: vi.fn(),
   playbackSetEqualizer: vi.fn().mockResolvedValue(undefined),
+  playbackSetAudioCleanup: vi.fn().mockResolvedValue(undefined),
   playbackSelectAudioTrack: vi.fn(),
   playbackSelectSubtitleTrack: vi.fn(),
   playbackLoadSubtitle: vi.fn(),

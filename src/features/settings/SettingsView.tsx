@@ -164,6 +164,8 @@ export function SettingsView({
         lastOpenedMedia: settings.lastOpenedMedia,
         libraryBrowseMode: settings.libraryBrowseMode,
         equalizerGains: settings.equalizerGains,
+        audioNoiseReduction: settings.audioNoiseReduction,
+        audioDialogueClarity: settings.audioDialogueClarity,
         upscalePreset: settings.upscalePreset,
       };
       const nextConfirmed = {
@@ -172,6 +174,8 @@ export function SettingsView({
         lastOpenedMedia: settings.lastOpenedMedia,
         libraryBrowseMode: settings.libraryBrowseMode,
         equalizerGains: settings.equalizerGains,
+        audioNoiseReduction: settings.audioNoiseReduction,
+        audioDialogueClarity: settings.audioDialogueClarity,
         upscalePreset: settings.upscalePreset,
       };
       draftRef.current = nextDraft;
@@ -433,6 +437,37 @@ export function SettingsView({
               <p className="lp-settings-hint">
                 Off uses standard scaling. Balanced applies crisp GPU upscaling when scaling video up. Auto enables Balanced automatically when playback is smooth.
               </p>
+            </fieldset>
+            <fieldset className="lp-settings-field lp-settings-audio-toggles">
+              <legend>Audio cleanup</legend>
+              <div className="lp-settings-toggle-list">
+                <button
+                  type="button"
+                  role="switch"
+                  className="lp-settings-toggle"
+                  aria-checked={draft.audioNoiseReduction}
+                  onClick={() => updateDraft("audioNoiseReduction", !draft.audioNoiseReduction)}
+                >
+                  <span>
+                    <strong>Noise reduction</strong>
+                    <small>Reduces background hiss and low-frequency hum during playback.</small>
+                  </span>
+                  <span className="lp-settings-toggle-pill">{draft.audioNoiseReduction ? "On" : "Off"}</span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  className="lp-settings-toggle"
+                  aria-checked={draft.audioDialogueClarity}
+                  onClick={() => updateDraft("audioDialogueClarity", !draft.audioDialogueClarity)}
+                >
+                  <span>
+                    <strong>Dialogue clarity</strong>
+                    <small>Brings up quiet voices and tames sudden loud peaks.</small>
+                  </span>
+                  <span className="lp-settings-toggle-pill">{draft.audioDialogueClarity ? "On" : "Off"}</span>
+                </button>
+              </div>
             </fieldset>
           </SettingsSection>
 

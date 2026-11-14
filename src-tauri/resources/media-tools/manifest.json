@@ -11,14 +11,14 @@
       "name": "ffmpeg",
       "path": "ffmpeg.exe",
       "version": "9.0.2",
-      "build": "ffmpeg version 9.0.2-luna-shared-2 Copyright (c) 2000-2026 the FFmpeg developers",
+      "build": "ffmpeg version 9.0.2-luna-shared-3 Copyright (c) 2000-2026 the FFmpeg developers",
       "architecture": "x86_64",
       "source": {
         "url": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dcde598f93a6963d2f7b22cd75202ccc",
-        "retrievedAt": "2026-11-09T22:05:10.895Z",
-        "provenance": "Shared player build from verified source 4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c; compiler image ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734; build lock SHA-256 2175b2e9658bf454af9ef164d491450d1509b3fb0d6fb710178b84e0f1bb558c"
+        "retrievedAt": "2026-11-13T22:08:49.163Z",
+        "provenance": "Shared player build from verified source 4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c; compiler image ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734; build lock SHA-256 83850cbdb10dafdecfd2e0b8bb83aea42983cc5f9dec0d795c5447eab238b6ab"
       },
-      "sha256": "3a427e1b7730073633387c8c9ea192b33ce075829936b8f62b35b3d68c5a3548",
+      "sha256": "98bcfca4d576ee5b61979edc342e07b406348aab44ca99eccc4f6f00e9c53cc3",
       "licenses": [
         {
           "name": "GNU General Public License version 3 or later",
@@ -99,14 +99,14 @@
       "name": "ffprobe",
       "path": "ffprobe.exe",
       "version": "9.0.2",
-      "build": "ffmpeg version 9.0.2-luna-shared-2 Copyright (c) 2000-2026 the FFmpeg developers",
+      "build": "ffmpeg version 9.0.2-luna-shared-3 Copyright (c) 2000-2026 the FFmpeg developers",
       "architecture": "x86_64",
       "source": {
         "url": "https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dcde598f93a6963d2f7b22cd75202ccc",
-        "retrievedAt": "2026-11-09T22:05:10.895Z",
-        "provenance": "Shared player build from verified source 4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c; compiler image ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734; build lock SHA-256 2175b2e9658bf454af9ef164d491450d1509b3fb0d6fb710178b84e0f1bb558c"
+        "retrievedAt": "2026-11-13T22:08:49.163Z",
+        "provenance": "Shared player build from verified source 4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c; compiler image ghcr.io/btbn/ffmpeg-builds/win64-gpl@sha256:5bba0b6c56813c2be53dbe5179a58944d6ccb7c12df9b585c985f8088db57734; build lock SHA-256 83850cbdb10dafdecfd2e0b8bb83aea42983cc5f9dec0d795c5447eab238b6ab"
       },
-      "sha256": "f2eada107788775f2c629608b3b7e5a4e2b5fa25d0bb69cf4e023517aaaa52d2",
+      "sha256": "783bd607b003372e4197d0e784dde1d987e241701271e10faf07bceccc418df2",
       "licenses": [
         {
           "name": "GNU General Public License version 3 or later",
@@ -187,35 +187,35 @@
   "runtimeFiles": [
     {
       "path": "avcodec-63.dll",
-      "sha256": "011fbe9351c881e232fdc517b4d6dc9d460dcd90c5f3eb6978f7e182b14cae0f"
+      "sha256": "80b09f82040cb07c09693128d8155dd36260695c94a48cacb5f949771244bc98"
     },
     {
       "path": "avfilter-12.dll",
-      "sha256": "3c3af6342ad941f15f3529fa918e3da64cb378b7d911605cbd22b08853dea10e"
+      "sha256": "252049714908703cf11b65f2275326117e8f3c7193b2feccf197ca5008b24134"
     },
     {
       "path": "avformat-63.dll",
-      "sha256": "468f57a550b1a4772a45d4fc3d9288a404e7eccadb1d50eac9aec2fb28d852eb"
+      "sha256": "9f2351ba92bea53140a81148d6d582fba8bffb8c89cf93a3a2d4f3c63a2a53e0"
     },
     {
       "path": "avutil-61.dll",
-      "sha256": "02bf8206d081b85ed085a45bb72e72e63c206a7dc706e52435bb345c3caba009"
+      "sha256": "52ad0e25f6f9d16446f1a12ba48da616c94c43b6b94fa293d9bca465099b5e55"
     },
     {
       "path": "libmpv-2.dll",
-      "sha256": "1a15ea61b2a0055fa4aa5fe74e5e43fb9d0d205579e7b2d54a904e5b977d03e2"
+      "sha256": "4e636bd1e356091457d895af475b5f0e1ef726eb876339f0f707732030aea0a0"
     },
     {
       "path": "luna-support-1.dll",
-      "sha256": "9c561ed46a8e6bea68169b5094adc845bc34ee55f5ef08bba7dd7e437454d1c3"
+      "sha256": "1a9b1cf8de2d697afc3cf1d3b709d99095bb1dcacc2f9a1e01d1f1fb63544330"
     },
     {
       "path": "swresample-7.dll",
-      "sha256": "bd3e4fccbea7108ea2d29cdf8e9a9f064ce62e898b0b3932bce926b3086df5e4"
+      "sha256": "1e4bdcc9e9f77935cf7882f1b373301fc8a6abb7cd1d3410a382c0cd24afe0e4"
     },
     {
       "path": "swscale-10.dll",
-      "sha256": "7366dfcf1daefb303ba16aea154ac10fac51f2cba95236c7352fa1de597a56de"
+      "sha256": "aa35bb8a4209418e611def54110aa02bb7f9ff9dc1c84dfbb32a9a5f97acb24f"
     }
   ]
 }

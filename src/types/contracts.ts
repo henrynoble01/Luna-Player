@@ -270,6 +270,10 @@ export interface PlaybackPresentation {
   fullscreen: boolean;
   controlsHidden: boolean;
   overlays: PlaybackOverlayBounds[];
+  /** Fraction of the native viewport reserved below subtitles for controls. */
+  subtitleBottomInset?: number;
+  /** Disable movement transitions when the OS requests reduced motion. */
+  animateSubtitlePosition?: boolean;
 }
 
 export interface ScanProgressEvent {
@@ -326,6 +330,8 @@ export interface AppSettings {
   sortDirection: SortDirection;
   theme: Theme;
   upscalePreset: VideoUpscalePreset;
+  audioNoiseReduction: boolean;
+  audioDialogueClarity: boolean;
 }
 
 export type NavigationRoute = "home" | "library" | "folders" | "history" | "settings";

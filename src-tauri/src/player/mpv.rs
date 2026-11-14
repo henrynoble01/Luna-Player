@@ -18,9 +18,7 @@ use super::types::{
 use super::upscale::{self, AutoMonitor, TargetUpscaleProfile, UpscaleProfileConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
-#[cfg(windows)]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MpvFactory;
@@ -66,7 +64,11 @@ pub struct MpvBackend {
     path: Option<String>,
     gpu_validated: bool,
     equalizer_active: bool,
+    audio_cleanup_active: bool,
     subtitle_preference: String,
+    subtitle_bottom_inset: f64,
+    subtitle_transition: Option<subtitles::PositionTransition>,
+    subtitle_frame_at: Option<Instant>,
     external_subtitles: HashMap<PathBuf, SubtitleFile>,
     logger: Option<crate::diagnostics::DiagnosticLogger>,
     open_started: Option<Instant>,
@@ -110,7 +112,11 @@ impl MpvBackend {
             path: None,
             gpu_validated: false,
             equalizer_active: false,
+            audio_cleanup_active: false,
             subtitle_preference: "auto".into(),
+            subtitle_bottom_inset: 0.0,
+            subtitle_transition: None,
+            subtitle_frame_at: None,
             external_subtitles: HashMap::new(),
             logger: None,
             open_started: None,
@@ -133,6 +139,39 @@ impl MpvBackend {
             #[cfg(windows)]
             handle: None,
         }
+    }
+
+    fn apply_subtitle_inset(&mut self, inset: f64) -> Result<(), PlaybackError> {
+        #[cfg(windows)]
+        if self.runtime.is_some() {
+            // Move normal ASS dialogue without replacing its fonts or styling.
+            self.set_property("sub-pos", &(100.0 * (1.0 - inset)).to_string())?;
+        }
+        self.subtitle_bottom_inset = inset;
+        Ok(())
+    }
+
+    fn advance_subtitle_animation(&mut self, now: Instant) -> Result<(), PlaybackError> {
+        let Some(transition) = &self.subtitle_transition else {
+            return Ok(());
+        };
+        let (inset, finished) = transition.sample(now);
+        if !finished
+            && self.subtitle_frame_at.is_some_and(|last| {
+                now.saturating_duration_since(last) < subtitles::POSITION_FRAME_INTERVAL
+            })
+        {
+            return Ok(());
+        }
+        if (inset - self.subtitle_bottom_inset).abs() > f64::EPSILON {
+            self.apply_subtitle_inset(inset)?;
+        }
+        self.subtitle_frame_at = Some(now);
+        if finished {
+            self.subtitle_transition = None;
+            self.subtitle_frame_at = None;
+        }
+        Ok(())
     }
 
     fn error(&self, message: impl Into<String>) -> PlaybackError {
@@ -274,6 +313,11 @@ impl PlaybackEngine for MpvBackend {
                 runtime.set_option(handle, "sub-auto", "exact")?;
                 runtime.set_option(handle, "sub-auto-exts", subtitles::EXTENSIONS)?;
                 runtime.set_option(handle, "sub-file-paths", "")?;
+                runtime.set_option(
+                    handle,
+                    "sub-pos",
+                    &(100.0 * (1.0 - self.subtitle_bottom_inset)).to_string(),
+                )?;
                 runtime.set_option(handle, "resume-playback", "no")?;
                 runtime.set_option(handle, "osc", "no")?;
                 runtime.set_option(handle, "input-default-bindings", "no")?;
@@ -511,6 +555,40 @@ impl PlaybackEngine for MpvBackend {
         Ok(())
     }
 
+    fn set_audio_cleanup(
+        &mut self,
+        noise_reduction: bool,
+        dialogue_clarity: bool,
+    ) -> Result<(), PlaybackError> {
+        self.require_media()?;
+        #[cfg(windows)]
+        {
+            let runtime = self
+                .runtime
+                .as_ref()
+                .ok_or_else(|| self.error("libmpv is not initialized."))?;
+            let handle = self
+                .handle
+                .ok_or_else(|| self.error("libmpv has no active player."))?;
+            let Some(filter) = audio_cleanup_filter_spec(noise_reduction, dialogue_clarity) else {
+                if self.audio_cleanup_active {
+                    runtime
+                        .run_command(handle, &["af", "remove", "@luna-audio-cleanup"])
+                        .map_err(|message| self.error(message))?;
+                    self.audio_cleanup_active = false;
+                }
+                return Ok(());
+            };
+            runtime
+                .run_command(handle, &["af", "add", &filter])
+                .map_err(|message| self.error(message))?;
+            self.audio_cleanup_active = true;
+        }
+        #[cfg(not(windows))]
+        let _ = (noise_reduction, dialogue_clarity);
+        Ok(())
+    }
+
     fn select_audio_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError> {
         self.require_media()?;
         #[cfg(windows)]
@@ -662,6 +740,60 @@ impl PlaybackEngine for MpvBackend {
             self.evaluate_upscale(false);
         }
         Ok(())
+    }
+
+    fn set_subtitle_bottom_inset(&mut self, inset: f64) -> Result<(), PlaybackError> {
+        if !inset.is_finite() || !(0.0..=1.0).contains(&inset) {
+            return Err(self.error("Invalid subtitle bottom inset."));
+        }
+        self.subtitle_transition = None;
+        self.subtitle_frame_at = None;
+        self.apply_subtitle_inset(inset)
+    }
+
+    fn set_subtitle_layout(&mut self, inset: f64, animate: bool) -> Result<(), PlaybackError> {
+        if !inset.is_finite() || !(0.0..=1.0).contains(&inset) {
+            return Err(self.error("Invalid subtitle bottom inset."));
+        }
+        if !animate || self.snapshot.media_id.is_none() {
+            return self.set_subtitle_bottom_inset(inset);
+        }
+        let now = Instant::now();
+        self.advance_subtitle_animation(now)?;
+        if self
+            .subtitle_transition
+            .as_ref()
+            .is_some_and(|transition| transition.target == inset)
+        {
+            return Ok(());
+        }
+        if (self.subtitle_bottom_inset - inset).abs() < f64::EPSILON {
+            return self.set_subtitle_bottom_inset(inset);
+        }
+        self.subtitle_transition = Some(subtitles::PositionTransition::new(
+            self.subtitle_bottom_inset,
+            inset,
+            now,
+        ));
+        self.subtitle_frame_at = None;
+        Ok(())
+    }
+
+    fn update_subtitle_animation(&mut self) {
+        if let Err(error) = self.advance_subtitle_animation(Instant::now()) {
+            self.subtitle_transition = None;
+            if let Some(logger) = &self.logger {
+                logger.record("playback.subtitle_layout", &error.message);
+            }
+        }
+    }
+
+    fn poll_interval(&self) -> Duration {
+        if self.subtitle_transition.is_some() {
+            subtitles::POSITION_FRAME_INTERVAL
+        } else {
+            Duration::from_millis(50)
+        }
     }
 
     fn set_fullscreen(&mut self, enabled: bool) -> Result<(), PlaybackError> {
@@ -830,6 +962,8 @@ impl PlaybackEngine for MpvBackend {
     }
 
     fn stop(&mut self) -> Result<(), PlaybackError> {
+        self.subtitle_transition = None;
+        self.subtitle_frame_at = None;
         #[cfg(windows)]
         if self.snapshot.media_id.is_some() {
             let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
@@ -847,6 +981,12 @@ impl PlaybackEngine for MpvBackend {
                         .run_command(handle, &["af", "remove", "@luna-equalizer"])
                         .map_err(|message| self.error(message))?;
                     self.equalizer_active = false;
+                }
+                if self.audio_cleanup_active {
+                    runtime
+                        .run_command(handle, &["af", "remove", "@luna-audio-cleanup"])
+                        .map_err(|message| self.error(message))?;
+                    self.audio_cleanup_active = false;
                 }
             }
         }
@@ -877,11 +1017,14 @@ impl PlaybackEngine for MpvBackend {
     }
 
     fn close(&mut self) -> Result<(), PlaybackError> {
+        self.subtitle_transition = None;
+        self.subtitle_frame_at = None;
         #[cfg(windows)]
         if let (Some(runtime), Some(handle)) = (self.runtime.take(), self.handle.take()) {
             runtime.terminate(handle);
         }
         self.equalizer_active = false;
+        self.audio_cleanup_active = false;
         self.baseline_upscale = None;
         self.applied_upscale = None;
         self.auto_monitor.reset_session();
@@ -1206,11 +1349,13 @@ impl MpvBackend {
                     return;
                 }
                 if !self.gpu_validated {
-                    let current_vo = self
-                        .runtime
-                        .as_ref()
-                        .zip(self.handle)
-                        .and_then(|(runtime, handle)| runtime.property_string(handle, "current-vo"));
+                    let current_vo =
+                        self.runtime
+                            .as_ref()
+                            .zip(self.handle)
+                            .and_then(|(runtime, handle)| {
+                                runtime.property_string(handle, "current-vo")
+                            });
                     let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
                     if current_vo.is_some() {
                         self.set_upscale_state(
@@ -1230,27 +1375,30 @@ impl MpvBackend {
                     return;
                 }
                 match self.read_video_geometry().and_then(|g| g.is_enlarging()) {
-                    Some(true) => match self.apply_upscale_profile(TargetUpscaleProfile::Balanced) {
-                        Ok(()) => {
-                            self.set_upscale_state(
-                                EffectiveUpscaleProfile::Balanced,
-                                UpscaleStatusCode::Active,
-                                "Balanced enhancement active.".to_owned(),
-                                None,
-                            );
+                    Some(true) => {
+                        match self.apply_upscale_profile(TargetUpscaleProfile::Balanced) {
+                            Ok(()) => {
+                                self.set_upscale_state(
+                                    EffectiveUpscaleProfile::Balanced,
+                                    UpscaleStatusCode::Active,
+                                    "Balanced enhancement active.".to_owned(),
+                                    None,
+                                );
+                            }
+                            Err(error) => {
+                                self.upscale_session_latched = true;
+                                let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
+                                self.log_upscale(&format!("balanced_apply_failed={error}"));
+                                self.set_upscale_state(
+                                    EffectiveUpscaleProfile::Off,
+                                    UpscaleStatusCode::Failed,
+                                    "Enhancement failed to activate; kept original settings."
+                                        .to_owned(),
+                                    Some(error),
+                                );
+                            }
                         }
-                        Err(error) => {
-                            self.upscale_session_latched = true;
-                            let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
-                            self.log_upscale(&format!("balanced_apply_failed={error}"));
-                            self.set_upscale_state(
-                                EffectiveUpscaleProfile::Off,
-                                UpscaleStatusCode::Failed,
-                                "Enhancement failed to activate; kept original settings.".to_owned(),
-                                Some(error),
-                            );
-                        }
-                    },
+                    }
                     Some(false) => {
                         let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
                         self.set_upscale_state(
@@ -1636,6 +1784,21 @@ extern "system" {
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
+fn audio_cleanup_filter_spec(noise_reduction: bool, dialogue_clarity: bool) -> Option<String> {
+    let mut filters = Vec::new();
+    if noise_reduction {
+        filters.push("highpass=f=80,afftdn=nr=12:nf=-25:tn=1");
+    }
+    if dialogue_clarity {
+        filters.push("dynaudnorm=f=150:g=15:p=0.9:m=10:s=0,acompressor=threshold=-20dB:ratio=3:attack=10:release=150:makeup=2");
+    }
+    if filters.is_empty() {
+        None
+    } else {
+        Some(format!("@luna-audio-cleanup:lavfi=[{}]", filters.join(",")))
+    }
+}
+
 #[cfg(all(test, windows))]
 mod startup_tests {
     use super::*;
@@ -1770,6 +1933,77 @@ mod startup_tests {
                 before.subtitle_tracks.len() + 1
             );
             capture(&backend, &format!("manual-{extension}"));
+            let baseline = std::fs::read(evidence.join(format!("manual-{extension}.png"))).unwrap();
+            let before_layout = backend.state();
+            backend.set_subtitle_bottom_inset(0.25).unwrap();
+            capture(&backend, &format!("above-controls-{extension}"));
+            let raised =
+                std::fs::read(evidence.join(format!("above-controls-{extension}.png"))).unwrap();
+            assert_ne!(
+                baseline, raised,
+                "{extension} subtitles must visibly move above controls"
+            );
+            backend.set_subtitle_bottom_inset(0.0).unwrap();
+            capture(&backend, &format!("restored-{extension}"));
+            assert_eq!(
+                baseline,
+                std::fs::read(evidence.join(format!("restored-{extension}.png"))).unwrap(),
+                "{extension} subtitles must return to their original position and styling"
+            );
+            backend.set_subtitle_layout(0.25, true).unwrap();
+            let started = Instant::now();
+            assert_eq!(backend.poll_interval(), subtitles::POSITION_FRAME_INTERVAL);
+            let mut previous = 0.0;
+            for milliseconds in [32, 64, 96, 128, 160, 192, 240] {
+                backend
+                    .advance_subtitle_animation(started + Duration::from_millis(milliseconds))
+                    .unwrap();
+                assert!(
+                    backend.subtitle_bottom_inset >= previous
+                        && backend.subtitle_bottom_inset <= 0.25
+                );
+                previous = backend.subtitle_bottom_inset;
+                capture(
+                    &backend,
+                    &format!("motion-up-{extension}-{milliseconds:03}"),
+                );
+            }
+            assert_eq!(backend.subtitle_bottom_inset, 0.25);
+            assert_eq!(backend.poll_interval(), Duration::from_millis(50));
+            assert_eq!(
+                raised,
+                std::fs::read(evidence.join(format!("motion-up-{extension}-240.png"))).unwrap()
+            );
+            assert_ne!(
+                baseline,
+                std::fs::read(evidence.join(format!("motion-up-{extension}-064.png"))).unwrap()
+            );
+            backend.set_subtitle_layout(0.0, true).unwrap();
+            let started = Instant::now();
+            let mut previous = 0.25;
+            for milliseconds in [32, 96, 160, 240] {
+                backend
+                    .advance_subtitle_animation(started + Duration::from_millis(milliseconds))
+                    .unwrap();
+                assert!(
+                    backend.subtitle_bottom_inset <= previous
+                        && backend.subtitle_bottom_inset >= 0.0
+                );
+                previous = backend.subtitle_bottom_inset;
+                capture(
+                    &backend,
+                    &format!("motion-down-{extension}-{milliseconds:03}"),
+                );
+            }
+            assert_eq!(
+                baseline,
+                std::fs::read(evidence.join(format!("motion-down-{extension}-240.png"))).unwrap()
+            );
+            assert_eq!(
+                backend.state(),
+                before_layout,
+                "Moving subtitles must not change playback state"
+            );
             std::fs::write(&path, text.replace("SUBTITLE", "UPDATED SUBTITLE")).unwrap();
             backend.load_subtitle(&path.to_string_lossy()).unwrap();
             assert_eq!(
@@ -2015,11 +2249,7 @@ mod startup_tests {
         let result = (|| -> Result<(), String> {
             runtime.set_option(handle, "config", "no")?;
             runtime.set_option(handle, "terminal", "no")?;
-            runtime.set_option(
-                handle,
-                "gpu-shader-cache-dir",
-                &cache_dir.to_string_lossy(),
-            )?;
+            runtime.set_option(handle, "gpu-shader-cache-dir", &cache_dir.to_string_lossy())?;
             runtime.initialize(handle)?;
             let baseline = MpvBackend::capture_upscale_baseline(&runtime, handle);
             let balanced =
@@ -2031,7 +2261,8 @@ mod startup_tests {
                 runtime.property_string(handle, "scale").as_deref(),
                 Some("ewa_lanczossharp")
             );
-            let restored = UpscaleProfileConfig::from_baseline(&baseline, TargetUpscaleProfile::Off);
+            let restored =
+                UpscaleProfileConfig::from_baseline(&baseline, TargetUpscaleProfile::Off);
             for (name, value) in restored.diff_writes(Some(&balanced)) {
                 runtime.set_property(handle, name, &value)?;
             }
@@ -2044,5 +2275,102 @@ mod startup_tests {
         runtime.terminate(handle);
         let _ = std::fs::remove_dir_all(root);
         result.unwrap();
+    }
+
+    #[test]
+    fn audio_cleanup_filter_spec_builds_ordered_lavfi_chains() {
+        assert_eq!(audio_cleanup_filter_spec(false, false), None);
+
+        let nr = audio_cleanup_filter_spec(true, false).unwrap();
+        assert!(nr.starts_with("@luna-audio-cleanup:lavfi=["));
+        assert!(nr.contains("highpass=f=80"));
+        assert!(nr.contains("afftdn="));
+        assert!(!nr.contains("dynaudnorm"));
+
+        let dlg = audio_cleanup_filter_spec(false, true).unwrap();
+        assert!(dlg.contains("dynaudnorm="));
+        assert!(dlg.contains("acompressor="));
+        assert!(!dlg.contains("afftdn"));
+
+        let both = audio_cleanup_filter_spec(true, true).unwrap();
+        assert!(both.find("afftdn=").unwrap() < both.find("dynaudnorm=").unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires bundled Windows libmpv"]
+    fn real_runtime_audio_cleanup_filters() {
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let dll = NativeRuntimeLocator::new(Some(resources))
+            .libmpv_path()
+            .unwrap();
+        let runtime = MpvRuntime::load(&dll).unwrap();
+        let handle = runtime.create().unwrap();
+        let result = (|| -> Result<(), String> {
+            runtime.set_option(handle, "config", "no")?;
+            runtime.set_option(handle, "terminal", "no")?;
+            runtime.initialize(handle)?;
+            let filter = audio_cleanup_filter_spec(true, true).unwrap();
+            runtime.run_command(handle, &["af", "add", &filter])?;
+            let af = runtime.property_string(handle, "af").unwrap_or_default();
+            assert!(af.contains("luna-audio-cleanup"), "af={af}");
+            runtime.run_command(handle, &["af", "remove", "@luna-audio-cleanup"])?;
+            let af_after = runtime.property_string(handle, "af").unwrap_or_default();
+            assert!(!af_after.contains("luna-audio-cleanup"), "af={af_after}");
+            Ok(())
+        })();
+        runtime.terminate(handle);
+        result.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod subtitle_motion_tests {
+    use super::*;
+
+    #[test]
+    fn rapid_reversal_reduced_motion_and_teardown_cancel_the_previous_trajectory() {
+        let mut backend = MpvBackend::new();
+        backend.snapshot.media_id = Some("motion-test".into());
+        backend.set_subtitle_layout(0.3, true).unwrap();
+        backend
+            .advance_subtitle_animation(Instant::now() + Duration::from_millis(80))
+            .unwrap();
+        let current = backend.subtitle_bottom_inset;
+        assert!(current > 0.0 && current < 0.3);
+        backend.set_subtitle_layout(0.0, true).unwrap();
+        assert_eq!(
+            backend.subtitle_bottom_inset, current,
+            "reversing must start from the rendered position"
+        );
+        backend
+            .advance_subtitle_animation(Instant::now() + Duration::from_millis(240))
+            .unwrap();
+        assert_eq!(backend.subtitle_bottom_inset, 0.0);
+        assert!(backend.subtitle_transition.is_none());
+        backend.set_subtitle_layout(0.3, true).unwrap();
+        backend
+            .advance_subtitle_animation(Instant::now() + Duration::from_millis(64))
+            .unwrap();
+        backend.set_subtitle_layout(0.3, false).unwrap();
+        assert_eq!(
+            backend.subtitle_bottom_inset, 0.3,
+            "reduced motion must apply the target immediately"
+        );
+        assert!(backend.subtitle_transition.is_none());
+        backend
+            .advance_subtitle_animation(Instant::now() + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(backend.subtitle_bottom_inset, 0.3);
+        backend.set_subtitle_layout(0.0, true).unwrap();
+        backend.stop().unwrap();
+        assert!(backend.subtitle_transition.is_none());
+        assert_eq!(backend.poll_interval(), Duration::from_millis(50));
+        backend
+            .advance_subtitle_animation(Instant::now() + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(
+            backend.subtitle_bottom_inset, 0.3,
+            "a stopped video's animation must not continue"
+        );
     }
 }

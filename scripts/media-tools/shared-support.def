@@ -781,6 +781,7 @@ EXPORTS
     lzma_properties_decode @11779
     lzma_raw_decoder @11786
     lzma_stream_decoder @11822
+    lzma_version_number @11834
     navRead_DSI @11872
     navRead_PCI @11873
     png_create_info_struct @15203

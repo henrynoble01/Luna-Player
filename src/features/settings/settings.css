@@ -127,6 +127,16 @@
 .lp-settings-choice { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 5px 12px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--luna-dim); font-size: 12px; cursor: pointer; transition: background-color 150ms, color 150ms; }
 .lp-settings-choice:hover { color: var(--luna-text); }
 .lp-settings-choice[aria-pressed="true"] { border-color: var(--luna-border-strong); background: var(--luna-surface-hover); color: var(--luna-text); box-shadow: 0 1px 3px #00000014; }
+.lp-settings-audio-toggles { margin-top: 16px; }
+.lp-settings-toggle-list { display: grid; gap: 8px; }
+.lp-settings-toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 10px 12px; border: 1px solid var(--luna-border); border-radius: 9px; background: var(--luna-canvas); color: var(--luna-text); text-align: left; cursor: pointer; transition: border-color 150ms, background-color 150ms; }
+.lp-settings-toggle:hover { border-color: var(--luna-border-strong); }
+.lp-settings-toggle[aria-checked="true"] { border-color: var(--luna-border-strong); background: var(--luna-surface-hover); }
+.lp-settings-toggle > span:first-child { display: grid; gap: 2px; min-width: 0; }
+.lp-settings-toggle strong { font-size: 13px; font-weight: 500; }
+.lp-settings-toggle small { font-size: 11px; color: var(--luna-dim); line-height: 1.5; }
+.lp-settings-toggle-pill { flex-shrink: 0; min-width: 34px; text-align: center; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--luna-border); font-size: 11px; font-weight: 600; color: var(--luna-dim); }
+.lp-settings-toggle[aria-checked="true"] .lp-settings-toggle-pill { border-color: var(--luna-border-strong); color: var(--luna-text); }
 .lp-settings-thumbnail-field { grid-column: 1 / -1; padding: 18px 0; border-top: 1px solid var(--luna-border); border-bottom: 1px solid var(--luna-border); }
 .lp-settings-value { display: inline-flex; align-items: baseline; gap: 3px; padding: 3px 7px; border: 1px solid var(--luna-border); border-radius: 5px; background: var(--luna-canvas); color: var(--luna-text); font-size: 11px; font-variant-numeric: tabular-nums; }
 .lp-settings-value > span { color: var(--luna-dim); font-size: 10px; }

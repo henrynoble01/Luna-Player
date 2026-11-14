@@ -189,6 +189,7 @@ pub fn run() {
             commands::playback::playback_audio_flush_complete,
             commands::playback::playback_set_speed,
             commands::playback::playback_set_equalizer,
+            commands::playback::playback_set_audio_cleanup,
             commands::playback::playback_select_audio_track,
             commands::playback::playback_select_subtitle_track,
             commands::playback::playback_load_subtitle,

@@ -18,7 +18,11 @@ beforeEach(() => {
 
 function setup(available = true, settings: AppSettings = DEFAULT_SETTINGS, openPopover = true) {
   const apply = vi.fn().mockResolvedValue({});
-  const service = { playbackSetEqualizer: apply } as unknown as PlaybackService;
+  const applyCleanup = vi.fn().mockResolvedValue({});
+  const service = {
+    playbackSetEqualizer: apply,
+    playbackSetAudioCleanup: applyCleanup,
+  } as unknown as PlaybackService;
   const store = createStore();
   store.set(settingsAtom, settings);
   function Harness({ mediaId }: { mediaId: string }) {
@@ -28,7 +32,7 @@ function setup(available = true, settings: AppSettings = DEFAULT_SETTINGS, openP
   const player = (mediaId: string, key = "player") => <Provider store={store}><Harness key={key} mediaId={mediaId} /></Provider>;
   const view = render(player("one"));
   if (openPopover) fireEvent.click(screen.getByRole("button", { name: "Equalizer" }));
-  return { apply, store, view, nextMedia: () => view.rerender(player("two")),
+  return { apply, applyCleanup, store, view, nextMedia: () => view.rerender(player("two")),
     reopenPlayer: () => view.rerender(player("two", "reopened")) };
 }
 
@@ -144,4 +148,45 @@ it("shows remaining time while keeping total duration available", () => {
   expect(screen.getByTitle("Total duration 1:00")).toBeInTheDocument();
   rerender(<SeekBar positionMs={60000} durationMs={60000} onSeek={() => undefined} />);
   expect(screen.getByLabelText("Remaining time 0:00")).toHaveTextContent("−0:00");
+});
+
+it("toggles Noise reduction and Dialogue clarity, persists across reloads, and skips startup apply when both are off", async () => {
+  const getSaved = mockPreferenceStorage();
+  const { applyCleanup, view } = setup();
+  expect(applyCleanup).not.toHaveBeenCalled();
+
+  const noiseSwitch = screen.getByRole("switch", { name: /Noise reduction/ });
+  const claritySwitch = screen.getByRole("switch", { name: /Dialogue clarity/ });
+  expect(noiseSwitch).toHaveAttribute("aria-checked", "false");
+  expect(claritySwitch).toHaveAttribute("aria-checked", "false");
+
+  fireEvent.click(noiseSwitch);
+  await waitFor(() => expect(applyCleanup).toHaveBeenLastCalledWith(true, false));
+  expect(noiseSwitch).toHaveAttribute("aria-checked", "true");
+
+  fireEvent.click(claritySwitch);
+  await waitFor(() => expect(applyCleanup).toHaveBeenLastCalledWith(true, true));
+  expect(claritySwitch).toHaveAttribute("aria-checked", "true");
+  expect(getSaved()).toMatchObject({ audioNoiseReduction: true, audioDialogueClarity: true });
+
+  view.unmount();
+  const reloaded = await loadAppSettings();
+  expect(reloaded).toMatchObject({ audioNoiseReduction: true, audioDialogueClarity: true });
+
+  const reopened = setup(true, reloaded);
+  await waitFor(() => expect(reopened.applyCleanup).toHaveBeenCalledWith(true, true));
+});
+
+it("shows an alert and retries when applying audio cleanup fails", async () => {
+  mockPreferenceStorage();
+  const { applyCleanup } = setup();
+  applyCleanup.mockRejectedValueOnce(new Error("Audio cleanup failed"));
+
+  fireEvent.click(screen.getByRole("switch", { name: /Noise reduction/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not apply audio cleanup. Try again.");
+
+  applyCleanup.mockResolvedValueOnce({});
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  expect(applyCleanup).toHaveBeenLastCalledWith(true, false);
 });

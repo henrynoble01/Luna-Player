@@ -23,6 +23,7 @@ const {
   playbackSetVolume,
   playbackSetUpscalePreset,
   playbackGetUpscaleState,
+  playbackSetAudioCleanup,
   playbackResize,
   playbackSetFullscreen,
   readyExternalFileOpen,
@@ -160,5 +161,15 @@ describe("Tauri playback command boundary", () => {
 
     await expect(getDefaultMediaFolder()).resolves.toBe("C:\\Users\\Test\\Videos");
     expect(invokeMock).toHaveBeenLastCalledWith("get_default_media_folder", undefined);
+  });
+
+  it("sends audio cleanup toggles to the playback engine", async () => {
+    invokeMock.mockResolvedValue({});
+
+    await playbackSetAudioCleanup(true, false);
+    expect(invokeMock).toHaveBeenLastCalledWith("playback_set_audio_cleanup", {
+      noiseReduction: true,
+      dialogueClarity: false,
+    });
   });
 });

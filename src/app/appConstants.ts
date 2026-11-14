@@ -7,6 +7,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   libraryBrowseMode: "folders",
   equalizerGains: [0, 0, 0, 0, 0],
   upscalePreset: "off",
+  audioNoiseReduction: false,
+  audioDialogueClarity: false,
   density: "comfortable",
   thumbnailSize: 220,
   sortField: "name",

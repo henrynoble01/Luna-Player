@@ -59,6 +59,8 @@ pub(crate) struct SettingsRow {
     pub(crate) library_browse_mode: String,
     pub(crate) equalizer_gains: String,
     pub(crate) upscale_preset: String,
+    pub(crate) audio_noise_reduction: bool,
+    pub(crate) audio_dialogue_clarity: bool,
 }
 
 impl MediaRow {
@@ -220,6 +222,8 @@ impl SettingsRow {
             library_browse_mode: row.get(8)?,
             equalizer_gains: row.get(9)?,
             upscale_preset: row.get(10)?,
+            audio_noise_reduction: row.get::<_, i64>(11)? != 0,
+            audio_dialogue_clarity: row.get::<_, i64>(12)? != 0,
         })
     }
 
@@ -257,6 +261,8 @@ impl SettingsRow {
             "sortDirection": self.sort_direction,
             "theme": self.theme,
             "upscalePreset": upscale_preset,
+            "audioNoiseReduction": self.audio_noise_reduction,
+            "audioDialogueClarity": self.audio_dialogue_clarity,
         }))
     }
 }

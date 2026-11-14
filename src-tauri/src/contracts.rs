@@ -549,6 +549,10 @@ pub struct AppSettings {
     pub theme: Theme,
     #[serde(default)]
     pub upscale_preset: VideoUpscalePreset,
+    #[serde(default)]
+    pub audio_noise_reduction: bool,
+    #[serde(default)]
+    pub audio_dialogue_clarity: bool,
 }
 
 impl Default for AppSettings {
@@ -565,6 +569,8 @@ impl Default for AppSettings {
             sort_direction: SortDirection::Asc,
             theme: Theme::System,
             upscale_preset: VideoUpscalePreset::Off,
+            audio_noise_reduction: false,
+            audio_dialogue_clarity: false,
         }
     }
 }

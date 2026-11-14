@@ -110,6 +110,29 @@ export const persistUpscalePresetAtom = atom(
   },
 );
 
+export const audioCleanupSaveStatusAtom = atom<"saved" | "saving" | "error">("saved");
+const audioCleanupSaveRevisionAtom = atom(0);
+
+/** Autosave audio cleanup toggles independently of component mount/unmount. */
+export const persistAudioCleanupAtom = atom(
+  null,
+  async (
+    get,
+    set,
+    changes: Partial<Pick<AppSettings, "audioNoiseReduction" | "audioDialogueClarity">>,
+  ) => {
+    const revision = get(audioCleanupSaveRevisionAtom) + 1;
+    set(audioCleanupSaveRevisionAtom, revision);
+    set(audioCleanupSaveStatusAtom, "saving");
+    try {
+      await set(persistSettingsChangesAtom, changes);
+      if (get(audioCleanupSaveRevisionAtom) === revision) set(audioCleanupSaveStatusAtom, "saved");
+    } catch {
+      if (get(audioCleanupSaveRevisionAtom) === revision) set(audioCleanupSaveStatusAtom, "error");
+    }
+  },
+);
+
 export const refreshCompletedMediaAtom = atom(null, async (_get, set) => {
   try {
     const history = await getHistory();

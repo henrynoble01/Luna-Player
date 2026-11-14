@@ -305,6 +305,16 @@ export function playbackSetEqualizer(gains: number[]): Promise<PlaybackSnapshot>
   return invokeCommand<PlaybackSnapshot>("playback_set_equalizer", { gains });
 }
 
+export function playbackSetAudioCleanup(
+  noiseReduction: boolean,
+  dialogueClarity: boolean,
+): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_set_audio_cleanup", {
+    noiseReduction,
+    dialogueClarity,
+  });
+}
+
 export function playbackSelectAudioTrack(id: number | null): Promise<PlaybackSnapshot> {
   return invokeCommand<PlaybackSnapshot>("playback_select_audio_track", { id });
 }

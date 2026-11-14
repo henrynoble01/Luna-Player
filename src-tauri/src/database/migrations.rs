@@ -4,7 +4,7 @@ use crate::contracts::CommandError;
 
 use super::database_error;
 
-pub(crate) const CURRENT_VERSION: u32 = 7;
+pub(crate) const CURRENT_VERSION: u32 = 8;
 
 pub(crate) struct Migration {
     pub(crate) version: u32,
@@ -39,6 +39,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 7,
         sql: include_str!("migrations/0007_upscale_preferences.sql"),
+    },
+    Migration {
+        version: 8,
+        sql: include_str!("migrations/0008_audio_cleanup_preferences.sql"),
     },
 ];
 
@@ -311,5 +315,33 @@ mod tests {
             )
             .unwrap();
         assert_eq!(preserved, "auto");
+    }
+
+    #[test]
+    fn audio_cleanup_upgrade_defaults_to_off_and_preserves_existing_settings() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_migrations(&mut connection, &MIGRATIONS[..7]).unwrap();
+        connection
+            .execute(
+                "UPDATE app_settings SET theme = 'dark', upscale_preset = 'balanced' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        run(&mut connection).unwrap();
+        let row: (String, String, i64, i64) = connection
+            .query_row(
+                "SELECT theme, upscale_preset, audio_noise_reduction, audio_dialogue_clarity FROM app_settings WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("dark".into(), "balanced".into(), 0, 0));
+
+        assert!(connection
+            .execute(
+                "UPDATE app_settings SET audio_noise_reduction = 2 WHERE id = 1",
+                [],
+            )
+            .is_err());
     }
 }

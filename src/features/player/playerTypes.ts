@@ -109,6 +109,10 @@ export interface PlaybackService {
   playbackSetVideoSizing?(mode: VideoSizingMode): Promise<PlaybackSnapshot>;
   /** Five gains in dB, ordered 100 Hz, 300 Hz, 1 kHz, 3 kHz, 10 kHz. */
   playbackSetEqualizer?(gains: number[]): Promise<PlaybackSnapshot>;
+  playbackSetAudioCleanup?(
+    noiseReduction: boolean,
+    dialogueClarity: boolean,
+  ): Promise<PlaybackSnapshot>;
   playbackSetUpscalePreset?(preset: VideoUpscalePreset): Promise<PlaybackSnapshot>;
   playbackGetUpscaleState?(): Promise<PlaybackUpscaleState>;
   subscribeToUpscaleState?(

@@ -71,3 +71,25 @@ it("lets the user select Off, Balanced, or Auto GPU upscaling and saves the choi
   await waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ upscalePreset: "auto" })));
   expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ upscalePreset: "auto" }));
 });
+
+it("lets the user toggle Noise reduction and Dialogue clarity and saves both preferences", async () => {
+  const { onSave, onChanged } = renderSettings();
+  const noiseSwitch = screen.getByRole("switch", { name: /Noise reduction/ });
+  const claritySwitch = screen.getByRole("switch", { name: /Dialogue clarity/ });
+  expect(noiseSwitch).toHaveAttribute("aria-checked", "false");
+  expect(claritySwitch).toHaveAttribute("aria-checked", "false");
+  fireEvent.click(noiseSwitch);
+  fireEvent.click(claritySwitch);
+  expect(noiseSwitch).toHaveAttribute("aria-checked", "true");
+  expect(claritySwitch).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({
+    audioNoiseReduction: true,
+    audioDialogueClarity: true,
+  })));
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+    audioNoiseReduction: true,
+    audioDialogueClarity: true,
+  }));
+});

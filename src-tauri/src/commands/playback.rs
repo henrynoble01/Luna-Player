@@ -204,6 +204,15 @@ pub fn playback_set_equalizer(
 }
 
 #[tauri::command(rename_all = "camelCase", async)]
+pub fn playback_set_audio_cleanup(
+    playback: State<'_, PlaybackManager>,
+    noise_reduction: bool,
+    dialogue_clarity: bool,
+) -> Result<PlaybackSnapshot, PlaybackError> {
+    playback.set_audio_cleanup(noise_reduction, dialogue_clarity)
+}
+
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn playback_select_subtitle_track(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
