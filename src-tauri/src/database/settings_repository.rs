@@ -1,6 +1,5 @@
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde::Serialize;
-use serde_json::json;
 
 use crate::contracts::{AppSettings, CommandError};
 
@@ -189,25 +188,6 @@ fn query_row(transaction: &Transaction<'_>) -> Result<SettingsRow, CommandError>
         .optional()
         .map_err(|_| database_error("The application preferences could not be read."))?
         .ok_or_else(|| database_error("The application preferences are missing."))
-}
-
-#[allow(dead_code)]
-fn _settings_json_shape(row: &SettingsRow) -> serde_json::Value {
-    json!({
-        "lastFolder": row.last_folder,
-        "lastOpenedMedia": row.last_opened_media,
-        "viewMode": row.view_mode,
-        "libraryBrowseMode": row.library_browse_mode,
-        "equalizerGains": serde_json::from_str::<serde_json::Value>(&row.equalizer_gains).ok(),
-        "density": row.density,
-        "thumbnailSize": row.thumbnail_size,
-        "sortField": row.sort_field,
-        "sortDirection": row.sort_direction,
-        "theme": row.theme,
-        "upscalePreset": row.upscale_preset,
-        "audioNoiseReduction": row.audio_noise_reduction,
-        "audioDialogueClarity": row.audio_dialogue_clarity,
-    })
 }
 
 #[cfg(test)]

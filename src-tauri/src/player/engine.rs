@@ -2071,9 +2071,6 @@ mod tests {
         assert_eq!(speed_error.code, CommandErrorCode::Playback);
     }
 
-    #[allow(dead_code)]
-    struct _FactoryShapeCheck;
-
     #[test]
     fn boosted_audio_and_mute_survive_file_changes_and_database_restart() {
         let root = std::env::temp_dir().join(format!("luna-audio-{}", uuid::Uuid::new_v4()));
@@ -2200,19 +2197,6 @@ mod tests {
         drop(database);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[allow(dead_code)]
-    fn _trait_shape_is_object_safe(
-        _factory: &dyn PlaybackBackendFactory,
-        _engine: &dyn PlaybackEngine,
-        _snapshot: PlaybackSnapshot,
-    ) {
-    }
-
-    #[allow(dead_code)]
-    fn _backend_type_is_named() {
-        let _ = WebView2FallbackBackend::new(FallbackMediaRegistry::new());
     }
 
     #[test]

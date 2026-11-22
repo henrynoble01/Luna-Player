@@ -8,7 +8,7 @@ use crate::contracts::{
     PlaybackAudioState, PlaybackErrorEvent, PlaybackUpscaleState, VideoUpscalePreset,
 };
 use crate::player::{
-    MediaReference, PlaybackError, PlaybackEvent, PlaybackEventType, PlaybackInternalEvent,
+    MediaReference, PlaybackError, PlaybackEventType, PlaybackInternalEvent,
     PlaybackManager, PlaybackSnapshot,
 };
 use std::thread;
@@ -322,11 +322,4 @@ pub fn playback_get_state(playback: State<'_, PlaybackManager>) -> PlaybackSnaps
 /// without exposing a second state owner or registering a frontend command.
 pub fn shutdown_playback_manager(playback: &PlaybackManager) {
     playback.shutdown();
-}
-
-// Keep the event shape visible at this seam for Agent 11 and compile-time
-// consumers that need to build a typed event fixture.
-#[allow(dead_code)]
-fn _event_shape_check(event: PlaybackEvent) -> PlaybackEvent {
-    event
 }

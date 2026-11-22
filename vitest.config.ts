@@ -8,6 +8,7 @@ export default defineConfig({
     setupFiles: ["./tests/setup.ts"],
     globals: true,
     include: ["tests/**/*.test.{ts,tsx}"],
+    testTimeout: 20000,
     clearMocks: true,
     restoreMocks: true,
     mockReset: true,

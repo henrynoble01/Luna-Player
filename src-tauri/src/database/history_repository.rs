@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::params;
 
 use crate::contracts::{CommandError, HistoryItem};
 
@@ -149,14 +149,5 @@ fn refresh_availability(
             .map_err(|_| database_error("The media availability could not be updated."))?;
     }
 
-    Ok(())
-}
-
-#[allow(dead_code)]
-fn _connection_is_usable(connection: &Connection) -> Result<(), CommandError> {
-    connection
-        .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
-        .optional()
-        .map_err(|_| database_error("The local database could not be queried."))?;
     Ok(())
 }

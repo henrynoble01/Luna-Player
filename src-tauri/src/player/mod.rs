@@ -13,7 +13,7 @@ pub mod upscale;
 
 pub use engine::{PlaybackInternalEvent, PlaybackManager};
 pub use types::{
-    MediaReference, PlaybackError, PlaybackEvent, PlaybackEventType, PlaybackSnapshot,
+    MediaReference, PlaybackError, PlaybackEventType, PlaybackSnapshot,
 };
 
 use fallback::{FallbackFactory, FallbackMediaRegistry};
