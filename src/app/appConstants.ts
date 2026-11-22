@@ -5,6 +5,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastOpenedMedia: null,
   viewMode: "grid",
   libraryBrowseMode: "folders",
+  includeRecycleBin: false,
   equalizerGains: [0, 0, 0, 0, 0],
   upscalePreset: "off",
   audioNoiseReduction: false,

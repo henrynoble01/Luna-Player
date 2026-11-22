@@ -43,8 +43,13 @@ pub async fn list_directory(
     let worker_app = app.clone();
     let scan_result = tauri::async_runtime::spawn_blocking(
         move || -> Result<(DirectorySnapshot, usize), CommandError> {
-            let options_json = serde_json::to_string(&(DIRECTORY_CACHE_SCHEMA_VERSION, &options))
-                .map_err(|_| {
+            let include_recycle_bin = database::include_recycle_bin(&database)?;
+            let options_json = serde_json::to_string(&(
+                DIRECTORY_CACHE_SCHEMA_VERSION,
+                &options,
+                include_recycle_bin,
+            ))
+            .map_err(|_| {
                 CommandError::new(
                     CommandErrorCode::Internal,
                     "directory options could not be serialized",
@@ -61,8 +66,12 @@ pub async fn list_directory(
             }
 
             let probe = library::FfprobeMediaProbe::new(ffprobe);
-            let result =
-                library::scan_directory_with_probe(&worker_path, &options, &probe, |update| {
+            let result = library::scan_directory_with_probe(
+                &worker_path,
+                &options,
+                include_recycle_bin,
+                &probe,
+                |update| {
                     // Avoid an event per child in very large directories, while still
                     // forwarding every actionable failure immediately.
                     if update.processed % 128 == 0 || update.diagnostic.is_some() {
@@ -89,7 +98,8 @@ pub async fn list_directory(
                             },
                         );
                     }
-                })?;
+                },
+            )?;
             database::save_directory_cache(
                 &database,
                 &result.snapshot.canonical_path,

@@ -16,6 +16,10 @@ mod settings_repository;
 
 pub use connection::DatabaseState;
 pub(crate) use media_repository::IndexedVideos;
+pub(crate) use settings_repository::include_recycle_bin;
+
+const VISIBLE_MEDIA: &str =
+    "luna_visible_path(canonical_path, (SELECT include_recycle_bin FROM app_settings WHERE id = 1))";
 
 use crate::contracts::{CommandError, CommandErrorCode};
 
@@ -699,6 +703,56 @@ mod tests {
             settings_repository::get(database.state()).expect("defaults after rejection"),
             AppSettings::default()
         );
+    }
+
+    #[test]
+    fn recycle_bin_visibility_applies_to_existing_catalog_and_playback_rows() {
+        let database = TestDatabase::new();
+        let state = database.state();
+        let root = std::env::temp_dir().join(format!("luna-bin-{}", Uuid::new_v4()));
+        let bin = root.join("$Recycle.Bin").join("S-1-5-21");
+        fs::create_dir_all(&bin).unwrap();
+        for (path, id) in [
+            (root.join("$Recycle.Bin-trip.mp4"), "ordinary"),
+            (bin.join("$R123.mp4"), "deleted"),
+            (bin.join("$I123.mp4"), "metadata"),
+        ] {
+            let media = real_media_at(&path, id, 600_000);
+            super::save_playback_state(state, &input(media, 75_000, 600_000, false)).unwrap();
+        }
+        let mut settings = settings_repository::get(state).unwrap();
+        assert!(!settings.include_recycle_bin);
+        for include in [false, true, false] {
+            settings.include_recycle_bin = include;
+            settings.last_folder = Some(bin.to_string_lossy().into_owned());
+            settings_repository::save(state, &settings).unwrap();
+            let reopened = DatabaseState::open_for_test(database.path.clone()).unwrap();
+            assert_eq!(settings_repository::get(&reopened).unwrap(), settings);
+            let mut ids: Vec<_> = super::load_library_videos(&reopened)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
+            ids.sort();
+            let expected = if include {
+                vec!["deleted", "ordinary"]
+            } else {
+                vec!["ordinary"]
+            };
+            assert_eq!(ids, expected);
+            let home = super::load_home_sections(&reopened).unwrap();
+            assert_eq!(home.last_opened_folder.is_some(), include);
+            for rows in [
+                super::load_history(&reopened).unwrap(),
+                home.continue_watching,
+                home.recently_played,
+            ] {
+                let mut ids: Vec<_> = rows.into_iter().map(|item| item.media.id).collect();
+                ids.sort();
+                assert_eq!(ids, expected);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

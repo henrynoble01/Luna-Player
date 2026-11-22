@@ -57,6 +57,7 @@ pub(crate) struct SettingsRow {
     pub(crate) sort_direction: String,
     pub(crate) theme: String,
     pub(crate) library_browse_mode: String,
+    pub(crate) include_recycle_bin: bool,
     pub(crate) equalizer_gains: String,
     pub(crate) upscale_preset: String,
     pub(crate) audio_noise_reduction: bool,
@@ -224,6 +225,7 @@ impl SettingsRow {
             upscale_preset: row.get(10)?,
             audio_noise_reduction: row.get::<_, i64>(11)? != 0,
             audio_dialogue_clarity: row.get::<_, i64>(12)? != 0,
+            include_recycle_bin: row.get(13)?,
         })
     }
 
@@ -254,6 +256,7 @@ impl SettingsRow {
             "lastOpenedMedia": self.last_opened_media,
             "viewMode": self.view_mode,
             "libraryBrowseMode": self.library_browse_mode,
+            "includeRecycleBin": self.include_recycle_bin,
             "equalizerGains": gains,
             "density": self.density,
             "thumbnailSize": self.thumbnail_size,

@@ -14,6 +14,8 @@
   --color-luna-text: var(--luna-text);
   --color-luna-muted: var(--luna-muted);
   --color-luna-dim: var(--luna-dim);
+  --color-luna-on-accent: var(--luna-on-accent);
+  --color-luna-on-danger: var(--luna-on-danger);
   --color-luna-accent: var(--luna-accent);
   --color-luna-accent-strong: var(--luna-accent-strong);
   --color-luna-accent-soft: var(--luna-accent-soft);
@@ -45,6 +47,8 @@
   --luna-muted: #b0b0b0;
   --luna-dim: #808080;
   --luna-subtle: var(--luna-dim);
+  --luna-on-accent: #111111;
+  --luna-on-danger: #111111;
   --luna-accent: #a9dcff;
   --luna-accent-strong: #7fc4ee;
   --luna-accent-soft: rgba(169, 220, 255, 0.18);
@@ -80,6 +84,7 @@
   --luna-accent-soft: rgba(143, 205, 242, 0.28);
   --luna-success: #217a50;
   --luna-warning: #95620f;
+  --luna-on-danger: #ffffff;
   --luna-danger: #b3374b;
   --luna-error: #b3374b;
   --luna-info: #2876a8;
@@ -107,6 +112,7 @@
     --luna-accent-soft: rgba(143, 205, 242, 0.28);
     --luna-success: #217a50;
     --luna-warning: #95620f;
+    --luna-on-danger: #ffffff;
     --luna-danger: #b3374b;
     --luna-error: #b3374b;
     --luna-info: #2876a8;
@@ -156,7 +162,7 @@ textarea,
 
 ::selection {
   background: var(--luna-accent);
-  color: var(--luna-text);
+  color: var(--luna-on-accent);
 }
 
 * {

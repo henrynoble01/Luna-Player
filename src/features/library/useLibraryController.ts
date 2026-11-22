@@ -32,6 +32,7 @@ import {
   selectPlayableMedia,
   selectVisibleDirectoryEntries,
   updateSnapshotMedia,
+  visibleLibrarySnapshot,
 } from "./librarySelectors";
 import {
   libraryCatalogAtom,
@@ -158,7 +159,9 @@ export function useLibraryController({
   const catalog = useAtomValue(libraryCatalogAtom);
   const scanProgress = useAtomValue(libraryScanProgressAtom);
   const loadCatalog = useSetAtom(loadLibraryCatalogAtom);
-  const snapshot = globalLibrary ? catalog.snapshot : folderSnapshot;
+  const sourceSnapshot = globalLibrary ? catalog.snapshot : folderSnapshot;
+  const snapshot = useMemo(() => visibleLibrarySnapshot(sourceSnapshot, settings.includeRecycleBin),
+    [sourceSnapshot, settings.includeRecycleBin]);
   const status = globalLibrary ? catalog.status : folderStatus;
   const error = globalLibrary ? catalog.error : folderError;
   const query = globalLibrary ? libraryQuery : folderQuery;
@@ -342,6 +345,7 @@ export function useLibraryController({
     folderQuery,
     reloadNonce,
     routeContext,
+    settings.includeRecycleBin,
     sortDirection,
     sortField,
   ]);

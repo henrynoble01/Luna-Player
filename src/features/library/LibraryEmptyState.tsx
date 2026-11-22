@@ -1,17 +1,17 @@
+import { Button } from "../../components/ui/Button";
 import { LibraryIcon } from "./libraryIcons";
 
 export type LibraryEmptyStateKind =
   | "no-folder-selected"
   | "folder-empty"
+  | "library-no-matches"
   | "query-no-matches"
   | "no-supported-media"
   | "no-videos-found";
 
 export interface LibraryEmptyStateProps {
   kind: LibraryEmptyStateKind;
-  query?: string;
   onChooseFolder?: () => void;
-  onClearQuery?: () => void;
 }
 
 const copy: Record<
@@ -29,10 +29,15 @@ const copy: Record<
     description: "There are no entries to show in the selected folder.",
     icon: "folder",
   },
+  "library-no-matches": {
+    title: "No matches in your library",
+    description: "Try another filename or folder name.",
+    icon: "search",
+  },
   "query-no-matches": {
     title: "No matches in this folder",
     description:
-      "Try a different name or clear the search to see every entry in the current directory.",
+      "Try another name or clear the search to see this folder.",
     icon: "search",
   },
   "no-supported-media": {
@@ -44,16 +49,14 @@ const copy: Record<
   "no-videos-found": {
     title: "No videos found yet",
     description:
-      "Luna scans all installed and attached drives in the background. You can keep using the app while the scan finishes.",
+      "Choose a folder on this device or connect a drive with videos.",
     icon: "video",
   },
 };
 
 export function LibraryEmptyState({
   kind,
-  query,
   onChooseFolder,
-  onClearQuery,
 }: LibraryEmptyStateProps) {
   const text = copy[kind];
 
@@ -74,41 +77,12 @@ export function LibraryEmptyState({
       <p className="mt-2 max-w-lg text-sm leading-6 text-luna-muted">
         {text.description}
       </p>
-      {kind === "query-no-matches" && query
-        ? (
-          <code
-            className="mt-3 max-w-full truncate rounded-lg bg-luna-canvas px-3 py-1.5 text-xs text-luna-dim"
-            title={query}
-          >
-            {query}
-          </code>
-        )
-        : null}
-      <div className="mt-6 flex flex-wrap justify-center gap-2">
-        {(kind === "no-folder-selected" || kind === "no-videos-found") && onChooseFolder
-          ? (
-            <button
-              className="inline-flex h-9 items-center gap-2 rounded-lg bg-luna-accent px-3.5 text-sm font-medium text-luna-text transition hover:bg-luna-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent focus-visible:ring-offset-2 focus-visible:ring-offset-luna-canvas"
-              onClick={onChooseFolder}
-              type="button"
-            >
-              <LibraryIcon name="folder" size={15} />
-              Choose folder
-            </button>
-          )
-          : null}
-        {kind === "query-no-matches" && onClearQuery
-          ? (
-            <button
-              className="inline-flex h-9 items-center rounded-lg border border-luna-border bg-luna-canvas px-3.5 text-sm font-medium text-luna-text transition hover:border-luna-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent"
-              onClick={onClearQuery}
-              type="button"
-            >
-              Clear search
-            </button>
-          )
-          : null}
-      </div>
+      {(kind === "no-folder-selected" || kind === "no-videos-found") && onChooseFolder && (
+        <Button className="mt-5" variant="primary" onClick={onChooseFolder}>
+          <LibraryIcon name="folder" size={16} />
+          Choose folder
+        </Button>
+      )}
     </section>
   );
 }

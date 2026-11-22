@@ -5,6 +5,7 @@ export function settingsEqual(left: AppSettings, right: AppSettings): boolean {
     left.lastOpenedMedia === right.lastOpenedMedia &&
     left.viewMode === right.viewMode &&
     left.libraryBrowseMode === right.libraryBrowseMode &&
+    left.includeRecycleBin === right.includeRecycleBin &&
     left.equalizerGains.every((gain, index) => gain === right.equalizerGains[index]) &&
     left.audioNoiseReduction === right.audioNoiseReduction &&
     left.audioDialogueClarity === right.audioDialogueClarity &&

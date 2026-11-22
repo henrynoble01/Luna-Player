@@ -55,6 +55,18 @@ function entryPath(entry: DirectoryEntry): string {
     : entry.media.canonicalPath;
 }
 
+const recycleBinDirectory = /(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i;
+
+// A scan or cached catalog read can finish after the preference was switched off.
+export function visibleLibrarySnapshot(
+  snapshot: DirectorySnapshot | null, includeRecycleBin: boolean,
+): DirectorySnapshot | null {
+  if (!snapshot || includeRecycleBin) return snapshot;
+  const entries = snapshot.entries.filter((entry) => !recycleBinDirectory.test(entryPath(entry)));
+  if (entries.length === snapshot.entries.length) return snapshot;
+  return { ...snapshot, entries, totalEntries: entries.length };
+}
+
 function sortValue(entry: DirectoryEntry, field: SortField): SortValue {
   switch (field) {
     case "name":
@@ -168,11 +180,11 @@ export function filterDirectoryEntries(
 }
 
 /** Sorts defensively when a backend response needs a local fallback. */
-export function sortDirectoryEntries(
-  entries: readonly DirectoryEntry[],
+export function sortDirectoryEntries<T extends DirectoryEntry>(
+  entries: readonly T[],
   field: SortField,
   direction: SortDirection,
-): DirectoryEntry[] {
+): T[] {
   return entries
     .map((entry, index) => ({ entry, index }))
     .sort((left, right) => {

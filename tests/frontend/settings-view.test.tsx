@@ -48,6 +48,16 @@ it("keeps history clearing behind confirmation and preserves the requested priva
   expect(clearHistory).not.toHaveBeenCalled();
 });
 
+it("defaults Recycle Bin videos to hidden and saves an explicit opt-in", async () => {
+  const { onSave } = renderSettings();
+  const toggle = screen.getByRole("switch", { name: /Show Recycle Bin videos/ });
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ includeRecycleBin: true })));
+  expect(toggle).toHaveAttribute("aria-checked", "true");
+});
+
 it("preserves automatically saved equalizer and upscale settings when saving an existing Settings draft", async () => {
   const onSave = vi.fn().mockResolvedValue(undefined);
   const onChanged = vi.fn();

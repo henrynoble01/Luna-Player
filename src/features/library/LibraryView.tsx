@@ -19,6 +19,7 @@ import { LibraryToolbar } from "./LibraryToolbar";
 import { MediaGrid } from "./MediaGrid";
 import { MediaList } from "./MediaList";
 import { groupMediaByDirectFolder } from "./mediaGrouping";
+import { sortDirectoryEntries } from "./librarySelectors";
 import { displayFolderName } from "./libraryFormatters";
 import type { LibraryRouteContext } from "./libraryTypes";
 import { libraryScrollOffsetAtom, libraryVideoScrollOffsetAtom } from "./libraryState";
@@ -73,7 +74,7 @@ function emptyStateKind(
       snapshotEntries.length > 0 &&
       visibleEntries.length === 0
     ) {
-      return "query-no-matches";
+      return "library-no-matches";
     }
     return "no-videos-found";
   }
@@ -154,21 +155,19 @@ function LibraryContent({
         .map((entry) => entry.media),
     [controller.visibleEntries],
   );
-  const mediaGroups = useMemo(
-    () => (globalLibrary ? groupMediaByDirectFolder(media) : undefined),
-    [globalLibrary, media],
-  );
-  const videoFolders = useMemo<FolderItem[]>(
-    () =>
-      mediaGroups?.map((group) => ({
-        kind: "folder",
-        name: group.folderName,
-        canonicalPath: group.folderPath ?? group.key,
-        modifiedAt: null,
-        mediaCount: group.media.length,
-      })) ?? [],
-    [mediaGroups],
-  );
+  const videoFolders = useMemo(() => {
+    if (!globalLibrary || allVideos) return [];
+    const grouped = groupMediaByDirectFolder(media).map<FolderItem>((group) => ({
+      kind: "folder",
+      name: group.folderName,
+      canonicalPath: group.folderPath ?? group.key,
+      modifiedAt: null,
+      mediaCount: group.media.length,
+    }));
+    return controller.sortField === "name"
+      ? sortDirectoryEntries(grouped, "name", controller.sortDirection)
+      : grouped;
+  }, [allVideos, globalLibrary, media, controller.sortField, controller.sortDirection]);
 
   const navigateToFolder = useCallback(
     (path: string) => {
@@ -241,36 +240,34 @@ function LibraryContent({
     : null;
   const folderName =
   displayFolderName(lastBreadcrumbName) || displayFolderName(controller.path);
-  const pageTitle = globalLibrary
-    ? allVideos ? "All videos" : "Choose a folder"
-    : folderName || "Choose a folder";
+  const pageTitle = globalLibrary ? "Library" : folderName || "Choose a folder";
   const showPageHeader = globalLibrary || routeContext !== "videos";
   const fillAvailableHeight = !globalLibrary && routeContext === "videos";
+  const filtering = Boolean(controller.query.trim());
+  const scanning = globalLibrary && controller.scanProgress && !controller.scanProgress.completed;
+  const count = filtering ? controller.visibleEntries.length : controller.snapshot?.totalEntries;
+  let countLabel = "";
+  if (count !== undefined) {
+    if (globalLibrary && !allVideos && count > 0) {
+      const folderCount = videoFolders.length;
+      countLabel = folderCount + (folderCount === 1 ? " folder" : " folders") +
+        " · " + count + (filtering ? " matching" : "") + (count === 1 ? " video" : " videos");
+    } else if (filtering) countLabel = count + (count === 1 ? " match" : " matches");
+    else if (globalLibrary) countLabel = count + (count === 1 ? " video" : " videos");
+    else countLabel = count + (count === 1 ? " entry" : " entries");
+  }
 
-  const pageHeader = showPageHeader ? (
-    <div className='flex flex-wrap items-end justify-between gap-3'>
-      <div className='min-w-0'>
-        <p className='text-xs font-semibold uppercase tracking-[0.16em] text-luna-accent'>
-          {title}
-        </p>
-        <h1 className='mt-1 truncate text-2xl font-semibold tracking-tight' title={pageTitle}>
-          {pageTitle}
-        </h1>
-      </div>
-      {controller.snapshot ? (
-        <p className='shrink-0 text-xs text-luna-muted'>
-          {globalLibrary
-            ? `${controller.snapshot.totalEntries} ${controller.snapshot.totalEntries === 1 ? "video" : "videos"}`
-            : `${controller.snapshot.totalEntries} ${controller.snapshot.totalEntries === 1 ? "entry" : "entries"}`}
-        </p>
-      ) : null}
+  const pageHeader = showPageHeader && (
+    <div className="flex items-baseline justify-between gap-4">
+      <h1 className="truncate text-xl font-semibold" title={pageTitle}>{pageTitle}</h1>
+      <span className="shrink-0 text-sm tabular-nums text-luna-muted" role="status">{countLabel}</span>
     </div>
-  ) : null;
+  );
 
   return (
     <section
       className={"flex flex-col text-luna-text " +
-        (globalLibrary || fillAvailableHeight ? "min-h-0 flex-1" : "min-h-full")}
+        (globalLibrary || fillAvailableHeight ? "min-h-0 flex-1" : "min-h-full") + " px-4 py-4 sm:px-6 lg:px-8"}
       aria-label={showPageHeader ? title : pageTitle}
     >
       <div
@@ -304,6 +301,7 @@ function LibraryContent({
           viewMode={controller.viewMode}
         />
 
+        {!showPageHeader && filtering && <p className="text-sm text-luna-muted" role="status">{countLabel}</p>}
         <MediaActions actions={mediaActions} />
 
         <div className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-4" : "min-h-0 flex-1 space-y-4"}>
@@ -311,9 +309,7 @@ function LibraryContent({
             <LibraryLoadingState compact />
           ) : null}
 
-          {globalLibrary &&
-          controller.scanProgress &&
-          !controller.scanProgress.completed ? (
+          {scanning && !showInitialLoading ? (
             <LibraryLoadingState
               compact
               globalScan
@@ -336,12 +332,10 @@ function LibraryContent({
             />
           ) : null}
 
-          {showEntries && !hasVisibleEntries ? (
+          {showEntries && !hasVisibleEntries && controller.status !== "error" && !(scanning && emptyKind === "no-videos-found") ? (
             <LibraryEmptyState
               kind={emptyKind}
               onChooseFolder={onChooseFolder}
-              onClearQuery={() => controller.setQuery("")}
-              query={controller.query}
             />
           ) : null}
 
@@ -350,6 +344,7 @@ function LibraryContent({
               {globalLibrary && !allVideos ? (
                 <FolderGrid
                   density={controller.density}
+                  hideHeading
                   folders={videoFolders}
                   thumbnailSize={controller.thumbnailSize}
                   initialScrollOffset={initialScrollOffset}

@@ -82,7 +82,7 @@ function ThemeChoice({ theme, selected, onChange }: {
 function SettingsSection({ id, title, description, icon, children }: {
   id: string;
   title: string;
-  description: string;
+  description?: string;
   icon: ReactNode;
   children: ReactNode;
 }) {
@@ -91,7 +91,7 @@ function SettingsSection({ id, title, description, icon, children }: {
       <div className="lp-settings-section-heading">
         <span className="lp-settings-section-icon" aria-hidden="true">{icon}</span>
         <h2 id={id}>{title}</h2>
-        <p>{description}</p>
+        {description && <p>{description}</p>}
       </div>
       <div className="lp-settings-section-content">{children}</div>
     </section>
@@ -285,7 +285,6 @@ export function SettingsView({
     <div className="lp-settings-header">
       <div className="lp-settings-title">
         <h1>Settings</h1>
-        <p>Appearance, library, and local data.</p>
       </div>
       <div className="lp-settings-save">
         <span className="lp-settings-save-status" data-dirty={isDirty || undefined} role="status" aria-live="polite">
@@ -318,8 +317,7 @@ export function SettingsView({
       )}
 
       <div className="lp-settings-sections">
-          <SettingsSection id="settings-appearance" title="Appearance" icon={<Palette size={18} />}
-            description="Choose a look that feels right for you.">
+          <SettingsSection id="settings-appearance" title="Appearance" icon={<Palette size={18} />}>
             <fieldset className="lp-settings-field">
               <legend>Theme</legend>
               <div className="lp-settings-themes">
@@ -334,8 +332,7 @@ export function SettingsView({
             </fieldset>
           </SettingsSection>
 
-          <SettingsSection id="settings-library" title="Library" icon={<Grid2X2 size={18} />}
-            description="Make your video collection easier to browse.">
+          <SettingsSection id="settings-library" title="Library" icon={<Grid2X2 size={18} />}>
             <div className="lp-settings-library-grid">
               <fieldset className="lp-settings-field">
                 <legend>Default view</legend>
@@ -412,6 +409,16 @@ export function SettingsView({
                 ]}
                 onChange={(value) => updateDraft("sortDirection", value)}
               />
+              <button type="button" role="switch" className="lp-settings-toggle col-span-full"
+                aria-labelledby="recycle-bin-label" aria-describedby="recycle-bin-description"
+                aria-checked={draft.includeRecycleBin}
+                onClick={() => updateDraft("includeRecycleBin", !draft.includeRecycleBin)}>
+                <span>
+                  <strong id="recycle-bin-label">Show Recycle Bin videos</strong>
+                  <small id="recycle-bin-description">Include deleted videos in Library, Home, and History.</small>
+                </span>
+                <span className="lp-settings-toggle-pill">{draft.includeRecycleBin ? "On" : "Off"}</span>
+              </button>
             </div>
           </SettingsSection>
 

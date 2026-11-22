@@ -12,6 +12,17 @@ use super::{
 const MIN_THUMBNAIL_SIZE: i64 = 80;
 const MAX_THUMBNAIL_SIZE: i64 = 640;
 
+pub(crate) fn include_recycle_bin(state: &DatabaseState) -> Result<bool, CommandError> {
+    state
+        .connection()?
+        .query_row(
+            "SELECT include_recycle_bin FROM app_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| database_error("The Recycle Bin preference could not be read."))
+}
+
 pub(crate) fn get(state: &DatabaseState) -> Result<AppSettings, CommandError> {
     let row = state.transaction(|transaction| {
         ensure_default_row(transaction)?;
@@ -33,8 +44,8 @@ pub(crate) fn save(
                 "INSERT INTO app_settings
                     (id, last_folder, last_opened_media, view_mode, density,
                      thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset,
-                     audio_noise_reduction, audio_dialogue_clarity)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     audio_noise_reduction, audio_dialogue_clarity, include_recycle_bin)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(id) DO UPDATE SET
                     last_folder = excluded.last_folder,
                     last_opened_media = excluded.last_opened_media,
@@ -48,7 +59,8 @@ pub(crate) fn save(
                     equalizer_gains = excluded.equalizer_gains,
                     upscale_preset = excluded.upscale_preset,
                     audio_noise_reduction = excluded.audio_noise_reduction,
-                    audio_dialogue_clarity = excluded.audio_dialogue_clarity",
+                    audio_dialogue_clarity = excluded.audio_dialogue_clarity,
+                    include_recycle_bin = excluded.include_recycle_bin",
                 params![
                     row.last_folder,
                     row.last_opened_media,
@@ -63,6 +75,7 @@ pub(crate) fn save(
                     row.upscale_preset,
                     i64::from(row.audio_noise_reduction),
                     i64::from(row.audio_dialogue_clarity),
+                    row.include_recycle_bin,
                 ],
             )
             .map_err(|_| database_error("The application preferences could not be saved."))?;
@@ -151,6 +164,7 @@ impl SettingsRow {
             sort_direction,
             theme,
             library_browse_mode,
+            include_recycle_bin: settings.include_recycle_bin,
             equalizer_gains,
             upscale_preset,
             audio_noise_reduction: settings.audio_noise_reduction,
@@ -180,7 +194,7 @@ fn query_row(transaction: &Transaction<'_>) -> Result<SettingsRow, CommandError>
         .query_row(
             "SELECT last_folder, last_opened_media, view_mode, density,
                     thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset,
-                    audio_noise_reduction, audio_dialogue_clarity
+                    audio_noise_reduction, audio_dialogue_clarity, include_recycle_bin
                FROM app_settings WHERE id = 1",
             [],
             SettingsRow::from_row,
@@ -226,6 +240,7 @@ mod tests {
             sort_direction: "asc".into(),
             theme: "system".into(),
             library_browse_mode: "folders".into(),
+            include_recycle_bin: false,
             equalizer_gains: "[0,0,0,0,0]".into(),
             upscale_preset: "bogus".into(),
             audio_noise_reduction: false,

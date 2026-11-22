@@ -81,7 +81,7 @@ function LibraryBrowseMenu({ mode, onChange, disabled, buttonRef }: {
       }
     }}>
       <button ref={buttonRef} type="button" className={toolbarButtonClass(open) + " w-9 px-0"}
-        aria-label="Library browsing" title={`Browse library: ${mode === "folders" ? "Folders" : "All videos"}`}
+        aria-label={`Library browsing: ${mode === "folders" ? "Folders" : "All videos"}`} title={`Browse library: ${mode === "folders" ? "Folders" : "All videos"}`}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
         disabled={disabled} onClick={() => setOpen((current) => !current)}
         onKeyDown={(event) => {
@@ -146,6 +146,7 @@ export function LibraryToolbar({
   browseButtonRef,
 }: LibraryToolbarProps) {
   const localBrowseButtonRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const searchLabel = globalLibrary
     ? "Search folders and videos"
     : "Search this folder";
@@ -156,16 +157,16 @@ export function LibraryToolbar({
         <LibraryBrowseMenu mode={browseMode} onChange={onBrowseModeChange} disabled={disabled}
           buttonRef={browseButtonRef ?? localBrowseButtonRef} />
       )}
-      <label className='relative min-w-48 flex-1 sm:max-w-md'>
-        <span className='sr-only'>{searchLabel}</span>
+      <div className='relative min-w-48 flex-1 sm:max-w-md'>
         <LibraryIcon
           name='search'
           size={16}
           className='pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-luna-dim'
         />
         <input
+          ref={searchRef}
           aria-label={searchLabel}
-          className='h-9 w-full rounded-lg border border-luna-border bg-luna-canvas pl-9 pr-8 text-sm text-luna-text placeholder:text-luna-dim focus:border-luna-accent focus:outline-none focus:ring-2 focus:ring-luna-accent/30 disabled:cursor-not-allowed disabled:opacity-50'
+          className='h-9 w-full rounded-lg border border-luna-border bg-luna-canvas pl-9 pr-10 [&::-webkit-search-cancel-button]:appearance-none text-sm text-luna-text placeholder:text-luna-dim focus:border-luna-accent focus:outline-none focus:ring-2 focus:ring-luna-accent/30 disabled:cursor-not-allowed disabled:opacity-50'
           disabled={disabled}
           onChange={(event) => onQueryChange(event.currentTarget.value)}
           placeholder={searchLabel}
@@ -174,17 +175,19 @@ export function LibraryToolbar({
         />
         {query.length > 0 && !disabled ? (
           <button
-            aria-label={
-              globalLibrary ? "Clear library search" : "Clear folder search"
-            }
+            aria-label="Clear search"
+            title="Clear search"
             className='absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-luna-muted hover:bg-luna-surface-hover hover:text-luna-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent'
-            onClick={() => onQueryChange("")}
+            onClick={() => {
+              onQueryChange("");
+              searchRef.current?.focus();
+            }}
             type='button'
           >
             ×
           </button>
         ) : null}
-      </label>
+      </div>
 
       <div className='flex items-center gap-1.5'>
         <label className='sr-only' htmlFor='library-sort-field'>

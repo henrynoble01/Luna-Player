@@ -16,9 +16,9 @@ function listCardClass(density: Density): string {
 }
 
 function gridCardClass(density: Density): string {
-  if (density === "compact") return "min-h-28 p-3";
-  if (density === "large") return "min-h-36 p-5";
-  return "min-h-32 p-4";
+  if (density === "compact") return "min-h-16 p-3";
+  if (density === "large") return "min-h-28 p-5";
+  return "min-h-20 p-4";
 }
 
 export function FolderCard({
@@ -44,7 +44,7 @@ export function FolderCard({
         title={folder.name}
         type="button"
       >
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-luna-accent/12 text-luna-accent">
+        <span className="flex w-6 shrink-0 items-center justify-center text-luna-muted">
           <LibraryIcon name="folder" size={21} />
         </span>
         <span className="min-w-0 flex-1">
@@ -67,17 +67,17 @@ export function FolderCard({
   return (
     <button
       aria-label={label}
-      className={"group flex w-full flex-col items-start justify-between rounded-2xl border border-luna-border bg-luna-surface text-left shadow-sm transition hover:-translate-y-0.5 hover:border-luna-accent/40 hover:bg-luna-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent " +
+      className={"group flex w-full items-center gap-3 rounded-lg border border-luna-border bg-luna-surface text-left transition-colors hover:border-luna-border-strong hover:bg-luna-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent " +
         gridCardClass(density)}
       data-path={folder.canonicalPath}
       onClick={() => onOpen(folder)}
       title={folder.name}
       type="button"
     >
-      <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-luna-accent/12 text-luna-accent">
-        <LibraryIcon name="folder" size={24} />
+      <span className="shrink-0 text-luna-muted">
+        <LibraryIcon name="folder" size={20} />
       </span>
-      <span className="mt-4 block w-full min-w-0">
+      <span className="block min-w-0 flex-1">
         <span className="block truncate text-sm font-semibold text-luna-text">
           {folder.name}
         </span>

@@ -15,13 +15,13 @@ export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>
 
 const variantClasses: Record<IconButtonVariant, string> = {
   primary:
-    "border border-transparent bg-luna-accent text-luna-text hover:bg-luna-accent-strong active:bg-luna-accent-strong",
+    "border border-transparent bg-luna-accent text-luna-on-accent hover:bg-luna-accent-strong active:bg-luna-accent-strong",
   secondary:
     "border border-luna-border-strong bg-luna-surface-raised text-luna-text hover:border-luna-accent/60 hover:bg-luna-surface-hover active:bg-luna-surface",
   ghost:
     "border border-transparent bg-transparent text-luna-muted hover:bg-luna-surface-hover hover:text-luna-text active:bg-luna-surface-raised",
   danger:
-    "border border-transparent bg-luna-danger text-luna-text hover:brightness-110 active:brightness-95",
+    "border border-transparent bg-luna-danger text-luna-on-danger hover:brightness-110 active:brightness-95",
 };
 
 const sizeClasses: Record<IconButtonSize, string> = {

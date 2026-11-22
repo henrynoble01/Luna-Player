@@ -4,7 +4,7 @@ use crate::contracts::CommandError;
 
 use super::database_error;
 
-pub(crate) const CURRENT_VERSION: u32 = 8;
+pub(crate) const CURRENT_VERSION: u32 = 9;
 
 pub(crate) struct Migration {
     pub(crate) version: u32,
@@ -43,6 +43,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 8,
         sql: include_str!("migrations/0008_audio_cleanup_preferences.sql"),
+    },
+    Migration {
+        version: 9,
+        sql: include_str!("migrations/0009_recycle_bin_preference.sql"),
     },
 ];
 
@@ -125,6 +129,24 @@ fn run_migrations(
 mod tests {
     use super::*;
     use rusqlite::{Connection, OptionalExtension};
+
+    #[test]
+    fn recycle_bin_is_off_when_upgrading_an_existing_library() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_migrations(&mut connection, &MIGRATIONS[..8]).unwrap();
+        connection
+            .execute("UPDATE app_settings SET theme = 'dark'", [])
+            .unwrap();
+        run(&mut connection).unwrap();
+        let settings: (bool, String) = connection
+            .query_row(
+                "SELECT include_recycle_bin, theme FROM app_settings WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(settings, (false, "dark".into()));
+    }
 
     #[test]
     fn library_browse_upgrade_preserves_existing_preferences() {

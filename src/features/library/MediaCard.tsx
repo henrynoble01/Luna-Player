@@ -1,3 +1,4 @@
+import { FileName } from "../../components/ui/FileName";
 import { type RefObject, useEffect, useRef } from "react";
 import type { Density, MediaItem, ViewMode } from "../../types";
 import {
@@ -234,7 +235,7 @@ export function MediaCard({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-luna-text">
-            {media.fileName}
+            <FileName name={media.fileName} />
           </span>
           {folderContext}
           <span className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-luna-muted">
@@ -313,9 +314,9 @@ export function MediaCard({
           )
           : null}
       </span>
-      <span className="min-w-0 space-y-2 p-3">
+      <span className="w-full min-w-0 space-y-2 p-3">
         <span className="block truncate text-sm font-semibold text-luna-text">
-          {media.fileName}
+          <FileName name={media.fileName} />
         </span>
         {folderContext}
         <span className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-luna-muted">

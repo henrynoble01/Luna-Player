@@ -6,6 +6,7 @@ use super::{
     connection::DatabaseState,
     database_error,
     models::{current_timestamp, file_matches_fingerprint, MediaRow},
+    VISIBLE_MEDIA,
 };
 
 const MEDIA_COLUMNS: &str = "id, canonical_path, file_name, extension, media_type, \
@@ -239,7 +240,7 @@ pub(crate) fn list_videos(state: &DatabaseState) -> Result<Vec<MediaItem>, Comma
         let connection = state.connection()?;
         // Include unavailable rows so restored files can reappear without a full scan.
         let sql = format!(
-            "SELECT {MEDIA_COLUMNS} FROM media_items WHERE media_type = 'video' AND NOT EXISTS (
+            "SELECT {MEDIA_COLUMNS} FROM media_items WHERE media_type = 'video' AND {VISIBLE_MEDIA} AND NOT EXISTS (
                 SELECT 1 FROM library_probe_cache AS probe
                 WHERE media_items.extension = 'ts' COLLATE NOCASE AND probe.canonical_path = media_items.canonical_path
                     AND probe.media_id = media_items.id AND probe.recognized_video = 0

@@ -11,6 +11,7 @@ mod windows;
 
 use player::fallback::{FallbackMediaRegistry, FALLBACK_URI_SCHEME};
 use tauri::{webview::PageLoadEvent, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_window_state::{StateFlags, WindowExt};
 
 fn emit_external_request(app: &tauri::AppHandle, request: &contracts::ExternalFileOpenedEvent) {
     let _ = app.emit("external_file_opened", request);
@@ -146,18 +147,34 @@ pub fn run() {
         // create windows so a second launch is forwarded to the existing app.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             enqueue_external_paths(app, windows::external_paths_from_args(args));
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
+            if let Some(window) = app
+                .get_webview_window("main")
+                .filter(|window| window.is_visible().unwrap_or(false))
+            {
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.unminimize();
+                }
                 let _ = window.set_focus();
             }
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .skip_initial_state("main")
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| initialize_application_state(app, fallback_registry.clone()))
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Finished) {
                 emit_initial_external_path(webview.app_handle());
+                let window = webview.window();
+                if !window.is_visible().unwrap_or(false) {
+                    // Restoring a maximized window can itself show it on Windows.
+                    let _ = window.restore_state(StateFlags::all() - StateFlags::VISIBLE);
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![

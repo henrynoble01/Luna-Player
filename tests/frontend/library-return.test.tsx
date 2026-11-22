@@ -89,8 +89,8 @@ it.each((["grid", "list"] as const).flatMap((viewMode) =>
   // Supply layout measurements for the real virtualizer in JSDOM.
   vi.stubGlobal("AbortController", function () { return transferableAbortController(); });
   vi.stubGlobal("ResizeObserver", TestResizeObserver);
-  const estimatedRowHeight = browseMode === "all" ? (viewMode === "grid" ? 252 : 82) : (viewMode === "grid" ? 216 : 72);
-  const measuredRowHeight = viewMode === "grid" ? 142 : 68;
+  const estimatedRowHeight = browseMode === "all" ? (viewMode === "grid" ? 252 : 82) : (viewMode === "grid" ? 92 : 72);
+  const measuredRowHeight = viewMode === "grid" ? (browseMode === "folders" ? 94 : 142) : 68;
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(640);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(640);
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
@@ -168,10 +168,10 @@ it.each((["grid", "list"] as const).flatMap((viewMode) =>
   expect(api.startLibraryScan).toHaveBeenCalledTimes(1);
 
   if (browseMode === "all") {
-    fireEvent.click(screen.getByRole("button", { name: "Library browsing" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Library browsing:/ }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Folders" }));
     await waitFor(() => expect(scrollRoot().scrollTop).toBe(0));
-    fireEvent.click(screen.getByRole("button", { name: "Library browsing" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Library browsing:/ }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "All videos" }));
     await waitFor(() => expect(scrollRoot().scrollTop).toBe(offset));
     expect(await screen.findByRole("button", { name: folderLabel })).toBeInTheDocument();

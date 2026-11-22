@@ -18,7 +18,7 @@ use super::models::{
 };
 use super::paths::{
     breadcrumbs, io_error, io_error_code, normalize_existing_directory, parent_path,
-    path_to_string, system_time_to_rfc3339,
+    path_to_string, system_time_to_rfc3339, RecycleBinEntry,
 };
 
 const PROGRESS_INTERVAL: usize = 128;
@@ -48,6 +48,7 @@ struct ScannedMedia {
 pub(crate) fn scan_directory_with_probe<F>(
     input_path: &str,
     options: &DirectoryOptions,
+    include_recycle_bin: bool,
     probe: &dyn MediaProbe,
     mut progress: F,
 ) -> Result<ScanResult, CommandError>
@@ -56,6 +57,19 @@ where
 {
     let directory = normalize_existing_directory(input_path)?;
     let directory_string = path_to_string(&directory);
+    if !RecycleBinEntry::classify(&directory_string).visible(include_recycle_bin) {
+        return Ok(ScanResult {
+            snapshot: DirectorySnapshot {
+                canonical_path: directory_string,
+                parent_path: parent_path(&directory),
+                breadcrumbs: breadcrumbs(&directory),
+                entries: Vec::new(),
+                total_entries: 0,
+                scanned_at: system_time_to_rfc3339(SystemTime::now()),
+            },
+            scanned: 0,
+        });
+    }
     let query = options.query.trim().to_lowercase();
     let mut folders = Vec::new();
     let mut media = Vec::new();
@@ -86,6 +100,9 @@ where
 
         processed += 1;
         let child_path = directory.join(next_child.file_name());
+        if !RecycleBinEntry::classify(&child_path.to_string_lossy()).visible(include_recycle_bin) {
+            continue;
+        }
         let child_name = next_child.file_name().to_string_lossy().into_owned();
 
         let file_type = match next_child.file_type() {
@@ -141,7 +158,10 @@ where
                     diagnostic: Some(diagnostic),
                 });
             }
-            folders.push(folder);
+            if RecycleBinEntry::classify(&folder.entry.canonical_path).visible(include_recycle_bin)
+            {
+                folders.push(folder);
+            }
         } else if is_file {
             if let Some(media_type) =
                 classify_scannable_media(&child_path, options.include_images, probe)
@@ -164,7 +184,11 @@ where
                                 diagnostic: Some(diagnostic),
                             });
                         }
-                        media.push(entry);
+                        if RecycleBinEntry::classify(&entry.entry.media.canonical_path)
+                            .visible(include_recycle_bin)
+                        {
+                            media.push(entry);
+                        }
                     }
                     Err(error) => {
                         let diagnostic = diagnostic_from_error(error);
@@ -300,7 +324,7 @@ pub fn scan_directory(
     input_path: &str,
     options: &DirectoryOptions,
 ) -> Result<DirectorySnapshot, CommandError> {
-    scan_directory_with_probe(input_path, options, &BasicMediaProbe, |_| {})
+    scan_directory_with_probe(input_path, options, false, &BasicMediaProbe, |_| {})
         .map(|result| result.snapshot)
 }
 
@@ -583,6 +607,31 @@ mod tests {
                 DirectoryEntry::Folder(_) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn recycle_bin_folder_browsing_obeys_the_preference_and_ignores_metadata() {
+        let root = fixture_root("recycle-bin");
+        let bin = root.join("$recycle.BIN").join("S-1-5-21");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("$R123.mp4"), b"video").unwrap();
+        fs::write(bin.join("$I123.mp4"), b"metadata").unwrap();
+        let read = |path: &Path, include| {
+            scan_directory_with_probe(
+                &path.to_string_lossy(),
+                &option_with(SortField::Name),
+                include,
+                &BasicMediaProbe,
+                |_| {},
+            )
+            .unwrap()
+            .snapshot
+        };
+        assert_eq!(read(&root, false).total_entries, 0);
+        assert_eq!(read(&bin, false).total_entries, 0);
+        assert_eq!(read(&root, true).total_entries, 1);
+        assert_eq!(media_names(&read(&bin, true)), ["$R123.mp4"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

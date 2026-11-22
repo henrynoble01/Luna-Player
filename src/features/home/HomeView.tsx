@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Film, FolderOpen, Play } from "lucide-react";
+import { FileName } from "../../components/ui/FileName";
+import { TopBarContentContext } from "../../components/layout/TopBarContentContext";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type {
   CommandError,
   HistoryItem,
@@ -10,21 +14,22 @@ import {
   chooseFile,
   chooseFolder,
   getHomeSections,
+  getThumbnail,
 } from "../../services/tauriApi";
 import {
   Button,
   Card,
-  EmptyState,
   ErrorState,
   ProgressBar,
   Skeleton,
 } from "../../components/ui";
-import { PageHeader, SectionHeader } from "../../components/layout";
-import { displayFolderName } from "../library/libraryFormatters";
+import { SectionHeader } from "../../components/layout";
+import { displayFolderName, formatDisplayPath } from "../library/libraryFormatters";
 import {
   formatDuration,
   formatLastPlayedAt,
   getProgressPercent,
+  playbackActionLabel,
 } from "./homeFormatters";
 
 export interface HomeViewProps {
@@ -94,80 +99,58 @@ function describeActionError(error: unknown): string {
   }
 }
 
-function HistoryCard({
-  item,
-  actionLabel,
-  onOpenMedia,
-}: {
-  item: HistoryItem;
-  actionLabel: string;
-  onOpenMedia: HomeViewProps["onOpenMedia"];
-}) {
-  const progress = getProgressPercent(item);
-  const available = item.media.available;
-  const displayedActionLabel = item.playback.completed ? "Play" : actionLabel;
-
+function ResumeThumbnail({ media }: { media: MediaItem }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const { id, canonicalPath, sizeBytes, modifiedAt } = media;
+  useEffect(() => {
+    let active = true;
+    getThumbnail({ id, canonicalPath, sizeBytes, modifiedAt }, 320)
+      .then((thumbnail) => { if (active) setSrc(thumbnail?.src ?? null); })
+      .catch(() => { if (active) setSrc(null); });
+    return () => { active = false; };
+  }, [id, canonicalPath, sizeBytes, modifiedAt]);
   return (
-    <Card variant="highlighted" className="flex min-w-0 flex-col gap-4 p-4">
-      <div className="flex min-w-0 items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="truncate font-medium" title={item.media.fileName}>
-            {item.media.fileName}
-          </h3>
-          <p
-            className="mt-1 truncate text-sm text-luna-muted"
-            title={item.media.fileName}
-          >
-            {item.media.canonicalPath}
-          </p>
-        </div>
-        <span className="shrink-0 rounded-full bg-luna-surface-raised px-2 py-1 text-xs text-luna-muted">
-          {formatLastPlayedAt(item.playback.lastPlayedAt)}
-        </span>
-      </div>
-
-      <div className="space-y-2">
-        <ProgressBar value={progress} max={100} label="Playback progress" />
-        <div className="flex items-center justify-between gap-3 text-xs text-luna-muted">
-          <span>{available ? `${progress}% played` : "File unavailable"}</span>
-          <span>
-            {formatDuration(item.playback.durationMs || item.media.durationMs)}
-          </span>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between gap-3">
-        {!available && (
-          <p className="text-sm text-luna-warning" role="status">
-            This file may have been moved or the drive may be disconnected.
-          </p>
-        )}
-        {available && <span aria-hidden="true" />}
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={!available}
-          aria-label={available
-            ? `${displayedActionLabel} ${item.media.fileName}`
-            : `${item.media.fileName} is unavailable`}
-          onClick={() => {
-            void onOpenMedia(item.media);
-          }}
-        >
-          {available ? displayedActionLabel : "Unavailable"}
-        </Button>
-      </div>
-    </Card>
+    <div className="grid aspect-video w-48 shrink-0 place-items-center overflow-hidden rounded-md bg-luna-surface-hover md:w-60" aria-hidden="true">
+      {src
+        ? <img className="size-full object-cover" alt="" src={src} onError={() => setSrc(null)} />
+        : <Film size={32} strokeWidth={1.25} className="text-luna-dim" />}
+    </div>
   );
 }
 
-function SectionEmpty(
-  { title, description }: { title: string; description: string },
-) {
+function HistoryCard({ item, featured = false, onOpenMedia }: {
+  item: HistoryItem;
+  featured?: boolean;
+  onOpenMedia: HomeViewProps["onOpenMedia"];
+}) {
+  const { media, playback } = item;
+  const action = playbackActionLabel(item);
+  const path = formatDisplayPath(media.canonicalPath);
   return (
-    <div className="rounded-xl border border-dashed border-luna-border p-6">
-      <EmptyState title={title} description={description} compact />
-    </div>
+    <article className={featured
+      ? "flex items-center gap-6 rounded-xl border border-luna-border bg-luna-surface p-5"
+      : "flex items-center gap-4 border-b border-luna-border py-3"}>
+      {featured && <ResumeThumbnail key={media.id} media={media} />}
+      <div className="min-w-0 flex-1">
+        <h3 aria-label={media.fileName} className={featured ? "text-xl font-semibold" : "text-sm font-medium"}>
+          <FileName name={media.fileName} />
+        </h3>
+        <p className="mt-1 truncate text-xs text-luna-muted" title={path}>{path}</p>
+        {featured && <div className="mt-4 max-w-lg">
+          <ProgressBar value={getProgressPercent(item)} />
+          <p className="mt-1.5 text-xs tabular-nums text-luna-muted">
+            {formatDuration(playback.durationMs || media.durationMs)} · {formatLastPlayedAt(playback.lastPlayedAt)}
+          </p>
+        </div>}
+        {!media.available && <p className="mt-1 text-sm text-luna-warning">File unavailable. Reconnect the drive or open the file from its new location.</p>}
+      </div>
+      <Button variant={featured ? "primary" : "secondary"} disabled={!media.available}
+        className="shrink-0 tabular-nums" aria-label={media.available ? action + " " + media.fileName : media.fileName + " is unavailable"}
+        onClick={() => void onOpenMedia(media)}>
+        {featured && <Play size={15} aria-hidden="true" />}
+        {media.available ? action : "Unavailable"}
+      </Button>
+    </article>
   );
 }
 
@@ -291,34 +274,31 @@ export function HomeView(
     }
   };
 
-  const hasHistory = sections.continueWatching.length > 0 ||
-    sections.recentlyPlayed.length > 0;
+  const topBar = useContext(TopBarContentContext);
+  const savedFolderLabel = sections.lastOpenedFolder && formatDisplayPath(sections.lastOpenedFolder);
+  const lead = sections.continueWatching.find((item) => item.media.available && !item.playback.completed);
+  const otherUnfinished = sections.continueWatching.filter((item) => item !== lead);
+  const inProgressIds = new Set(sections.continueWatching.map((item) => item.media.id));
+  const recent = sections.recentlyPlayed.filter((item) => !inProgressIds.has(item.media.id));
+  const firstUse = !isLoading && !loadError && !sections.lastOpenedFolder &&
+    !sections.continueWatching.length && !sections.recentlyPlayed.length;
+  const viewHistory = <Button variant="ghost" size="sm" onClick={() => onNavigate("history")}>View history</Button>;
+  const openActions = (
+    <div className="flex gap-2">
+      <Button variant={firstUse ? "primary" : "secondary"} onClick={() => void runOpenFolder()}>Open folder</Button>
+      <Button variant="secondary" onClick={() => void runOpenFile()}>Open file</Button>
+    </div>
+  );
+  const header = (
+    <div className="flex items-center justify-between gap-4">
+      <h1 className="text-xl font-semibold">Home</h1>
+      {!firstUse && openActions}
+    </div>
+  );
 
   return (
-    <main className="space-y-8" aria-label="Home">
-      <PageHeader
-        title="Home"
-        description="Pick up where you left off or open something new."
-        actions={
-          <div className="flex flex-wrap gap-3">
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => void runOpenFolder()}
-            >
-              Open folder
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void runOpenFile()}
-            >
-              Open file
-            </Button>
-          </div>
-        }
-      />
-
+    <section className="space-y-7 px-4 py-6 sm:px-6 lg:px-8" aria-label="Home">
+      {topBar ? createPortal(header, topBar) : header}
       {actionError && (
         <div
           className="flex items-start justify-between gap-4 rounded-lg border border-luna-danger/30 bg-luna-danger/5 p-4 text-sm"
@@ -354,141 +334,41 @@ export function HomeView(
         </div>
       )}
 
-      {!isLoading && !sections.lastOpenedFolder && (
-        <Card className="overflow-hidden p-6 md:p-8">
-          <div className="max-w-2xl space-y-4">
-            <p className="text-sm font-medium uppercase tracking-[0.18em] text-luna-accent">
-              Welcome to Luna
-            </p>
-            <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">
-              Your local media library, ready when you are.
-            </h2>
-            <p className="max-w-xl text-luna-muted">
-              Choose a folder to browse your videos, or open one file directly.
-              Luna keeps your library and playback history on this device.
-            </p>
-            <div className="flex flex-wrap gap-3 pt-2">
-              <Button
-                type="button"
-                variant="primary"
-                onClick={() => void runOpenFolder()}
-              >
-                Choose a folder
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => void runOpenFile()}
-              >
-                Open a file
-              </Button>
-            </div>
-          </div>
-        </Card>
+      {firstUse && (
+        <section className="max-w-xl py-8">
+          <h2 className="text-2xl font-semibold">Open your first video</h2>
+          <p className="mb-5 mt-2 text-sm text-luna-muted">Browse a local folder or play a single file. Luna remembers where you stopped.</p>
+          {openActions}
+        </section>
       )}
 
-      <section aria-label="Continue watching" className="space-y-4">
-        <SectionHeader title="Continue watching" />
-        {isLoading && sections.continueWatching.length === 0
-          ? <HomeLoadingState />
-          : sections.continueWatching.length > 0
-          ? (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {sections.continueWatching.map((item) => (
-                <HistoryCard
-                  key={item.media.id}
-                  item={item}
-                  actionLabel="Resume"
-                  onOpenMedia={openMedia}
-                />
-              ))}
-            </div>
-          )
-          : (
-            <SectionEmpty
-              title="Nothing in progress"
-              description="Videos you pause will appear here with a resume action."
-            />
-          )}
-      </section>
-
-      <section aria-label="Recently played" className="space-y-4">
-        <SectionHeader
-          title="Recently played"
-          actions={
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => onNavigate("history")}
-            >
-              View history
-            </Button>
-          }
-        />
-        {isLoading && sections.recentlyPlayed.length === 0
-          ? <HomeLoadingState />
-          : sections.recentlyPlayed.length > 0
-          ? (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {sections.recentlyPlayed.map((item) => (
-                <HistoryCard
-                  key={item.media.id}
-                  item={item}
-                  actionLabel="Play"
-                  onOpenMedia={openMedia}
-                />
-              ))}
-            </div>
-          )
-          : (
-            <SectionEmpty
-              title="No recent plays"
-              description="Your recently played media will show up here."
-            />
-          )}
-      </section>
-
-      <section aria-label="Last opened folder" className="space-y-4">
-        <SectionHeader title="Last opened folder" />
-        {sections.lastOpenedFolder
-          ? (
-            <Card variant="highlighted" className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <h3 className="font-medium">Your saved library location</h3>
-                <p
-                  className="mt-1 truncate text-sm text-luna-muted"
-                  title={displayFolderName(sections.lastOpenedFolder)}
-                >
-                  {sections.lastOpenedFolder}
-                </p>
-                <p className="mt-2 text-xs text-luna-muted">
-                  If the drive is disconnected, choose another folder and Luna
-                  will keep the rest of the page usable.
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => void openSavedFolder()}
-              >
-                Open / rescan
-              </Button>
-            </Card>
-          )
-          : (
-            <SectionEmpty
-              title="No folder selected"
-              description="Choose a folder to make it your saved library location."
-            />
-          )}
-      </section>
-
-      {hasHistory && (
-        <p className="text-xs text-luna-muted">
-          Media stays local. File details update when Luna can reach the
-          original path; unavailable entries can be removed from History.
-        </p>
+      {isLoading && !sections.recentlyPlayed.length && <HomeLoadingState />}
+      {sections.continueWatching.length > 0 && (
+        <section aria-label="Continue watching">
+          <SectionHeader title="Continue watching" actions={recent.length === 0 ? viewHistory : undefined} />
+          {lead && <HistoryCard key={lead.media.id} item={lead} featured onOpenMedia={openMedia} />}
+          {otherUnfinished.map((item) => <HistoryCard key={item.media.id} item={item} onOpenMedia={openMedia} />)}
+        </section>
       )}
-    </main>
+      {recent.length > 0 && (
+        <section aria-label="Recently played">
+          <SectionHeader title="Recently played" actions={viewHistory} />
+          {recent.map((item) => <HistoryCard key={item.media.id} item={item} onOpenMedia={openMedia} />)}
+        </section>
+      )}
+      {sections.lastOpenedFolder && (
+        <section aria-label="Last opened folder">
+          <SectionHeader title="Last opened folder" />
+          <button type="button" onClick={() => void openSavedFolder()} title={savedFolderLabel ?? undefined}
+            className="flex max-w-full items-center gap-3 rounded-md py-2 text-left hover:underline focus-visible:outline-luna-accent">
+            <FolderOpen size={20} className="shrink-0 text-luna-muted" />
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-medium">{displayFolderName(sections.lastOpenedFolder)}</span>
+              <span className="block truncate text-xs text-luna-muted">{savedFolderLabel}</span>
+            </span>
+          </button>
+        </section>
+      )}
+    </section>
   );
 }

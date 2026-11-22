@@ -11,11 +11,18 @@ use super::{
 
 const HOME_SECTION_LIMIT: i64 = 20;
 
+fn visible_history_sql(condition_and_order: &str) -> String {
+    joined_select_sql(&format!(
+        "WHERE {} AND {condition_and_order}",
+        super::VISIBLE_MEDIA
+    ))
+}
+
 pub(crate) fn get_history(state: &DatabaseState) -> Result<Vec<HistoryItem>, CommandError> {
     let mut rows = query_rows(
         state,
-        &joined_select_sql(
-            "WHERE p.last_played_at IS NOT NULL OR p.play_count > 0
+        &visible_history_sql(
+            "(p.last_played_at IS NOT NULL OR p.play_count > 0)
              ORDER BY (p.last_played_at IS NULL) ASC,
                       p.last_played_at DESC,
                       lower(m.file_name) ASC,
@@ -32,8 +39,8 @@ pub(crate) fn get_history(state: &DatabaseState) -> Result<Vec<HistoryItem>, Com
 pub(crate) fn recently_played(state: &DatabaseState) -> Result<Vec<HistoryItem>, CommandError> {
     let mut rows = query_rows(
         state,
-        &joined_select_sql(
-            "WHERE p.last_played_at IS NOT NULL OR p.play_count > 0
+        &visible_history_sql(
+            "(p.last_played_at IS NOT NULL OR p.play_count > 0)
              ORDER BY (p.last_played_at IS NULL) ASC,
                       p.last_played_at DESC,
                       lower(m.file_name) ASC,
@@ -51,8 +58,8 @@ pub(crate) fn recently_played(state: &DatabaseState) -> Result<Vec<HistoryItem>,
 pub(crate) fn continue_watching(state: &DatabaseState) -> Result<Vec<HistoryItem>, CommandError> {
     let mut rows = query_rows(
         state,
-        &joined_select_sql(
-            "WHERE p.completed = 0 AND p.last_played_at IS NOT NULL
+        &visible_history_sql(
+            "p.completed = 0 AND p.last_played_at IS NOT NULL
              ORDER BY p.last_played_at DESC,
                       lower(m.file_name) ASC,
                       m.file_name ASC,

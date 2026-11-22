@@ -50,6 +50,13 @@ export function formatDuration(durationMs: number | null | undefined): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+export function playbackActionLabel(item: HistoryItem): string {
+  const { completed, positionMs } = item.playback;
+  return !completed && Number.isFinite(positionMs) && positionMs > 0
+    ? "Resume at " + formatDuration(positionMs)
+    : "Play";
+}
+
 /** Return a locale-independent label so a missing or malformed timestamp never becomes "Invalid Date". */
 export function formatLastPlayedAt(
   value: string | null | undefined,

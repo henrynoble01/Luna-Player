@@ -323,6 +323,7 @@ export interface AppSettings {
   lastOpenedMedia: string | null;
   viewMode: ViewMode;
   libraryBrowseMode: "folders" | "all";
+  includeRecycleBin: boolean;
   equalizerGains: EqualizerGains;
   density: Density;
   thumbnailSize: number;

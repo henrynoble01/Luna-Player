@@ -37,7 +37,8 @@ it("shows newly discovered folders during the scan and keeps them across an in-f
       settings: DEFAULT_SETTINGS, onSettingsChange: vi.fn() });
   }, { wrapper: Provider });
 
-  await act(async () => vi.mocked(onLibraryCatalogBatch).mock.calls[0][0]([media]));
+  const recycled = { ...media, id: "deleted", canonicalPath: "D:\\$Recycle.Bin\\S-1-5-21\\$R123.mp4" };
+  await act(async () => vi.mocked(onLibraryCatalogBatch).mock.calls[0][0]([media, recycled]));
   const folders = () => groupMediaByDirectFolder(result.current.playableMedia).map((group) => group.folderName);
   await waitFor(() => expect(folders()).toEqual(["New Folder"]));
   expect(result.current.status).toBe("loading");
@@ -52,5 +53,6 @@ it("shows newly discovered folders during the scan and keeps them across an in-f
   }));
   expect(result.current.status).toBe("ready");
   expect(folders()).toEqual(["New Folder"]);
+  expect(result.current.snapshot?.totalEntries).toBe(1);
   expect(listLibraryVideos).toHaveBeenCalledTimes(1);
 });

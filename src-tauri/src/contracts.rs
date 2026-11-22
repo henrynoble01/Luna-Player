@@ -541,6 +541,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub library_browse_mode: LibraryBrowseMode,
     #[serde(default)]
+    pub include_recycle_bin: bool,
+    #[serde(default)]
     pub equalizer_gains: [i8; 5],
     pub density: Density,
     pub thumbnail_size: u32,
@@ -562,6 +564,7 @@ impl Default for AppSettings {
             last_opened_media: None,
             view_mode: ViewMode::Grid,
             library_browse_mode: LibraryBrowseMode::Folders,
+            include_recycle_bin: false,
             equalizer_gains: [0; 5],
             density: Density::Comfortable,
             thumbnail_size: 220,

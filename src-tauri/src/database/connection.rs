@@ -102,6 +102,18 @@ impl DatabaseState {
 }
 
 fn configure_connection(connection: &Connection) -> Result<(), CommandError> {
+    use rusqlite::functions::FunctionFlags;
+    connection
+        .create_scalar_function(
+            "luna_visible_path",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |args| {
+                let path = args.get::<String>(0)?;
+                Ok(crate::library::RecycleBinEntry::classify(&path).visible(args.get(1)?))
+            },
+        )
+        .map_err(|_| database_error("The media visibility filter could not be initialized."))?;
     connection
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(|_| database_error("The local database busy timeout could not be configured."))?;

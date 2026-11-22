@@ -1,3 +1,4 @@
+import { Button } from "../../components/ui/Button";
 import { LibraryIcon } from "./libraryIcons";
 import type { LibraryFailure } from "./libraryTypes";
 
@@ -42,24 +43,22 @@ export function LibraryErrorState({
         )
         : null}
       <div className="mt-6 flex flex-wrap justify-center gap-2">
-        <button
-            className="inline-flex h-9 items-center gap-2 rounded-lg bg-luna-accent px-3.5 text-sm font-medium text-luna-text shadow-sm transition hover:bg-luna-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent focus-visible:ring-offset-2 focus-visible:ring-offset-luna-canvas"
+        <Button size="sm" variant="primary"
           onClick={onRetry}
           type="button"
         >
           <LibraryIcon name="refresh" size={15} />
           Retry
-        </button>
+        </Button>
         {onChooseFolder
           ? (
-            <button
-              className="inline-flex h-9 items-center gap-2 rounded-lg border border-luna-border bg-luna-surface px-3.5 text-sm font-medium text-luna-text transition hover:border-luna-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-luna-accent"
+            <Button size="sm" variant="secondary"
               onClick={onChooseFolder}
               type="button"
             >
               <LibraryIcon name="folder" size={15} />
               Choose another folder
-            </button>
+            </Button>
           )
           : null}
       </div>

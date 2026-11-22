@@ -85,7 +85,7 @@ function App() {
     <AppShell
       onBeforeRouteChange={navigation.handleBeforeRouteChange}
       playerMode={navigation.isPlayerRoute}
-      customHeader={isLibraryPage || isSettingsPage}
+      customHeader={isLibraryPage || isSettingsPage || location.pathname === ROUTE_PATHS.home || location.pathname === ROUTE_PATHS.history}
       contentClassName={isLibraryPage || isFolderVideosPage ? "flex h-full min-h-0 flex-col" : undefined}
       title={navigation.isPlayerRoute && selectedMedia
         ? selectedMedia.fileName

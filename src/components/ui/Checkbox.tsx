@@ -30,7 +30,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none flex size-5 items-center justify-center rounded-md border border-luna-border-strong bg-luna-surface-raised text-luna-text transition-colors peer-checked:border-luna-accent peer-checked:bg-luna-accent peer-focus-visible:ring-2 peer-focus-visible:ring-luna-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-luna-canvas peer-checked:[&>svg]:opacity-100"
+          className="pointer-events-none flex size-5 items-center justify-center rounded-md border border-luna-border-strong bg-luna-surface-raised text-luna-text transition-colors peer-checked:border-luna-accent peer-checked:bg-luna-accent peer-checked:text-luna-on-accent peer-focus-visible:ring-2 peer-focus-visible:ring-luna-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-luna-canvas peer-checked:[&>svg]:opacity-100"
         >
           <Icon name="check" className="size-3.5 opacity-0 transition-opacity peer-checked:opacity-100" />
         </span>

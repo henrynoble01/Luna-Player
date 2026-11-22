@@ -15,7 +15,7 @@ use super::formats::classify_media_extension;
 use super::metadata::{
     apply_probe_metadata, media_from_file, FfprobeMediaProbe, MediaProbe, ProbeErrorKind,
 };
-use super::paths::system_time_to_rfc3339;
+use super::paths::{system_time_to_rfc3339, RecycleBinEntry};
 
 const DATABASE_BATCH_SIZE: usize = 32;
 const DATABASE_BATCH_INTERVAL: Duration = Duration::from_millis(150);
@@ -95,6 +95,16 @@ impl LibraryScanState {
 
     pub(crate) fn scan_folder(&self, path: &str) -> Result<(), CommandError> {
         scan_roots_for_videos(self, vec![PathBuf::from(path)], usize::MAX, |_| {})
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn scan_recycle_bins(&self) -> Result<(), CommandError> {
+        let bins = drive_roots()
+            .into_iter()
+            .map(|drive| drive.join("$Recycle.Bin"))
+            .filter(|bin| bin.is_dir())
+            .collect();
+        scan_roots_for_videos(self, bins, 0, |_| {})
     }
 
     fn index_batch(&self, pending: &mut Vec<MediaItem>) -> Result<usize, CommandError> {
@@ -184,7 +194,13 @@ where
                 }
             };
 
-            let visited_key = canonical_directory.to_string_lossy().to_ascii_lowercase();
+            let directory_path = canonical_directory.to_string_lossy();
+            let bin_entry = RecycleBinEntry::classify(&directory_path);
+            let in_bin = bin_entry != RecycleBinEntry::Outside;
+            if in_bin && !bin_entry.visible(database::include_recycle_bin(&index.database)?) {
+                continue;
+            }
+            let visited_key = directory_path.to_ascii_lowercase();
             if !visited_directories.insert(visited_key) {
                 continue;
             }
@@ -245,11 +261,18 @@ where
                 }
 
                 if file_type.is_dir() {
-                    if !should_skip_directory(&child_path) {
+                    let visit = if entry.file_name().eq_ignore_ascii_case("$Recycle.Bin") {
+                        database::include_recycle_bin(&index.database)?
+                    } else {
+                        in_bin || !should_skip_directory(&child_path)
+                    };
+                    if visit {
                         directories.push_back(child_path);
                     }
                 } else if file_type.is_file()
                     && !should_skip_file(&child_path)
+                    && (!in_bin
+                        || RecycleBinEntry::classify(&child_path.to_string_lossy()).visible(true))
                     && classify_media_extension(&child_path, false) == Some(MediaType::Video)
                 {
                     let candidate = entry
@@ -328,6 +351,12 @@ pub(crate) fn probe_indexed_video(
     probe: &dyn MediaProbe,
     mut media: MediaItem,
 ) -> Result<Option<MediaItem>, CommandError> {
+    let bin_entry = RecycleBinEntry::classify(&media.canonical_path);
+    if bin_entry != RecycleBinEntry::Outside
+        && !bin_entry.visible(database::include_recycle_bin(database)?)
+    {
+        return Ok(None);
+    }
     if database::library_probe_result(database, &media)?.is_some() || !matches_file(&media) {
         return Ok(None);
     }
@@ -584,6 +613,11 @@ mod tests {
         fs::write(media_folder.join("clip.mp4"), b"video").unwrap();
         fs::write(media_folder.join("script.ts"), b"const example = true;").unwrap();
         fs::write(media_folder.join("broadcast.ts"), b"transport stream").unwrap();
+        let bin = media_folder.join("$Recycle.BIN").join("S-1-5-21");
+        fs::create_dir_all(bin.join("$Rfolder")).unwrap();
+        fs::write(bin.join("$Rfolder").join("nested.mp4"), b"nested video").unwrap();
+        fs::write(bin.join("$R123.mp4"), b"recycled video").unwrap();
+        fs::write(bin.join("$I123.mp4"), b"metadata").unwrap();
         let database = DatabaseState::initialize(temp.join("data")).unwrap();
         let (probe_jobs, jobs) = mpsc::channel();
         let (published, batches) = mpsc::channel();
@@ -617,7 +651,7 @@ mod tests {
         assert!(videos.iter().all(|video| video.duration_ms == Some(5_000)));
 
         scan.queued.lock().unwrap().clear();
-        scan_roots_for_videos(&scan, vec![media_folder], usize::MAX, |_| {}).unwrap();
+        scan.scan_folder(&media_folder.to_string_lossy()).unwrap();
         assert!(
             jobs.try_recv().is_err(),
             "unchanged files should skip FFprobe"
@@ -626,6 +660,18 @@ mod tests {
             batches.try_recv().is_err(),
             "unchanged files should skip publishing"
         );
+
+        let mut settings = database::load_preferences(&database).unwrap();
+        settings.include_recycle_bin = true;
+        database::save_preferences(&database, &settings).unwrap();
+        scan.scan_folder(&media_folder.to_string_lossy()).unwrap();
+        let mut discovered: Vec<_> = batches
+            .try_iter()
+            .flatten()
+            .map(|item| item.file_name)
+            .collect();
+        discovered.sort();
+        assert_eq!(discovered, ["$R123.mp4", "nested.mp4"]);
 
         drop(scan);
         drop(database);

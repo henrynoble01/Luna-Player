@@ -14,13 +14,13 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    "border border-transparent bg-luna-accent text-luna-text shadow-sm hover:bg-luna-accent-strong active:bg-luna-accent-strong",
+    "border border-transparent bg-luna-accent text-luna-on-accent shadow-sm hover:bg-luna-accent-strong active:bg-luna-accent-strong",
   secondary:
     "border border-luna-border-strong bg-luna-surface-raised text-luna-text shadow-sm hover:border-luna-accent/60 hover:bg-luna-surface-hover active:bg-luna-surface",
   ghost:
     "border border-transparent bg-transparent text-luna-muted hover:bg-luna-surface-hover hover:text-luna-text active:bg-luna-surface-raised",
   danger:
-    "border border-transparent bg-luna-danger text-luna-text shadow-sm hover:brightness-110 active:brightness-95",
+    "border border-transparent bg-luna-danger text-luna-on-danger shadow-sm hover:brightness-110 active:brightness-95",
 };
 
 const sizeClasses: Record<ButtonSize, string> = {

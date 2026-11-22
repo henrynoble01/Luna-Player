@@ -4,7 +4,7 @@ import { createStore, Provider } from "jotai";
 import { expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
 import { LibraryView } from "../../src/features/library/LibraryView";
-import { applyLibraryVideosAtom } from "../../src/features/library/libraryState";
+import { applyLibraryVideosAtom, libraryScanProgressAtom } from "../../src/features/library/libraryState";
 import * as api from "../../src/services/tauriApi";
 import type { MediaItem } from "../../src/types";
 
@@ -42,21 +42,21 @@ it.each(["grid", "list"] as const)("browses all videos in %s mode with folder co
   render(<Provider store={store}><Harness /></Provider>);
   await screen.findByRole("button", { name: "Folder Concert, 1 video" });
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Library browsing" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Library browsing:/ }));
   expect(screen.getByRole("menuitemradio", { name: "Folders" })).toHaveAttribute("aria-checked", "true");
   fireEvent.click(screen.getByRole("menuitemradio", { name: "All videos" }));
   const cards = await screen.findAllByRole("button", { name: /^song\.mp4,/ });
   expect(cards).toHaveLength(2);
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Library browsing" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: /^Library browsing:/ })).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
   expect(screen.getByRole("menuitemradio", { name: "All videos" })).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
   expect(screen.getByRole("menuitemradio", { name: "Folders" })).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Library browsing" })).toHaveFocus();
-  fireEvent.click(screen.getByRole("button", { name: "Library browsing" }));
+  expect(screen.getByRole("button", { name: /^Library browsing:/ })).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: /^Library browsing:/ }));
   fireEvent.pointerDown(screen.getByRole("searchbox"));
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   expect(cards[0]).toHaveTextContent("C:\\Videos\\Concert");
@@ -76,6 +76,50 @@ it.each(["grid", "list"] as const)("browses all videos in %s mode with folder co
   expect(await screen.findByRole("button", { name: /^new\.mp4,/ })).toBeInTheDocument();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no matches" } });
   await waitFor(() => expect(screen.queryByRole("button", { name: /^song\.mp4,/ })).not.toBeInTheDocument());
-  expect(screen.getByRole("button", { name: "Clear search" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "No matches in your library" })).toBeInTheDocument();
+  expect(screen.getByText("0 matches")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(screen.getByRole("searchbox")).toHaveFocus();
+  expect(screen.getAllByRole("button", { name: /^song\.mp4,/ })).toHaveLength(2);
   expect(api.listLibraryVideos).toHaveBeenCalledTimes(1);
+});
+
+it("sorts visible folder names independently of the filenames they contain", async () => {
+  const entries = clips.map((clip, i) => ({
+    kind: "media" as const,
+    media: { ...clip, fileName: i === 0 ? "Z.mp4" : "A.mp4" },
+  }));
+  vi.mocked(api.listLibraryVideos).mockResolvedValue({
+    canonicalPath: "luna://all-videos", parentPath: null, breadcrumbs: [], entries,
+    totalEntries: entries.length, scannedAt: "2026-11-19T00:00:00Z",
+  });
+  const store = createStore();
+  const folderView = (sortDirection: "asc" | "desc") => <Provider store={store}>
+    <LibraryView globalLibrary settings={{ ...DEFAULT_SETTINGS, sortDirection }} onSettingsChange={vi.fn()}
+      onOpenMedia={vi.fn()} onSelectFolder={vi.fn()} />
+  </Provider>;
+  const view = render(folderView("asc"));
+  const folderNames = () => screen.getAllByRole("button", { name: /^Folder / }).map((b) => b.title);
+  await screen.findByRole("button", { name: "Folder Concert, 1 video" });
+  expect(folderNames()).toEqual(["Concert", "Music"]);
+  view.rerender(folderView("desc"));
+  expect(folderNames()).toEqual(["Music", "Concert"]);
+});
+
+it("shows scanning progress until an empty scan completes", async () => {
+  vi.mocked(api.listLibraryVideos).mockResolvedValue({
+    canonicalPath: "luna://all-videos", parentPath: null, breadcrumbs: [], entries: [],
+    totalEntries: 0, scannedAt: "2026-11-19T00:00:00Z",
+  });
+  const store = createStore();
+  const progress = { scannedEntries: 10, mediaFound: 0, rootsScanned: 0, rootsTotal: 1,
+    currentRoot: "Test drive", completed: false, error: null };
+  store.set(libraryScanProgressAtom, progress);
+  render(<Provider store={store}><LibraryView globalLibrary settings={DEFAULT_SETTINGS}
+    onSettingsChange={vi.fn()} onOpenMedia={vi.fn()} onSelectFolder={vi.fn()} /></Provider>);
+  await screen.findByText("0 videos");
+  expect(screen.getByText(/Scanning Test drive/)).toBeInTheDocument();
+  expect(screen.queryByText("No videos found yet")).toBeNull();
+  act(() => store.set(libraryScanProgressAtom, { ...progress, completed: true }));
+  expect(screen.getByText("No videos found yet")).toBeInTheDocument();
 });

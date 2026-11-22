@@ -9,6 +9,37 @@ use crate::contracts::CommandErrorCode;
 
 use super::models::{make_command_error, Breadcrumb, CommandError};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecycleBinEntry {
+    Outside,
+    Content,
+    Metadata,
+}
+
+impl RecycleBinEntry {
+    pub(crate) fn classify(path: &str) -> Self {
+        let mut parts = path.split(['\\', '/']).filter(|part| !part.is_empty());
+        if !parts.any(|part| part.eq_ignore_ascii_case("$Recycle.Bin")) {
+            return Self::Outside;
+        }
+        // Each user's bin pairs a $R payload with a $I record of its original path.
+        // The record can carry the same video extension as the payload.
+        let name = match (parts.next(), parts.next(), parts.next()) {
+            (Some(name), None, None) | (Some(_), Some(name), None) => name,
+            _ => return Self::Content,
+        };
+        if name.starts_with("$I") || name.starts_with("$i") {
+            Self::Metadata
+        } else {
+            Self::Content
+        }
+    }
+
+    pub(crate) fn visible(self, include_recycle_bin: bool) -> bool {
+        self == Self::Outside || (include_recycle_bin && self == Self::Content)
+    }
+}
+
 pub(crate) fn normalize_existing_directory(input: &str) -> Result<PathBuf, CommandError> {
     let path = canonicalize_existing(input)?;
     let metadata = fs::metadata(&path).map_err(|error| io_error(input, error))?;

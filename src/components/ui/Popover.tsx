@@ -52,6 +52,7 @@ export function Popover({
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
+        document.getElementById(triggerId)?.focus();
         onOpenChange(false);
       }
     }
@@ -63,7 +64,7 @@ export function Popover({
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [onOpenChange, open]);
+  }, [onOpenChange, open, triggerId]);
 
   if (!isValidElement(trigger)) {
     return null;
@@ -91,7 +92,9 @@ export function Popover({
   });
 
   return (
-    <div ref={rootRef} className="relative inline-flex">
+    <div ref={rootRef} className="relative inline-flex" onBlur={(event) => {
+      if (open && !event.currentTarget.contains(event.relatedTarget)) onOpenChange(false);
+    }}>
       {enhancedTrigger}
       {open ? (
         <div

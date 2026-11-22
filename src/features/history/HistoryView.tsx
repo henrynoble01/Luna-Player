@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { FileName } from "../../components/ui/FileName";
+import { TopBarContentContext } from "../../components/layout/TopBarContentContext";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type {
   CommandError,
   HistoryItem,
@@ -19,12 +22,14 @@ import {
   ProgressBar,
   Skeleton,
 } from "../../components/ui";
-import { PageHeader, SectionHeader } from "../../components/layout";
+import { SectionHeader } from "../../components/layout";
 import {
   formatDuration,
   formatLastPlayedAt,
   getProgressPercent,
+  playbackActionLabel,
 } from "../home/homeFormatters";
+import { formatDisplayPath } from "../library/libraryFormatters";
 import { sortHistoryRecentFirst } from "./historySelectors";
 
 export interface HistoryViewProps {
@@ -114,20 +119,22 @@ function HistoryItemCard({
 }) {
   const progress = getProgressPercent(item);
   const available = item.media.available;
+  const action = playbackActionLabel(item);
+  const path = formatDisplayPath(item.media.canonicalPath);
 
   return (
-    <Card variant="highlighted" className="flex flex-col gap-4 p-4 md:flex-row md:items-center">
+    <Card className="flex flex-col gap-4 p-4 md:flex-row md:items-center">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
           <div className="min-w-0">
-            <h3 className="truncate font-medium" title={item.media.fileName}>
-              {item.media.fileName}
+            <h3 className="font-medium" aria-label={item.media.fileName}>
+              <FileName name={item.media.fileName} />
             </h3>
             <p
               className="mt-1 truncate text-sm text-luna-muted"
-              title={item.media.fileName}
+              title={path}
             >
-              {item.media.canonicalPath}
+              {path}
             </p>
           </div>
           <time
@@ -165,22 +172,16 @@ function HistoryItemCard({
           type="button"
           variant="primary"
           disabled={!available}
-          aria-label={available
-            ? `${
-              item.playback.completed ? "Play" : "Continue"
-            } ${item.media.fileName}`
-            : `${item.media.fileName} is unavailable`}
+          aria-label={available ? action + " " + item.media.fileName : item.media.fileName + " is unavailable"}
           onClick={() => {
             void onOpenMedia(item.media);
           }}
         >
-          {available
-            ? (item.playback.completed ? "Play" : "Continue")
-            : "Unavailable"}
+          {available ? action : "Unavailable"}
         </Button>
         <Button
           type="button"
-          variant="danger"
+          variant="ghost"
           disabled={isRemoving}
           aria-label={`Remove ${item.media.fileName} from history`}
           onClick={() => onRemove(item.media.id)}
@@ -324,22 +325,17 @@ export function HistoryView(
     }
   };
 
+  const topBar = useContext(TopBarContentContext);
+  const header = (
+    <div className="flex items-center justify-between gap-4">
+      <h1 className="text-xl font-semibold">History</h1>
+      <Button variant="ghost" size="sm" disabled={items.length === 0 || isClearing}
+        onClick={() => setIsClearDialogOpen(true)}>Clear all history</Button>
+    </div>
+  );
   return (
-    <main className="space-y-6" aria-label="History">
-      <PageHeader
-        title="History"
-        description="Resume a video, play it again, or remove entries you no longer need."
-        actions={
-          <Button
-            type="button"
-            variant="danger"
-            disabled={items.length === 0 || isClearing}
-            onClick={() => setIsClearDialogOpen(true)}
-          >
-            Clear all history
-          </Button>
-        }
-      />
+    <section className="space-y-6 px-4 py-6 sm:px-6 lg:px-8" aria-label="History">
+      {topBar ? createPortal(header, topBar) : header}
       {mutationError && (
         <div
           className="flex items-start justify-between gap-4 rounded-lg border border-luna-danger/30 bg-luna-danger/5 p-4 text-sm"
@@ -434,6 +430,6 @@ export function HistoryView(
           }
         }}
       />
-    </main>
+    </section>
   );
 }

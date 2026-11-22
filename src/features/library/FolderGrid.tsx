@@ -10,6 +10,7 @@ import { useScrollMargin } from "./useScrollMargin";
 
 export interface FolderGridProps {
   folders: FolderItem[];
+  hideHeading?: boolean;
   viewMode: ViewMode;
   density: Density;
   thumbnailSize?: number;
@@ -43,13 +44,14 @@ function rowEstimate(viewMode: ViewMode, density: Density): number {
     if (density === "large") return 88;
     return 72;
   }
-  if (density === "compact") return 174;
-  if (density === "large") return 250;
-  return 216;
+  if (density === "compact") return 76;
+  if (density === "large") return 124;
+  return 92;
 }
 
 export function FolderGrid({
   folders,
+  hideHeading = false,
   viewMode,
   density,
   thumbnailSize = DEFAULT_LIBRARY_PREFERENCES.thumbnailSize,
@@ -116,7 +118,7 @@ export function FolderGrid({
 
   return (
     <section aria-labelledby="library-folders-heading" className="space-y-2">
-      <div className="flex items-center justify-between gap-3">
+      <div className={hideHeading ? "sr-only" : "flex items-center justify-between gap-3"}>
         <h2
           className="text-xs font-semibold uppercase tracking-[0.14em] text-luna-muted"
           id="library-folders-heading"
@@ -181,7 +183,7 @@ export function FolderGrid({
                 );
                 return (
                   <div
-                    className="absolute left-0 top-0 w-full px-1 pb-3"
+                    className="absolute left-0 top-0 w-full pb-3"
                     data-index={row.index}
                     key={row.key}
                     role="listitem"
