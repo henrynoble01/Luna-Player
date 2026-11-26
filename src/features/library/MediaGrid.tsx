@@ -22,6 +22,7 @@ export interface MediaGridProps extends MediaCardInteractions {
   onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
   completedMediaIds?: ReadonlySet<string>;
+  lastPlayedMediaId?: string;
   selectedMediaIds?: ReadonlySet<string>;
   fillAvailableHeight?: boolean;
   initialScrollOffset?: number;
@@ -100,6 +101,7 @@ export function MediaGrid({
   onRequestThumbnail,
   getThumbnailState,
   completedMediaIds,
+  lastPlayedMediaId,
   selectedMediaIds,
   fillAvailableHeight = false,
   initialScrollOffset,
@@ -183,7 +185,8 @@ export function MediaGrid({
             : (fillAvailableHeight
                 ? "min-h-0 flex-1"
                 : "h-[min(64vh,46rem)] min-h-56") +
-              " overflow-auto rounded-2xl border border-luna-border bg-luna-canvas p-2"
+              " overflow-auto rounded-2xl border border-luna-border bg-luna-canvas p-2" +
+              (lastPlayedMediaId ? " pb-20" : "")
         }
         ref={scrollRootRef ? undefined : localScrollRef}
         role='region'
@@ -256,6 +259,7 @@ export function MediaGrid({
                         thumbnailState={getThumbnailState(item)}
                         completed={completedMediaIds?.has(item.id)}
                         selected={selectedMediaIds?.has(item.id)}
+                        lastPlayed={lastPlayedMediaId === item.id}
                         selectionMode={selectionMode}
                         onToggleSelection={onToggleSelection}
                         onContextMenu={onContextMenu}

@@ -1,13 +1,15 @@
 import { useRef } from "react";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
-import { MediaContextMenu } from "./MediaContextMenu";
+import { CheckSquare, FolderOpen, Info, Play, Trash2 } from "lucide-react";
+import { LibraryContextMenu } from "./LibraryContextMenu";
 import { formatBytes, formatDate, formatDisplayPath, formatDuration, formatResolution } from "./libraryFormatters";
 import type { useMediaActions } from "./useMediaActions";
 
 export function MediaActions({ actions }: { actions: ReturnType<typeof useMediaActions> }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const { menu, info, pendingDelete } = actions;
+  const deleteCount = actions.menuDeleteTargets.filter((item) => item.available).length;
   const details = info ? [
     ["Name", info.fileName],
     ["Location", formatDisplayPath(info.canonicalPath)],
@@ -30,15 +32,14 @@ export function MediaActions({ actions }: { actions: ReturnType<typeof useMediaA
       </div>
     )}
     <span className="sr-only" role="status">{actions.notice}</span>
-    {menu && <MediaContextMenu target={menu}
-      selected={actions.cardInteractions.selectedMediaIds.has(menu.media.id)}
-      deleteCount={actions.menuDeleteTargets.filter((item) => item.available).length}
-      onClose={actions.closeMenu}
-      onPlay={() => actions.open(menu.media)}
-      onSelect={() => actions.cardInteractions.onToggleSelection(menu.media)}
-      onReveal={() => void actions.reveal(menu.media)}
-      onInfo={() => actions.showInfo(menu.media)}
-      onDelete={() => actions.requestDelete(actions.menuDeleteTargets)} />}
+    {menu && <LibraryContextMenu target={menu} name={menu.media.fileName} onClose={actions.closeMenu}
+      items={[
+        { label: menu.media.mediaType === "video" ? "Play" : "Open", icon: Play, disabled: !menu.media.available, action: () => actions.open(menu.media) },
+        { label: actions.cardInteractions.selectedMediaIds.has(menu.media.id) ? "Deselect" : "Select", icon: CheckSquare, action: () => actions.cardInteractions.onToggleSelection(menu.media) },
+        { label: "Show in folder", icon: FolderOpen, action: () => void actions.reveal(menu.media) },
+        { label: "Info", icon: Info, action: () => actions.showInfo(menu.media) },
+        { label: deleteCount > 1 ? `Delete ${deleteCount} selected files…` : "Delete…", icon: Trash2, danger: true, disabled: !menu.media.available, action: () => actions.requestDelete(actions.menuDeleteTargets) },
+      ]} />}
     <Dialog open={info !== null} onClose={actions.closeInfo} title="File info"
       className="max-h-[calc(100vh-2rem)] overflow-y-auto"
       footer={<Button onClick={actions.closeInfo}>Close</Button>}>

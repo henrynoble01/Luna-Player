@@ -2,14 +2,16 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useStore } from "jotai";
 import type { Density, FolderItem, ViewMode } from "../../types";
-import { FolderCard } from "./FolderCard";
+import { FolderCard, type FolderCardProps } from "./FolderCard";
 import { gridColumnCount } from "./gridLayout";
+import { folderKey } from "./mediaGrouping";
 import { libraryGridMeasurementsAtom } from "./libraryState";
 import { DEFAULT_LIBRARY_PREFERENCES } from "./libraryTypes";
 import { useScrollMargin } from "./useScrollMargin";
 
 export interface FolderGridProps {
   folders: FolderItem[];
+  lastPlayedFolderKey?: string;
   hideHeading?: boolean;
   viewMode: ViewMode;
   density: Density;
@@ -17,6 +19,7 @@ export interface FolderGridProps {
   scrollRootRef?: RefObject<HTMLDivElement | null>;
   initialScrollOffset?: number;
   onOpenFolder: (folder: FolderItem) => void;
+  onContextMenu?: FolderCardProps["onContextMenu"];
 }
 
 function useElementWidth(ref: RefObject<HTMLDivElement | null>, initialWidth = 0): number {
@@ -51,6 +54,7 @@ function rowEstimate(viewMode: ViewMode, density: Density): number {
 
 export function FolderGrid({
   folders,
+  lastPlayedFolderKey,
   hideHeading = false,
   viewMode,
   density,
@@ -58,6 +62,7 @@ export function FolderGrid({
   scrollRootRef,
   initialScrollOffset,
   onOpenFolder,
+  onContextMenu,
 }: FolderGridProps) {
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -160,7 +165,9 @@ export function FolderGrid({
                     <FolderCard
                       density={density}
                       folder={folder}
+                      lastPlayed={lastPlayedFolderKey !== undefined && folderKey(folder.canonicalPath) === lastPlayedFolderKey}
                       onOpen={onOpenFolder}
+                      onContextMenu={onContextMenu}
                       viewMode="list"
                     />
                   </li>
@@ -203,8 +210,10 @@ export function FolderGrid({
                         <FolderCard
                           density={density}
                           folder={folder}
+                          lastPlayed={lastPlayedFolderKey !== undefined && folderKey(folder.canonicalPath) === lastPlayedFolderKey}
                           key={folder.canonicalPath}
                           onOpen={onOpenFolder}
+                          onContextMenu={onContextMenu}
                         />
                       ))}
                     </div>

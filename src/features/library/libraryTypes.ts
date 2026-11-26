@@ -8,6 +8,12 @@ import type {
 
 export type LibraryRouteContext = "videos" | "folders";
 
+export interface RecycledFolder {
+  path: string;
+  parent: string | null;
+  wasOpen: boolean;
+}
+
 export type LibraryRequestStatus = "idle" | "loading" | "ready" | "error";
 
 export interface LibraryFailure {

@@ -124,7 +124,7 @@ fn require_recycling(flags: u32) -> Result<()> {
     if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
         return Err(Error::new(
             HRESULT(0x80004004_u32 as i32),
-            "This file cannot be recycled. Permanent deletion was cancelled.",
+            "This item cannot be recycled. Permanent deletion was cancelled.",
         ));
     }
     Ok(())

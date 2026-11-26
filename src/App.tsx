@@ -53,9 +53,6 @@ function App() {
     : showFolderBackButton
     ? "Back to library"
     : undefined;
-  const folderVideosTitle = isFolderVideosPage
-    ? displayFolderName(new URLSearchParams(location.search).get("path") ?? currentFolder) || "Choose a folder"
-    : undefined;
 
   useLayoutEffect(() => {
     applyTheme(theme);
@@ -85,11 +82,11 @@ function App() {
     <AppShell
       onBeforeRouteChange={navigation.handleBeforeRouteChange}
       playerMode={navigation.isPlayerRoute}
-      customHeader={isLibraryPage || isSettingsPage || location.pathname === ROUTE_PATHS.home || location.pathname === ROUTE_PATHS.history}
+      customHeader={isLibraryPage || isFolderVideosPage || isSettingsPage || location.pathname === ROUTE_PATHS.home || location.pathname === ROUTE_PATHS.history}
       contentClassName={isLibraryPage || isFolderVideosPage ? "flex h-full min-h-0 flex-col" : undefined}
       title={navigation.isPlayerRoute && selectedMedia
         ? selectedMedia.fileName
-        : folderVideosTitle}
+        : undefined}
       onBack={topBarBack}
       backLabel={topBarBackLabel}
       sidebarFooter={staleFolder

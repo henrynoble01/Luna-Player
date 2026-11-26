@@ -55,6 +55,7 @@ export interface PlayerViewProps {
   onSelectMedia: (media: PlayerMedia) => void;
   /** Notifies the composition layer when this media reaches the end. */
   onMediaCompleted?: (mediaId: string) => void;
+  onSessionSaved?: () => void;
   /** Media IDs whose playback has reached completion. */
   completedMediaIds?: ReadonlySet<string>;
   /** Optional app-owned WebView2 compatibility source supplied by playback. */
@@ -71,6 +72,7 @@ export function PlayerView({
   onClose,
   onSelectMedia,
   onMediaCompleted,
+  onSessionSaved,
   completedMediaIds,
   fallbackSource,
   autoPlay = true,
@@ -103,6 +105,7 @@ export function PlayerView({
     service: playbackService,
     subscribeToPlaybackEvent,
     subscribeToPlaybackError,
+    onSessionSaved,
     autoPlay,
   });
   const [volumeWheelActivity, setVolumeWheelActivity] = useState(0);

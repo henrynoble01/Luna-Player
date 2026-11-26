@@ -7,6 +7,8 @@ import type {
   CommandErrorCode,
   DirectoryOptions,
   DirectorySnapshot,
+  FolderInfo,
+  FolderReference,
   HomeSections,
   HistoryItem,
   MediaItem,
@@ -183,6 +185,14 @@ export function readMediaMetadata(path: string): Promise<MediaItem> {
 /** Revalidate the selected file before moving it to the Windows Recycle Bin. */
 export function recycleMedia(mediaReference: MediaReference): Promise<void> {
   return invokeCommand<void>("recycle_media", { mediaReference });
+}
+
+export function getFolderInfo(path: string): Promise<FolderInfo> {
+  return invokeCommand<FolderInfo>("get_folder_info", { path });
+}
+
+export function recycleFolder(folderReference: FolderReference): Promise<string | null> {
+  return invokeCommand<string | null>("recycle_folder", { folderReference });
 }
 
 /** Rust revalidates the path, size, and modified timestamp in `mediaReference`. */

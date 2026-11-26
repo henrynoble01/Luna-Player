@@ -48,7 +48,7 @@ fn validate_target(reference: &MediaReference) -> Result<PathBuf, CommandError> 
 
 pub(crate) fn recycle_media(reference: &MediaReference) -> Result<(), CommandError> {
     let path = validate_target(reference)?;
-    recycle_file(&path).map_err(|message| {
+    recycle_item(&path).map_err(|message| {
         CommandError::with_path(
             CommandErrorCode::Internal,
             message,
@@ -58,7 +58,7 @@ pub(crate) fn recycle_media(reference: &MediaReference) -> Result<(), CommandErr
 }
 
 #[cfg(windows)]
-fn recycle_file(path: &std::path::Path) -> Result<(), String> {
+pub(super) fn recycle_item(path: &std::path::Path) -> Result<(), String> {
     use super::recycle_sink::RecycleProgress;
     use ::windows::{
         core::HSTRING,
@@ -114,12 +114,12 @@ fn recycle_file(path: &std::path::Path) -> Result<(), String> {
             ::windows::core::HRESULT(outcome.load(Ordering::Acquire)).ok()
         }
     })();
-    result.map_err(|error| format!("The file could not be moved to the Recycle Bin: {error}"))
+    result.map_err(|error| format!("The item could not be moved to the Recycle Bin: {error}"))
 }
 
 #[cfg(not(windows))]
-fn recycle_file(_path: &std::path::Path) -> Result<(), String> {
-    Err("Moving files to the Recycle Bin is only available on Windows.".to_owned())
+pub(super) fn recycle_item(_path: &std::path::Path) -> Result<(), String> {
+    Err("Moving items to the Recycle Bin is only available on Windows.".to_owned())
 }
 
 #[cfg(test)]

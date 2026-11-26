@@ -158,7 +158,7 @@ where
                     diagnostic: Some(diagnostic),
                 });
             }
-            if RecycleBinEntry::classify(&folder.entry.canonical_path).visible(include_recycle_bin)
+            if RecycleBinEntry::classify(&folder.sort_path).visible(include_recycle_bin)
             {
                 folders.push(folder);
             }
@@ -333,14 +333,15 @@ fn make_folder(
     name: String,
     metadata: Option<&fs::Metadata>,
 ) -> (ScannedFolder, Option<ScanDiagnostic>) {
-    let (canonical_path, canonical_error) = canonical_child_path(child_path);
+    let (resolved_path, canonical_error) = canonical_child_path(child_path);
     let modified = metadata.and_then(|value| value.modified().ok());
     let modified_at = modified.map(system_time_to_rfc3339);
-    let canonical_path_string = path_to_string(&canonical_path);
+    // The parent is canonical. Preserve the entry name so a folder action on
+    // a junction or symlink cannot silently target the directory it points to.
     let entry = FolderItem {
         kind: DirectoryEntryKind::Folder,
         name: name.clone(),
-        canonical_path: canonical_path_string.clone(),
+        canonical_path: path_to_string(child_path),
         modified_at,
     };
 
@@ -348,7 +349,7 @@ fn make_folder(
         ScannedFolder {
             entry,
             sort_name: name,
-            sort_path: canonical_path_string,
+            sort_path: path_to_string(&resolved_path),
             sort_modified: modified,
         },
         canonical_error,

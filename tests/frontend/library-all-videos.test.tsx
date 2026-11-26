@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createStore, Provider } from "jotai";
 import { expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
+import { refreshPlaybackHistoryAtom } from "../../src/app/state/appAtoms";
 import { LibraryView } from "../../src/features/library/LibraryView";
 import { applyLibraryVideosAtom, libraryScanProgressAtom } from "../../src/features/library/libraryState";
 import * as api from "../../src/services/tauriApi";
@@ -32,6 +33,13 @@ it.each(["grid", "list"] as const)("browses all videos in %s mode with folder co
   });
   vi.mocked(api.getThumbnail).mockResolvedValue(null);
   const store = createStore();
+  const playback = { mediaId: clips[0].id, positionMs: 14_000, durationMs: 60_000, completed: true,
+    lastPlayedAt: clips[0].updatedAt, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null };
+  vi.mocked(api.getHistory).mockResolvedValue([
+    { media: { ...clips[1], available: false }, playback: { ...playback, mediaId: clips[1].id } },
+    { media: clips[0], playback },
+  ]);
+  await store.set(refreshPlaybackHistoryAtom);
   const onOpen = vi.fn();
   function Harness() {
     const [settings, setSettings] = useState({ ...DEFAULT_SETTINGS, viewMode });
@@ -40,7 +48,10 @@ it.each(["grid", "list"] as const)("browses all videos in %s mode with folder co
       onOpenMedia={onOpen} onSelectFolder={vi.fn()} completedMediaIds={new Set([clips[0].id])} />;
   }
   render(<Provider store={store}><Harness /></Provider>);
-  await screen.findByRole("button", { name: "Folder Concert, 1 video" });
+  const folder = await screen.findByRole("button", { name: "Folder Concert, 1 video" });
+  expect(folder).toHaveAccessibleDescription("Last played");
+  fireEvent.click(screen.getByRole("button", { name: "Resume song.mp4 at 0:14" }));
+  expect(onOpen).toHaveBeenLastCalledWith(clips[0], clips);
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /^Library browsing:/ }));
   expect(screen.getByRole("menuitemradio", { name: "Folders" })).toHaveAttribute("aria-checked", "true");
@@ -62,6 +73,8 @@ it.each(["grid", "list"] as const)("browses all videos in %s mode with folder co
   expect(cards[0]).toHaveTextContent("C:\\Videos\\Concert");
   expect(cards[1]).toHaveTextContent("C:\\Videos\\Music");
   expect(cards[0]).toHaveClass("opacity-60");
+  expect(cards[0]).toHaveAccessibleDescription("Last played");
+  expect(cards[1]).not.toHaveAccessibleDescription("Last played");
   expect(screen.queryByRole("heading", { name: /^Folders \(/ })).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole("combobox", { name: "Sort by" }), { target: { value: "size" } });
   fireEvent.click(screen.getByRole("button", { name: "Sort ascending" }));
@@ -71,6 +84,8 @@ it.each(["grid", "list"] as const)("browses all videos in %s mode with folder co
   expect(screen.getAllByRole("button", { name: /^song\.mp4,/ })).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: /^song\.mp4,/ }));
   expect(onOpen).toHaveBeenLastCalledWith(clips[1], [clips[1]]);
+  fireEvent.click(screen.getByRole("button", { name: "Resume song.mp4 at 0:14" }));
+  expect(onOpen).toHaveBeenLastCalledWith(clips[0], [clips[0]]);
   const discovered = { ...clips[1], id: "new", fileName: "new.mp4", canonicalPath: "C:\\Videos\\Music\\new.mp4" };
   await act(async () => store.set(applyLibraryVideosAtom, [discovered]));
   expect(await screen.findByRole("button", { name: /^new\.mp4,/ })).toBeInTheDocument();
@@ -82,6 +97,10 @@ it.each(["grid", "list"] as const)("browses all videos in %s mode with folder co
   expect(screen.getByRole("searchbox")).toHaveFocus();
   expect(screen.getAllByRole("button", { name: /^song\.mp4,/ })).toHaveLength(2);
   expect(api.listLibraryVideos).toHaveBeenCalledTimes(1);
+  vi.mocked(api.getHistory).mockResolvedValue([]);
+  await act(() => store.set(refreshPlaybackHistoryAtom));
+  expect(screen.queryByRole("button", { name: /^Resume song/ })).toBeNull();
+  expect(screen.queryByText("Last played")).toBeNull();
 });
 
 it("sorts visible folder names independently of the filenames they contain", async () => {

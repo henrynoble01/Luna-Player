@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue, useSetAtom, useStore } from "jotai";
+import { folderKey } from "../features/library/mediaGrouping";
+import type { RecycledFolder } from "../features/library/libraryTypes";
 import { useLocation, useNavigate } from "react-router";
 
 import { tauriPlaybackService } from "../features/player";
@@ -52,6 +54,7 @@ export interface NavigationCommandsController {
   openMedia: (media: MediaItem, playableMedia?: MediaItem[]) => Promise<void>;
   navigateToRoute: (route: NavigationRoute) => void;
   navigateToFolder: (path: string) => void;
+  handleFolderRecycled: (folder: RecycledFolder) => void;
   chooseAndOpenFolder: (targetRoute?: FolderOpenTarget) => Promise<void>;
   selectFolder: (path: string) => Promise<void>;
   closePlayer: () => void;
@@ -65,6 +68,7 @@ export function useNavigationCommands({
 }: UseNavigationCommandsOptions = {}): NavigationCommandsController {
   const location = useLocation();
   const navigate = useNavigate();
+  const store = useStore();
   const currentNavigation = useCurrentNavigation();
   const handledExternalIdsRef = useRef(new Set<number>());
   const settings = useAtomValue(settingsAtom);
@@ -77,7 +81,7 @@ export function useNavigationCommands({
   const persistSettings = useSetAtom(persistSettingsChangesAtom);
   const reportCommandError = useSetAtom(reportCommandErrorAtom);
 
-  const selectFolder = useCallback(async (path: string) => {
+  const selectFolder = useCallback(async (path: string | null) => {
     setCurrentFolder(path);
     setStaleFolder(null);
     try {
@@ -110,6 +114,16 @@ export function useNavigationCommands({
     void selectFolder(path);
     navigate(folderRoute(path));
   }, [navigate, selectFolder]);
+
+  const handleFolderRecycled = useCallback(({ path, parent, wasOpen }: RecycledFolder) => {
+    const saved = store.get(currentFolderAtom);
+    const removed = folderKey(path);
+    const savedKey = saved && folderKey(saved);
+    if (wasOpen || savedKey === removed || savedKey?.startsWith(removed + "\\")) {
+      void selectFolder(parent);
+    }
+    if (wasOpen) navigate(parent ? folderRoute(parent) : ROUTE_PATHS.library, { replace: true });
+  }, [navigate, selectFolder, store]);
 
   const openFolder = useCallback(async (
     path: string,
@@ -236,6 +250,7 @@ export function useNavigationCommands({
     openMedia,
     navigateToRoute,
     navigateToFolder,
+    handleFolderRecycled,
     chooseAndOpenFolder,
     selectFolder,
     closePlayer,

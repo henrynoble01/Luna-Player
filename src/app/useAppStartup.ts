@@ -11,7 +11,7 @@ import {
   acceptSettingsAtom,
   currentFolderAtom,
   persistSettingsAtom,
-  refreshCompletedMediaAtom,
+  refreshPlaybackHistoryAtom,
   reportCommandErrorAtom,
   staleFolderAtom,
   startupLoadingAtom,
@@ -26,7 +26,7 @@ export function useAppStartup(): void {
   const setStaleFolder = useSetAtom(staleFolderAtom);
   const setStartupLoading = useSetAtom(startupLoadingAtom);
   const persistSettings = useSetAtom(persistSettingsAtom);
-  const refreshCompletedMedia = useSetAtom(refreshCompletedMediaAtom);
+  const refreshPlaybackHistory = useSetAtom(refreshPlaybackHistoryAtom);
   const reportCommandError = useSetAtom(reportCommandErrorAtom);
 
   useEffect(() => {
@@ -88,6 +88,6 @@ export function useAppStartup(): void {
   useEffect(() => {
     if (startupLoading) return;
     void startLibraryScan().catch(() => undefined);
-    void refreshCompletedMedia();
-  }, [refreshCompletedMedia, startupLoading]);
+    void refreshPlaybackHistory();
+  }, [refreshPlaybackHistory, startupLoading]);
 }

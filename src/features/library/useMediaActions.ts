@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MediaItem } from "../../types";
+import type { FolderItem, MediaItem } from "../../types";
+import type { FolderMenuTarget } from "./contextMenuTrigger";
 import { normalizeCommandError, openContainingFolder, recycleMedia } from "../../services/tauriApi";
 import type { MediaMenuTarget } from "./MediaCard";
 
-export function useMediaActions({ media, scope, onOpen, onRefresh }: {
+export function useMediaActions({ media, folders, scope, onOpen, onRefresh }: {
   media: MediaItem[];
+  folders?: FolderItem[];
   scope: string | null;
   onOpen: (media: MediaItem) => void;
   onRefresh: () => void;
 }) {
-  const [menu, setMenu] = useState<MediaMenuTarget | null>(null);
+  const [target, setMenu] = useState<MediaMenuTarget | FolderMenuTarget | null>(null);
+  const menu = target && "media" in target ? target : null;
+  const folderMenu = target && "folder" in target ? target : null;
   const [info, setInfo] = useState<MediaItem | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
@@ -39,13 +43,17 @@ export function useMediaActions({ media, scope, onOpen, onRefresh }: {
       const next = new Set([...current].filter((id) => visibleIds.has(id)));
       return next.size === current.size ? current : next;
     });
-    setMenu((current) => current && !visibleIds.has(current.media.id) ? null : current);
-  }, [media]);
+    setMenu((current) => {
+      if (!current) return null;
+      if ("media" in current) return visibleIds.has(current.media.id) ? current : null;
+      return current.current || folders?.some((folder) => folder.canonicalPath === current.folder.canonicalPath) ? current : null;
+    });
+  }, [media, folders]);
 
   const closeMenu = useCallback(() => {
-    menu?.trigger.focus({ preventScroll: true });
+    target?.trigger.focus({ preventScroll: true });
     setMenu(null);
-  }, [menu]);
+  }, [target]);
   const closeInfo = useCallback(() => setInfo(null), []);
   const closeError = useCallback(() => setError(null), []);
   const cancelDelete = useCallback(() => {
@@ -71,7 +79,7 @@ export function useMediaActions({ media, scope, onOpen, onRefresh }: {
     setDeleteError(null);
     setPendingDelete(items.filter((item) => item.available));
   };
-  const reveal = async (item: MediaItem) => {
+  const reveal = async (item: { canonicalPath: string }) => {
     try {
       await openContainingFolder(item.canonicalPath);
     } catch (failure) {
@@ -110,7 +118,7 @@ export function useMediaActions({ media, scope, onOpen, onRefresh }: {
   const menuDeleteTargets = menu && selectedMediaIds.has(menu.media.id) ? selected : menu ? [menu.media] : [];
 
   return {
-    menu, info, selectionMode, selected, pendingDelete, deleting, deleteError, error, notice,
+    menu, folderMenu, openFolderMenu: setMenu, info, selectionMode, selected, pendingDelete, deleting, deleteError, error, notice,
     closeMenu, closeInfo, closeError, cancelDelete, clearSelection, requestDelete, confirmDelete, reveal,
     showInfo: setInfo,
     open: onOpen,

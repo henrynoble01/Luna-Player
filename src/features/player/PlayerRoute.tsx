@@ -16,6 +16,7 @@ export interface PlayerRouteProps {
   onClose: () => void | Promise<void>;
   onSelectMedia: (media: PlayerMedia) => void;
   onMediaCompleted?: (mediaId: string) => void;
+  onSessionSaved?: () => void;
   completedMediaIds?: ReadonlySet<string>;
 }
 
@@ -29,6 +30,7 @@ export function PlayerRoute({
   onClose,
   onSelectMedia,
   onMediaCompleted,
+  onSessionSaved,
   completedMediaIds,
 }: PlayerRouteProps) {
   const location = useLocation();
@@ -91,6 +93,7 @@ export function PlayerRoute({
       onClose={onClose}
       onSelectMedia={onSelectMedia}
       onMediaCompleted={onMediaCompleted}
+      onSessionSaved={onSessionSaved}
       completedMediaIds={completedMediaIds}
     />
   );

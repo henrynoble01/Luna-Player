@@ -57,12 +57,16 @@ function entryPath(entry: DirectoryEntry): string {
 
 const recycleBinDirectory = /(?:^|[\\/])\$recycle\.bin(?:[\\/]|$)/i;
 
+export function isLibraryPathVisible(path: string, includeRecycleBin: boolean): boolean {
+  return includeRecycleBin || !recycleBinDirectory.test(path);
+}
+
 // A scan or cached catalog read can finish after the preference was switched off.
 export function visibleLibrarySnapshot(
   snapshot: DirectorySnapshot | null, includeRecycleBin: boolean,
 ): DirectorySnapshot | null {
   if (!snapshot || includeRecycleBin) return snapshot;
-  const entries = snapshot.entries.filter((entry) => !recycleBinDirectory.test(entryPath(entry)));
+  const entries = snapshot.entries.filter((entry) => isLibraryPathVisible(entryPath(entry), includeRecycleBin));
   if (entries.length === snapshot.entries.length) return snapshot;
   return { ...snapshot, entries, totalEntries: entries.length };
 }

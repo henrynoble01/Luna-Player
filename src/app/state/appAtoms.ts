@@ -1,6 +1,8 @@
 import { atom } from "jotai";
 
 import type { PlayerMedia } from "../../features/player/playerTypes";
+import { directFolderForMedia } from "../../features/library/mediaGrouping";
+import { isLibraryPathVisible } from "../../features/library/librarySelectors";
 import {
   getHistory,
   normalizeCommandError,
@@ -10,6 +12,7 @@ import type {
   AppSettings,
   CommandError,
   EqualizerGains,
+  HistoryItem,
   VideoUpscalePreset,
 } from "../../types";
 import { DEFAULT_SETTINGS } from "../appConstants";
@@ -24,6 +27,23 @@ export const themeAtom = atom((get) => get(settingsAtom).theme);
 export const selectedMediaAtom = atom<PlayerMedia | null>(null);
 export const queueAtom = atom<PlayerMedia[]>([]);
 export const completedMediaIdsAtom = atom<ReadonlySet<string>>(new Set<string>());
+const playbackHistoryAtom = atom<readonly HistoryItem[]>([]);
+const historyReadRevisionAtom = atom(0);
+const includeRecycleBinAtom = atom((get) => get(settingsAtom).includeRecycleBin);
+export const lastPlayedTargetsAtom = atom((get) => {
+  const includeRecycleBin = get(includeRecycleBinAtom);
+  const byFolder = new Map<string, HistoryItem>();
+  let latest: HistoryItem | undefined;
+  // getHistory returns newest first, including completed rewatches.
+  for (const item of get(playbackHistoryAtom)) {
+    const { media } = item;
+    if (media.mediaType !== "video" || !media.available || !isLibraryPathVisible(media.canonicalPath, includeRecycleBin)) continue;
+    latest ??= item;
+    const folder = directFolderForMedia(media.canonicalPath);
+    if (folder.path && !byFolder.has(folder.key)) byFolder.set(folder.key, item);
+  }
+  return { latest, byFolder };
+});
 export const refreshRevisionAtom = atom(0);
 
 export const commandErrorAtom = atom<CommandError | null>(null);
@@ -133,14 +153,18 @@ export const persistAudioCleanupAtom = atom(
   },
 );
 
-export const refreshCompletedMediaAtom = atom(null, async (_get, set) => {
+export const refreshPlaybackHistoryAtom = atom(null, async (get, set) => {
+  const revision = get(historyReadRevisionAtom) + 1;
+  set(historyReadRevisionAtom, revision);
   try {
     const history = await getHistory();
+    if (get(historyReadRevisionAtom) !== revision) return;
     set(completedMediaIdsAtom, new Set(
       history
         .filter((item) => item.playback.completed)
         .map((item) => item.media.id),
     ));
+    set(playbackHistoryAtom, history);
   } catch {
     // Playback and library rendering remain usable when history is unavailable.
   }

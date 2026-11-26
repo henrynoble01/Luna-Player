@@ -1,31 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckSquare, FolderOpen, Info, Play, Trash2 } from "lucide-react";
-import type { MediaMenuTarget } from "./MediaCard";
+import type { LucideIcon } from "lucide-react";
+import type { MenuAnchor } from "./contextMenuTrigger";
 
-interface MediaContextMenuProps {
-  target: MediaMenuTarget;
-  selected: boolean;
-  deleteCount: number;
+interface LibraryContextMenuProps {
+  target: MenuAnchor;
+  name: string;
+  items: { label: string; icon: LucideIcon; action: () => void; disabled?: boolean; danger?: boolean }[];
   onClose: () => void;
-  onPlay: () => void;
-  onSelect: () => void;
-  onReveal: () => void;
-  onInfo: () => void;
-  onDelete: () => void;
 }
 
-export function MediaContextMenu({
+export function LibraryContextMenu({
   target,
-  selected,
-  deleteCount,
+  name,
+  items,
   onClose,
-  onPlay,
-  onSelect,
-  onReveal,
-  onInfo,
-  onDelete,
-}: MediaContextMenuProps) {
+}: LibraryContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ x: target.x, y: target.y });
 
@@ -59,35 +49,11 @@ export function MediaContextMenu({
     };
   }, [target, onClose]);
 
-  const items = [
-    {
-      label: target.media.mediaType === "video" ? "Play" : "Open",
-      icon: Play,
-      action: onPlay,
-      disabled: !target.media.available,
-    },
-    {
-      label: selected ? "Deselect" : "Select",
-      icon: CheckSquare,
-      action: onSelect,
-    },
-    { label: "Show in folder", icon: FolderOpen, action: onReveal },
-    { label: "Info", icon: Info, action: onInfo },
-    {
-      label:
-        deleteCount > 1 ? `Delete ${deleteCount} selected files…` : "Delete…",
-      icon: Trash2,
-      action: onDelete,
-      disabled: !target.media.available,
-      danger: true,
-    },
-  ];
-
   return createPortal(
     <div
       ref={menuRef}
       role='menu'
-      aria-label={`Actions for ${target.media.fileName}`}
+      aria-label={`Actions for ${name}`}
       className='fixed z-50 w-60 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-luna-border-strong bg-luna-surface-raised p-1.5 text-sm text-luna-text shadow-2xl'
       style={{
         left: position.x,

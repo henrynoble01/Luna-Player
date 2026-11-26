@@ -71,6 +71,19 @@ export interface FolderItem {
   mediaCount?: number;
 }
 
+export interface FolderReference {
+  canonicalPath: string;
+  identity: string;
+}
+
+export interface FolderInfo {
+  canonicalPath: string;
+  modifiedAt: string | null;
+  files: number;
+  folders: number;
+  recycleReference: FolderReference | null;
+}
+
 export interface MediaEntry {
   kind: "media";
   media: MediaItem;

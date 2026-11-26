@@ -4,7 +4,7 @@ import {
   acceptSettingsAtom,
   bumpRefreshRevisionAtom,
   persistSettingsAtom,
-  refreshCompletedMediaAtom,
+  refreshPlaybackHistoryAtom,
   settingsAtom,
 } from "../app/state/appAtoms";
 import { useNavigationCommands } from "../app/useNavigationCommands";
@@ -17,7 +17,7 @@ export function SettingsPage() {
   const persistSettings = useSetAtom(persistSettingsAtom);
   const loadCatalog = useSetAtom(loadLibraryCatalogAtom);
   const bumpRefreshRevision = useSetAtom(bumpRefreshRevisionAtom);
-  const refreshCompletedMedia = useSetAtom(refreshCompletedMediaAtom);
+  const refreshPlaybackHistory = useSetAtom(refreshPlaybackHistoryAtom);
   const { navigateToRoute } = useNavigationCommands();
 
   return (
@@ -30,14 +30,14 @@ export function SettingsPage() {
         if (visibilityChanged) {
           void loadCatalog("refresh");
           bumpRefreshRevision();
-          void refreshCompletedMedia();
+          void refreshPlaybackHistory();
         }
       }}
       onThemeChange={(theme) => acceptSettings({ ...settings, theme })}
       onNavigate={navigateToRoute}
       onHistoryCleared={() => {
         bumpRefreshRevision();
-        void refreshCompletedMedia();
+        void refreshPlaybackHistory();
       }}
     />
   );

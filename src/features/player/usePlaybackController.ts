@@ -45,6 +45,7 @@ export interface UsePlaybackControllerOptions {
   subscribeToPlaybackError?: PlaybackErrorSubscriber;
   autoPlay?: boolean;
   saveDebounceMs?: number;
+  onSessionSaved?: () => void;
 }
 
 export interface PlaybackController extends PlaybackControllerState {
@@ -152,6 +153,7 @@ export function usePlaybackController({
   subscribeToPlaybackError,
   autoPlay = true,
   saveDebounceMs = DEFAULT_SAVE_DEBOUNCE_MS,
+  onSessionSaved,
 }: UsePlaybackControllerOptions): PlaybackController {
   const { store: audioStore, audio } = usePlaybackAudio(service);
   const initialState = createInitialState(media);
@@ -192,6 +194,7 @@ export function usePlaybackController({
     async (
       mediaSnapshot: PlayerMedia,
       stateSnapshot: ControllerSnapshot,
+      afterSave?: () => void,
     ) => {
       // A cancelled load (including Strict Mode's setup/cleanup cycle) has
       // no playback progress yet. Never overwrite history with its initial zero.
@@ -206,7 +209,7 @@ export function usePlaybackController({
       );
 
       try {
-        await service.savePlaybackState({
+        await runPlaybackCommand(() => service.savePlaybackState({
           media: mediaSnapshot,
           positionMs,
           durationMs,
@@ -224,13 +227,14 @@ export function usePlaybackController({
             : "closed",
           lastAudioTrack: stateSnapshot.lastAudioTrack,
           lastSubtitleTrack: stateSnapshot.lastSubtitleTrack,
-        });
+        }));
+        afterSave?.();
       } catch {
         // A persistence failure must not stop or interrupt playback. The next
         // scheduled save gets another opportunity to persist the position.
       }
     },
-    [service],
+    [runPlaybackCommand, service],
   );
 
   const clearSaveTimer = useCallback(() => {
@@ -773,7 +777,7 @@ export function usePlaybackController({
         const transition = Promise.allSettled([openOperationRef.current, volumeWriteRef.current, audioStore?.flush(), ...pendingCommandsRef.current])
           .catch(() => undefined)
           .then(async () => {
-            await savePlaybackStateNow(media, closingState);
+            await savePlaybackStateNow(media, closingState, onSessionSaved);
             if (opened) await service.playbackClose().catch(() => undefined);
           });
         playbackTransitions.set(service, transition);
@@ -787,6 +791,7 @@ export function usePlaybackController({
     handlePlaybackError,
     handlePlaybackEvent,
     media,
+    onSessionSaved,
     savePlaybackStateNow,
     scheduleSave,
     service,
@@ -809,12 +814,12 @@ export function usePlaybackController({
     const closingState = stateRef.current;
     pendingVolumeRef.current = null;
     const transition = Promise.allSettled([openOperationRef.current, volumeWriteRef.current, audioStore?.flush(), ...pendingCommandsRef.current]).then(async () => {
-      await savePlaybackStateNow(closingMedia, closingState);
+      await savePlaybackStateNow(closingMedia, closingState, onSessionSaved);
       await service.playbackClose().catch(() => undefined);
     });
     playbackTransitions.set(service, transition);
     await transition;
-  }, [audioStore, clearSaveTimer, savePlaybackStateNow, service]);
+  }, [audioStore, clearSaveTimer, onSessionSaved, savePlaybackStateNow, service]);
 
   const resize = useCallback(async (bounds: PlaybackSurfaceBounds) => {
     if (!service.playbackResize || bounds.width <= 0 || bounds.height <= 0) {

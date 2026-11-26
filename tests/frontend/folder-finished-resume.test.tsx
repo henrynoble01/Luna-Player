@@ -7,12 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
 import { FOLDER_VIDEOS_PATH, PLAYER_PATH, folderVideosRoute } from "../../src/app/navigationPaths";
-import { completedMediaIdsAtom, queueAtom, settingsAtom } from "../../src/app/state/appAtoms";
+import { completedMediaIdsAtom, lastPlayedTargetsAtom, queueAtom, refreshPlaybackHistoryAtom, settingsAtom } from "../../src/app/state/appAtoms";
 import { FolderVideosPage } from "../../src/routes/FolderVideosPage";
 import { PlayerPage } from "../../src/routes/PlayerPage";
 import * as api from "../../src/services/tauriApi";
 import * as events from "../../src/services/events";
-import type { MediaItem, PlaybackSnapshot, PlaybackState } from "../../src/types";
+import type { HistoryItem, MediaItem, PlaybackSnapshot, PlaybackState } from "../../src/types";
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ isFullscreen: async () => false }),
@@ -77,9 +77,16 @@ beforeEach(() => {
   });
   vi.mocked(api.savePreferences).mockResolvedValue(undefined);
   vi.mocked(api.readMediaMetadata).mockResolvedValue(finished);
-  vi.mocked(api.getResumeState).mockImplementation(async (id) => id === finished.id ? { ...saved } : null);
+  const other = { ...finished, id: "other-drive", canonicalPath: finished.canonicalPath.replace("C:", "D:") };
+  let history: HistoryItem[] = [
+    { media: other, playback: { ...saved, mediaId: other.id, positionMs: 2_000 } },
+    { media: finished, playback: { ...saved } },
+  ];
+  vi.mocked(api.getHistory).mockImplementation(async () => history);
+  vi.mocked(api.getResumeState).mockImplementation(async (id) => history.find((row) => row.media.id === id)?.playback ?? null);
   vi.mocked(api.savePlaybackState).mockImplementation(async (input) => {
-    saved = { ...saved, positionMs: input.positionMs, completed: input.completed };
+    saved = { ...saved, mediaId: input.media.id, positionMs: input.positionMs, completed: input.completed };
+    history = [{ media: input.media, playback: saved }, ...history.filter((row) => row.media.id !== input.media.id)];
   });
   vi.mocked(api.playbackOpen).mockImplementation(async (reference, positionMs = 0) => {
     snapshot = { ...snapshot, mediaId: reference.id, positionMs, status: "loading" };
@@ -103,7 +110,7 @@ afterEach(() => vi.unstubAllGlobals());
 it.each(["list", "grid"] as const)("resumes a finished video opened from the folder %s and preserves its marker on return", async (viewMode) => {
   const store = createStore();
   store.set(settingsAtom, { ...DEFAULT_SETTINGS, viewMode });
-  store.set(completedMediaIdsAtom, new Set([finished.id]));
+  await store.set(refreshPlaybackHistoryAtom);
   const router = createMemoryRouter([
     { path: FOLDER_VIDEOS_PATH, element: <FolderVideosPage /> },
     { path: PLAYER_PATH, element: <PlayerPage /> },
@@ -112,6 +119,8 @@ it.each(["list", "grid"] as const)("resumes a finished video opened from the fol
 
   const card = await screen.findByRole("button", { name: /^Episode 1\.mp4,/ });
   expect(card).toHaveClass("opacity-60");
+  expect(card).toHaveAccessibleDescription("Last played");
+  expect(screen.getByRole("button", { name: "Resume Episode 1.mp4 at 0:12" })).toBeInTheDocument();
   fireEvent.click(card);
   await waitFor(() => expect(screen.getByRole("region", { name: "Episode 1.mp4 playback surface" }))
     .toHaveAttribute("data-playback-status", "playing"));
@@ -132,7 +141,8 @@ it.each(["list", "grid"] as const)("resumes a finished video opened from the fol
   expect(returnedCard).toHaveClass("opacity-60");
   await waitFor(() => expect(saved).toMatchObject({ positionMs: 25_000, completed: true }));
 
-  fireEvent.click(returnedCard);
+  expect(returnedCard).toHaveTextContent("Last played");
+  fireEvent.click(await screen.findByRole("button", { name: "Resume Episode 1.mp4 at 0:25" }));
   await waitFor(() => expect(api.playbackOpen).toHaveBeenLastCalledWith(
     expect.objectContaining({ id: finished.id }), 25_000,
   ));
@@ -141,6 +151,16 @@ it.each(["list", "grid"] as const)("resumes a finished video opened from the fol
   expect(screen.getByRole("region", { name: "Resumed playback" })).toHaveTextContent("Resumed at 0:25");
   expect(store.get(completedMediaIdsAtom).has(finished.id)).toBe(true);
   expect(api.playbackOpen).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Play next video" }));
+  await waitFor(() => expect(screen.getByRole("region", { name: "Episode 2.mp4 playback surface" }))
+    .toHaveAttribute("data-playback-status", "playing"));
+  fireEvent.click(screen.getByRole("button", { name: "Back", exact: true }));
+  await screen.findByRole("button", { name: "Play Episode 2.mp4" });
+  expect(await screen.findByRole("button", { name: /^Episode 2\.mp4,/ })).toHaveAccessibleDescription("Last played");
+  expect(screen.getByRole("button", { name: /^Episode 1\.mp4,/ })).not.toHaveAccessibleDescription("Last played");
+  const restarted = createStore();
+  await restarted.set(refreshPlaybackHistoryAtom);
+  expect(restarted.get(lastPlayedTargetsAtom).latest?.media.id).toBe(next.id);
   await act(async () => view.unmount());
   router.dispose();
 });

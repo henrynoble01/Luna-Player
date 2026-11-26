@@ -19,6 +19,7 @@ export interface MediaListProps extends MediaCardInteractions {
   onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
   completedMediaIds?: ReadonlySet<string>;
+  lastPlayedMediaId?: string;
   selectedMediaIds?: ReadonlySet<string>;
   fillAvailableHeight?: boolean;
   initialScrollOffset?: number;
@@ -40,6 +41,7 @@ export function MediaList({
   onRequestThumbnail,
   getThumbnailState,
   completedMediaIds,
+  lastPlayedMediaId,
   selectedMediaIds,
   fillAvailableHeight = false,
   initialScrollOffset,
@@ -107,7 +109,8 @@ export function MediaList({
         className={scrollRootRef
           ? "min-h-56"
           : (fillAvailableHeight ? "min-h-0 flex-1" : "h-[min(70vh,50rem)] min-h-56") +
-            " overflow-auto rounded-2xl border border-luna-border bg-luna-surface p-2"}
+            " overflow-auto rounded-2xl border border-luna-border bg-luna-surface p-2" +
+            (lastPlayedMediaId ? " pb-20" : "")}
         ref={scrollRootRef ? undefined : localScrollRef}
         role="region"
       >
@@ -167,6 +170,7 @@ export function MediaList({
                     thumbnailState={getThumbnailState(item)}
                     completed={completedMediaIds?.has(item.id)}
                     selected={selectedMediaIds?.has(item.id)}
+                    lastPlayed={lastPlayedMediaId === item.id}
                     selectionMode={selectionMode}
                     onToggleSelection={onToggleSelection}
                     onContextMenu={onContextMenu}

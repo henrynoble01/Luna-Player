@@ -5,6 +5,7 @@
 //! command glue and tested as a pure filesystem service.
 
 mod formats;
+mod folder_actions;
 mod global_scan;
 mod identity;
 mod metadata;
@@ -17,6 +18,7 @@ mod scanner;
 mod watch;
 
 pub(crate) use global_scan::{probe_indexed_video, LibraryScanState};
+pub(crate) use folder_actions::{folder_info, recycle_folder};
 pub use metadata::{read_media_metadata_with_probe, FfprobeMediaProbe};
 pub use models::{DirectoryOptions, MediaItem};
 pub(crate) use paths::RecycleBinEntry;

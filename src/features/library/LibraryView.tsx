@@ -1,5 +1,6 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { useStore } from "jotai";
+import { useAtomValue, useStore } from "jotai";
+import { lastPlayedTargetsAtom } from "../../app/state/appAtoms";
 import { createPortal } from "react-dom";
 import { TopBarContentContext } from "../../components/layout/TopBarContentContext";
 import type {
@@ -18,14 +19,19 @@ import { LibraryLoadingState } from "./LibraryLoadingState";
 import { LibraryToolbar } from "./LibraryToolbar";
 import { MediaGrid } from "./MediaGrid";
 import { MediaList } from "./MediaList";
-import { groupMediaByDirectFolder } from "./mediaGrouping";
+import { directFolderForMedia, folderKey, groupMediaByDirectFolder } from "./mediaGrouping";
 import { sortDirectoryEntries } from "./librarySelectors";
-import { displayFolderName } from "./libraryFormatters";
-import type { LibraryRouteContext } from "./libraryTypes";
+import { displayFolderName, formatDuration } from "./libraryFormatters";
+import { LibraryIcon } from "./libraryIcons";
+import type { LibraryRouteContext, RecycledFolder } from "./libraryTypes";
 import { libraryScrollOffsetAtom, libraryVideoScrollOffsetAtom } from "./libraryState";
 import { useLibraryController } from "./useLibraryController";
 import { useMediaActions } from "./useMediaActions";
 import { MediaActions } from "./MediaActions";
+import { FolderActions } from "./FolderActions";
+import { buttonAnchor, contextMenuTrigger, type MenuAnchor } from "./contextMenuTrigger";
+import { IconButton } from "../../components/ui/IconButton";
+import { Ellipsis } from "lucide-react";
 
 export interface LibraryViewProps {
   /** Path returned by the composition layer; React treats it as opaque. */
@@ -34,6 +40,7 @@ export interface LibraryViewProps {
   onOpenMedia: (media: MediaItem, playableMedia: MediaItem[]) => void;
   /** Updates the app's current folder when a card or breadcrumb is opened. */
   onSelectFolder: (path: string) => void;
+  onFolderRecycled?: (folder: RecycledFolder) => void;
   /** Optional route context supplied by the app shell. */
   routeContext?: LibraryRouteContext;
   /** When true, Library renders the catalog indexed across all mounted drives. */
@@ -115,6 +122,7 @@ function LibraryContent({
   initialFolderPath = null,
   onOpenMedia,
   onSelectFolder,
+  onFolderRecycled,
   routeContext = "folders",
   globalLibrary = false,
   onChooseFolder,
@@ -143,6 +151,14 @@ function LibraryContent({
     settings,
     onSettingsChange,
   });
+
+  const { latest, byFolder } = useAtomValue(lastPlayedTargetsAtom);
+  const lastPlayedFolderKey = latest ? directFolderForMedia(latest.media.canonicalPath).key : undefined;
+  const folderTarget = controller.path ? byFolder.get(folderKey(controller.path)) : undefined;
+  const target = globalLibrary ? latest : folderTarget;
+  const playLabel = target && (target.playback.positionMs > 0
+    ? `Resume ${target.media.fileName} at ${formatDuration(target.playback.positionMs)}`
+    : `Play ${target.media.fileName}`);
 
   const folders = useMemo<FolderItem[]>(
     () => controller.visibleEntries.filter(isFolderEntry).map((entry) => entry),
@@ -205,6 +221,7 @@ function LibraryContent({
 
   const mediaActions = useMediaActions({
     media,
+    folders: globalLibrary ? videoFolders : folders,
     scope: controller.path,
     onOpen: handleOpenMedia,
     onRefresh: controller.retry,
@@ -238,8 +255,7 @@ function LibraryContent({
         controller.snapshot.breadcrumbs.length - 1
       ]?.name
     : null;
-  const folderName =
-  displayFolderName(lastBreadcrumbName) || displayFolderName(controller.path);
+  const folderName = displayFolderName(controller.path) || displayFolderName(lastBreadcrumbName);
   const pageTitle = globalLibrary ? "Library" : folderName || "Choose a folder";
   const showPageHeader = globalLibrary || routeContext !== "videos";
   const fillAvailableHeight = !globalLibrary && routeContext === "videos";
@@ -257,10 +273,21 @@ function LibraryContent({
     else countLabel = count + (count === 1 ? " entry" : " entries");
   }
 
-  const pageHeader = showPageHeader && (
-    <div className="flex items-baseline justify-between gap-4">
-      <h1 className="truncate text-xl font-semibold" title={pageTitle}>{pageTitle}</h1>
-      <span className="shrink-0 text-sm tabular-nums text-luna-muted" role="status">{countLabel}</span>
+  const openCurrentMenu = (anchor: MenuAnchor) => {
+    if (!controller.path) return;
+    mediaActions.openFolderMenu({ ...anchor, current: true,
+      folder: { kind: "folder", name: pageTitle, canonicalPath: controller.path, modifiedAt: null } });
+  };
+  const pageHeader = (
+    <div className="flex min-w-0 items-center gap-2">
+      <h1 className={showPageHeader ? "truncate text-xl font-semibold" : "truncate text-lg font-semibold tracking-[-0.02em]"} title={pageTitle}>{pageTitle}</h1>
+      {!globalLibrary && controller.path && <IconButton size="sm" label={`Folder actions for ${pageTitle}`}
+        {...contextMenuTrigger(openCurrentMenu)}
+        aria-expanded={Boolean(mediaActions.folderMenu?.current)}
+        onClick={(event) => openCurrentMenu(buttonAnchor(event.currentTarget))}>
+        <Ellipsis size={18} aria-hidden="true" />
+      </IconButton>}
+      {showPageHeader && <span className="ml-auto shrink-0 text-sm tabular-nums text-luna-muted" role="status">{countLabel}</span>}
     </div>
   );
 
@@ -273,14 +300,14 @@ function LibraryContent({
       <div
         className={
           globalLibrary
-            ? "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto [overflow-anchor:none]"
+            ? "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto [overflow-anchor:none]" + (target ? " pb-20" : "")
             : fillAvailableHeight
             ? "flex min-h-0 flex-1 flex-col gap-4"
-            : "flex flex-col gap-4"
+            : "flex flex-col gap-4" + (target ? " pb-20" : "")
         }
         ref={libraryScrollRef}
       >
-        {globalLibrary && topBarContent ? createPortal(pageHeader, topBarContent) : pageHeader}
+        {(globalLibrary || fillAvailableHeight) && topBarContent ? createPortal(pageHeader, topBarContent) : pageHeader}
 
         <LibraryToolbar
           globalLibrary={globalLibrary}
@@ -303,6 +330,12 @@ function LibraryContent({
 
         {!showPageHeader && filtering && <p className="text-sm text-luna-muted" role="status">{countLabel}</p>}
         <MediaActions actions={mediaActions} />
+        <FolderActions key={controller.path} menu={mediaActions.folderMenu} closeMenu={mediaActions.closeMenu}
+          open={globalLibrary ? handleOpenVideoFolder : handleOpenFolder} reveal={mediaActions.reveal}
+          onRecycled={(folder) => {
+            onFolderRecycled?.(folder);
+            if (!folder.wasOpen) controller.retry();
+          }} />
 
         <div className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-4" : "min-h-0 flex-1 space-y-4"}>
           {!globalLibrary && controller.status === "loading" && controller.snapshot ? (
@@ -346,9 +379,11 @@ function LibraryContent({
                   density={controller.density}
                   hideHeading
                   folders={videoFolders}
+                  lastPlayedFolderKey={lastPlayedFolderKey}
                   thumbnailSize={controller.thumbnailSize}
                   initialScrollOffset={initialScrollOffset}
                   onOpenFolder={handleOpenVideoFolder}
+                  onContextMenu={mediaActions.openFolderMenu}
                   scrollRootRef={libraryScrollRef}
                   viewMode={controller.viewMode}
                 />
@@ -358,8 +393,10 @@ function LibraryContent({
                     <FolderGrid
                       density={controller.density}
                       folders={folders}
+                      lastPlayedFolderKey={lastPlayedFolderKey}
                       thumbnailSize={controller.thumbnailSize}
                       onOpenFolder={handleOpenFolder}
+                      onContextMenu={mediaActions.openFolderMenu}
                       scrollRootRef={
                         globalLibrary ? libraryScrollRef : undefined
                       }
@@ -369,8 +406,10 @@ function LibraryContent({
                     <FolderGrid
                       density={controller.density}
                       folders={folders}
+                      lastPlayedFolderKey={lastPlayedFolderKey}
                       thumbnailSize={controller.thumbnailSize}
                       onOpenFolder={handleOpenFolder}
+                      onContextMenu={mediaActions.openFolderMenu}
                       scrollRootRef={
                         globalLibrary ? libraryScrollRef : undefined
                       }
@@ -380,6 +419,7 @@ function LibraryContent({
 
                   {controller.viewMode === "list" ? (
                     <MediaList
+                      lastPlayedMediaId={target?.media.id}
                       initialScrollOffset={allVideos ? initialScrollOffset : undefined}
                       showFolderContext={allVideos}
                       fillAvailableHeight={fillAvailableHeight}
@@ -396,6 +436,7 @@ function LibraryContent({
                     />
                   ) : (
                     <MediaGrid
+                      lastPlayedMediaId={target?.media.id}
                       initialScrollOffset={allVideos ? initialScrollOffset : undefined}
                       showFolderContext={allVideos}
                       fillAvailableHeight={fillAvailableHeight}
@@ -419,6 +460,20 @@ function LibraryContent({
           ) : null}
         </div>
       </div>
+      {target && (
+        <button
+          type="button"
+          aria-label={playLabel}
+          title={playLabel}
+          className="fixed bottom-5 right-5 z-20 grid size-14 place-items-center rounded-full bg-luna-accent text-luna-on-accent shadow-lg transition-colors hover:bg-luna-accent-strong focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-luna-accent sm:bottom-6 sm:right-8"
+          onClick={() => {
+            const queue = controller.playableMedia;
+            onOpenMedia(target.media, queue.some((item) => item.id === target.media.id) ? queue : [target.media]);
+          }}
+        >
+          <LibraryIcon name="play" size={24} fill="currentColor" />
+        </button>
+      )}
     </section>
   );
 }

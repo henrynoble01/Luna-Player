@@ -1,4 +1,5 @@
 import type { MediaItem } from "../../types";
+import { displayFolderName, formatDisplayPath } from "./libraryFormatters";
 
 export interface MediaGroup {
   key: string;
@@ -19,10 +20,19 @@ function parentPathFromMediaPath(mediaPath: string): string | null {
   if (separator < 0) return null;
 
   const parent = trimmed.slice(0, separator);
+  // Keep a drive root absolute when navigating to a video stored at its root.
+  if (/^[A-Za-z]:$/.test(formatDisplayPath(parent))) return trimmed.slice(0, separator + 1);
   if (parent.length > 0) return parent;
 
   // Keep a POSIX root recognizable instead of presenting an empty group name.
   return trimmed.startsWith("/") ? "/" : null;
+}
+
+export function folderKey(folderPath: string): string {
+  const path = formatDisplayPath(folderPath);
+  const windows = /^[A-Za-z]:/.test(path) || /^(?:\\\\|\/\/)/.test(path);
+  const normalized = windows ? path.replace(/\//g, "\\").toLowerCase() : path;
+  return normalized.replace(/[\\/]+$/, "") || "/";
 }
 
 export function directFolderForMedia(mediaPath: string): DirectFolder {
@@ -31,16 +41,7 @@ export function directFolderForMedia(mediaPath: string): DirectFolder {
     return { key: "__unknown-folder__", name: "Unknown folder", path: null };
   }
 
-  const trimmed = path.replace(/[\\/]+$/, "");
-  const separator = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  const name = separator >= 0 ? trimmed.slice(separator + 1) : trimmed;
-  const displayName = name || (trimmed.match(/^[A-Za-z]:$/) ? `${trimmed}\\` : trimmed);
-
-  // Windows paths are case-insensitive; canonical paths on other platforms
-  // retain their normal case semantics.
-  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-  const key = (isWindowsPath ? path.toLocaleLowerCase() : path).replace(/[\\/]+$/, "") || "/";
-  return { key, name: displayName || "/", path };
+  return { key: folderKey(path), name: displayFolderName(path), path };
 }
 
 /** Groups global-catalog media by the folder immediately containing each file. */

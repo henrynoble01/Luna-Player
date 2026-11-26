@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useSetAtom } from "jotai";
+import { refreshPlaybackHistoryAtom } from "../../app/state/appAtoms";
 
 import { onDirectoryInvalidated, onLibraryCatalogBatch, onLibraryScanProgress, onMetadataUpdated } from "../../services/events";
 import type { MediaItem } from "../../types";
@@ -9,6 +10,7 @@ import { applyLibraryVideosAtom, libraryCatalogAtom, libraryScanProgressAtom, lo
 /** Listen at the app level so the catalog also picks up changes while browsing a folder. */
 export function useLibraryCatalogUpdates(): void {
   const loadCatalog = useSetAtom(loadLibraryCatalogAtom);
+  const refreshHistory = useSetAtom(refreshPlaybackHistoryAtom);
   const setCatalog = useSetAtom(libraryCatalogAtom);
   const setScanProgress = useSetAtom(libraryScanProgressAtom);
   const applyVideos = useSetAtom(applyLibraryVideosAtom);
@@ -17,6 +19,7 @@ export function useLibraryCatalogUpdates(): void {
     let disposed = false;
     let batch: MediaItem[] = [];
     let batchTimer: ReturnType<typeof setTimeout> | undefined;
+    let historyTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       clearTimeout(batchTimer);
       batchTimer = undefined;
@@ -27,6 +30,9 @@ export function useLibraryCatalogUpdates(): void {
       if (!disposed) {
         flush();
         void loadCatalog("refresh");
+        // File changes can arrive in bursts. History also checks files on disk.
+        clearTimeout(historyTimer);
+        historyTimer = setTimeout(() => void refreshHistory(), 200);
       }
     };
 
@@ -56,10 +62,11 @@ export function useLibraryCatalogUpdates(): void {
     return () => {
       disposed = true;
       clearTimeout(batchTimer);
+      clearTimeout(historyTimer);
       window.removeEventListener("focus", refresh);
       for (const subscription of subscriptions) {
         void subscription.then((unsubscribe) => unsubscribe?.());
       }
     };
-  }, [applyVideos, loadCatalog, setCatalog, setScanProgress]);
+  }, [applyVideos, loadCatalog, refreshHistory, setCatalog, setScanProgress]);
 }

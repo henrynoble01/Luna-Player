@@ -183,6 +183,8 @@ pub fn run() {
             commands::library::start_library_scan,
             commands::library::read_media_metadata,
             commands::library::recycle_media,
+            commands::library::get_folder_info,
+            commands::library::recycle_folder,
             commands::library::watch_directory,
             commands::thumbnails::get_thumbnail,
             commands::media::get_resume_state,

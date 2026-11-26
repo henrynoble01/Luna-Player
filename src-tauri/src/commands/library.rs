@@ -11,9 +11,8 @@ use crate::database::DatabaseState;
 use crate::library::{self, DirectoryOptions, DirectoryWatchers, MediaItem};
 use crate::media_tools::MediaTools;
 
-// Changing the media-classification policy must force old directory snapshots
-// through the scanner instead of returning entries created by the old policy.
-const DIRECTORY_CACHE_SCHEMA_VERSION: u32 = 2;
+// Rebuild older snapshots to retain the directory entry path for folder actions.
+const DIRECTORY_CACHE_SCHEMA_VERSION: u32 = 3;
 
 /// Enumerate one directory without recursively traversing it. The filesystem
 /// work is moved to Tauri's blocking pool; `AppHandle` is only used to forward
@@ -316,6 +315,37 @@ pub async fn read_media_metadata(
 
 fn emit_metadata_updated(app: &AppHandle, payload: MetadataUpdatedEvent) {
     let _ = app.emit("metadata_updated", payload);
+}
+
+#[tauri::command]
+pub async fn get_folder_info(path: String) -> Result<crate::contracts::FolderInfo, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || library::folder_info(&path))
+        .await
+        .map_err(|error| CommandError::new(CommandErrorCode::Internal, error.to_string()))?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn recycle_folder(
+    app: AppHandle,
+    folder_reference: crate::contracts::FolderReference,
+) -> Result<Option<String>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        library::recycle_folder(&folder_reference)?;
+        let parent = Path::new(&folder_reference.canonical_path).parent();
+        if let Some(parent) = parent {
+            let _ = app.emit(
+                "directory_invalidated",
+                crate::contracts::DirectoryInvalidatedEvent {
+                    path: parent.to_string_lossy().into_owned(),
+                },
+            );
+        }
+        Ok(parent
+            .filter(|path| path.read_dir().is_ok())
+            .map(|path| path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| CommandError::new(CommandErrorCode::Internal, error.to_string()))?
 }
 
 #[tauri::command(rename_all = "camelCase")]

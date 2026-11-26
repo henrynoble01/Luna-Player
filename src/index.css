@@ -165,6 +165,10 @@ textarea,
   color: var(--luna-on-accent);
 }
 
+button[data-last-played] {
+  border-inline-start: 3px solid var(--luna-accent);
+}
+
 * {
   border-color: var(--luna-border);
 }

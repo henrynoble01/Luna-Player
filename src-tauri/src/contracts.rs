@@ -165,6 +165,23 @@ pub struct FolderItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FolderReference {
+    pub canonical_path: String,
+    pub identity: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderInfo {
+    pub canonical_path: String,
+    pub modified_at: Option<String>,
+    pub files: u64,
+    pub folders: u64,
+    pub recycle_reference: Option<FolderReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaEntry {
     pub kind: DirectoryEntryKind,
     pub media: MediaItem,

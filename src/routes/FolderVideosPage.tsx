@@ -21,6 +21,7 @@ export function FolderVideosPage() {
   const persistSettingsPatch = useSetAtom(persistSettingsPatchAtom);
   const {
     openMedia,
+    handleFolderRecycled,
     selectFolder,
     chooseAndOpenFolder,
   } = useNavigationCommands();
@@ -39,6 +40,7 @@ export function FolderVideosPage() {
       onSettingsChange={persistSettingsPatch}
       onOpenMedia={openMedia}
       onSelectFolder={openFolder}
+      onFolderRecycled={handleFolderRecycled}
       onChooseFolder={() => void chooseAndOpenFolder("folderVideos")}
       completedMediaIds={completedMediaIds}
     />

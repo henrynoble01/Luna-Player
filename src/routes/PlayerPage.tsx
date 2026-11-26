@@ -4,6 +4,7 @@ import {
   completedMediaIdsAtom,
   handleMediaCompletedAtom,
   queueAtom,
+  refreshPlaybackHistoryAtom,
   selectedMediaAtom,
 } from "../app/state/appAtoms";
 import { useNavigationCommands } from "../app/useNavigationCommands";
@@ -19,6 +20,7 @@ export function PlayerPage() {
   const queue = useAtomValue(queueAtom);
   const completedMediaIds = useAtomValue(completedMediaIdsAtom);
   const handleMediaCompleted = useSetAtom(handleMediaCompletedAtom);
+  const refreshPlaybackHistory = useSetAtom(refreshPlaybackHistoryAtom);
   const {
     handleDirectMediaLoaded,
     closePlayer,
@@ -36,6 +38,7 @@ export function PlayerPage() {
       onClose={closePlayer}
       onSelectMedia={selectPlayerMedia}
       onMediaCompleted={handleMediaCompleted}
+      onSessionSaved={refreshPlaybackHistory}
       completedMediaIds={completedMediaIds}
     />
   );

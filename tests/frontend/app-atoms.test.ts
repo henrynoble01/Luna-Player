@@ -14,7 +14,7 @@ import {
   persistSettingsAtom,
   persistSettingsPatchAtom,
   queueAtom,
-  refreshCompletedMediaAtom,
+  refreshPlaybackHistoryAtom,
   refreshRevisionAtom,
   selectedMediaAtom,
   settingsAtom,
@@ -115,7 +115,7 @@ describe("application atoms", () => {
     savePreferencesMock.mockRejectedValue(new Error("write failed"));
 
     const store = createStore();
-    await store.set(refreshCompletedMediaAtom);
+    await store.set(refreshPlaybackHistoryAtom);
     expect(store.get(completedMediaIdsAtom)).toEqual(new Set(["completed"]));
 
     await store.set(persistSettingsPatchAtom, { theme: "dark" });

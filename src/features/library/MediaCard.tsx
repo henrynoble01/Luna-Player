@@ -8,15 +8,14 @@ import {
   formatDisplayPath,
 } from "./libraryFormatters";
 import { LibraryIcon } from "./libraryIcons";
+import { LibraryItemTitle } from "./LibraryItemTitle";
 import type { ThumbnailState } from "./libraryTypes";
 import { Check } from "lucide-react";
 import { directFolderForMedia } from "./mediaGrouping";
+import { contextMenuTrigger, type MenuAnchor } from "./contextMenuTrigger";
 
-export interface MediaMenuTarget {
+export interface MediaMenuTarget extends MenuAnchor {
   media: MediaItem;
-  x: number;
-  y: number;
-  trigger: HTMLButtonElement;
 }
 
 export interface MediaCardInteractions {
@@ -41,6 +40,7 @@ export interface MediaCardProps extends MediaCardInteractions {
   resume?: MediaResumeState | null;
   completed?: boolean;
   selected?: boolean;
+  lastPlayed?: boolean;
   showFolderContext?: boolean;
 }
 
@@ -95,6 +95,7 @@ export function MediaCard({
   resume = null,
   completed = false,
   selected = false,
+  lastPlayed = false,
   showFolderContext = false,
   selectionMode = false,
   onToggleSelection,
@@ -106,27 +107,13 @@ export function MediaCard({
   const folderContext = folderPath ? <span className="block truncate text-xs text-luna-muted" title={folderPath}>{folderPath}</span> : null;
   const isCompletedVideo = completed && media.mediaType === "video";
   const interactionProps = {
+    "aria-description": lastPlayed ? "Last played" : undefined,
+    "data-last-played": lastPlayed || undefined,
     "aria-pressed": selectionMode ? selected : undefined,
-    "aria-haspopup": onContextMenu ? "menu" as const : undefined,
+    ...contextMenuTrigger(onContextMenu && ((anchor) => onContextMenu({ media, ...anchor }))),
     onClick: () => {
       if (selectionMode) onToggleSelection?.(media);
       else if (media.available) onOpen(media);
-    },
-    onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => {
-      if (!onContextMenu) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const trigger = event.currentTarget;
-      trigger.focus();
-      const bounds = trigger.getBoundingClientRect();
-      onContextMenu({ media, trigger, x: event.clientX || bounds.left + 12, y: event.clientY || bounds.top + 12 });
-    },
-    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (!onContextMenu || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
-      event.preventDefault();
-      const trigger = event.currentTarget;
-      const bounds = trigger.getBoundingClientRect();
-      onContextMenu({ media, trigger, x: bounds.left + 12, y: bounds.top + 12 });
     },
   };
   const selectionIndicator = selectionMode ? (
@@ -235,7 +222,7 @@ export function MediaCard({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-luna-text">
-            <FileName name={media.fileName} />
+            <LibraryItemTitle lastPlayed={lastPlayed}><FileName name={media.fileName} /></LibraryItemTitle>
           </span>
           {folderContext}
           <span className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-luna-muted">
@@ -316,7 +303,7 @@ export function MediaCard({
       </span>
       <span className="w-full min-w-0 space-y-2 p-3">
         <span className="block truncate text-sm font-semibold text-luna-text">
-          <FileName name={media.fileName} />
+          <LibraryItemTitle lastPlayed={lastPlayed}><FileName name={media.fileName} /></LibraryItemTitle>
         </span>
         {folderContext}
         <span className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-luna-muted">
