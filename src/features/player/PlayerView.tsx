@@ -43,6 +43,7 @@ import { usePlayerVolumeWheel } from "./usePlayerVolumeWheel";
 import "./player.css";
 
 const SKIP_FEEDBACK_MS = 650;
+const SIZING_FEEDBACK_MS = 900;
 
 export interface PlayerViewProps {
   media: PlayerMedia;
@@ -100,6 +101,7 @@ export function PlayerView({
   const sizingModeRef = useRef(sizingMode);
   sizingModeRef.current = sizingMode;
   const [sizingPending, setSizingPending] = useState(false);
+  const [sizingFeedback, setSizingFeedback] = useState<{ mediaId: string; mode: VideoSizingMode } | null>(null);
   const sizingBusy = useRef(false);
   const [playerNotice, setPlayerNotice] = useState<string | null>(null);
   const [skipFeedback, setSkipFeedback] = useState<{ mediaId: string; seconds: number; revision: number } | null>(null);
@@ -132,6 +134,11 @@ export function PlayerView({
 
   const sizingReady = controller.mediaId === media.id && !["idle", "loading", "error", "closed"].includes(controller.status);
   const browserVideoSource = controller.mediaSource ?? fallbackSource;
+  useEffect(() => {
+    if (!sizingFeedback) return;
+    const timer = window.setTimeout(() => setSizingFeedback(null), SIZING_FEEDBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [sizingFeedback]);
   useEffect(() => {
     if (!skipFeedback) return;
     if (!skipAnimation || skipFeedback.mediaId !== media.id) {
@@ -169,11 +176,13 @@ export function PlayerView({
     const next = VIDEO_SIZING_MODES[(VIDEO_SIZING_MODES.indexOf(sizingMode) + 1) % VIDEO_SIZING_MODES.length];
     sizingBusy.current = true; setSizingPending(true);
     try {
-      await playbackService.playbackSetVideoSizing?.(next);
+      const animate = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      await playbackService.playbackSetVideoSizing?.(next, browserVideoSource ? undefined : animate);
       setSizingMode(next); setPlayerNotice(null);
+      if (activeMediaId.current === media.id) setSizingFeedback({ mediaId: media.id, mode: next });
     } catch { setPlayerNotice("The video sizing mode could not be changed."); }
     finally { sizingBusy.current = false; setSizingPending(false); }
-  }, [playbackService, sizingMode]);
+  }, [browserVideoSource, media.id, playbackService, sizingMode]);
 
   const queueItems = useMemo(
     () => sortPlayerQueue(
@@ -427,6 +436,7 @@ export function PlayerView({
             error={controller.error}
             skipFeedback={skipAnimation && skipFeedback?.mediaId === media.id ? skipFeedback : null}
             sizingMode={sizingMode}
+            sizingFeedback={sizingFeedback?.mediaId === media.id ? sizingFeedback.mode : undefined}
             fallbackSource={browserVideoSource}
             isFullscreen={isFullscreen}
             onFullscreenVideoClick={chrome.handleVideoPress}

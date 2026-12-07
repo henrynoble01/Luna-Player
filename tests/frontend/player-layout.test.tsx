@@ -85,7 +85,7 @@ function surface() {
 it("groups the header tools and places playback, navigation, and options below the seek bar", async () => {
   const { service } = renderPlayer(undefined, 12_000);
   await surface().findByRole("button", { name: "Pause video" });
-  const headerActions = screen.getByRole("button", { name: "Audio tracks" }).parentElement!.parentElement!;
+  const headerActions = screen.getByRole("button", { name: "Audio tracks" }).closest<HTMLElement>(".lp-player-header-actions")!;
   expect(within(headerActions).getByRole("button", { name: "Equalizer" })).toBeInTheDocument();
   expect(within(headerActions).getByRole("button", { name: "Video upscaling" })).toBeInTheDocument();
 
@@ -371,24 +371,34 @@ it("toggles fullscreen with F11 from a focused control", async () => {
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it("cycles sizing directly and retains the current mode when the engine rejects a change", async () => {
-  const { service } = renderPlayer();
-  await surface().findByRole("button", { name: "Pause video" });
+it.each([
+  { renderer: "native", fallbackSource: undefined },
+  { renderer: "browser", fallbackSource: "http://luna-media.localhost/test" },
+])("shows each sizing mode in the $renderer player and clears the feedback", async ({ fallbackSource }) => {
+  const { service } = renderPlayer(fallbackSource);
+  const viewport = screen.getByRole("region", { name: `${media.fileName} playback surface` });
+  await waitFor(() => expect(viewport).toHaveAttribute("data-playback-status", "playing"));
   await waitFor(() => expect(service.playbackSetVideoSizing).toHaveBeenCalledWith("fit"));
-  for (const [current, next, value] of [
-    ["Fit to screen", "Fill / crop", "fill"],
-    ["Fill / crop", "Stretch", "stretch"],
-    ["Stretch", "Fit to screen", "fit"],
+  expect(surface().queryByText("Fit", { exact: true })).not.toBeInTheDocument();
+  for (const [current, next, value, label] of [
+    ["Fit to screen", "Fill / crop", "fill", "Fill"],
+    ["Fill / crop", "Stretch", "stretch", "Stretch"],
+    ["Stretch", "Fit to screen", "fit", "Fit"],
   ]) {
     fireEvent.click(screen.getByRole("button", { name: `Video size: ${current}` }));
     await screen.findByRole("button", { name: `Video size: ${next}` });
-    expect(service.playbackSetVideoSizing).toHaveBeenLastCalledWith(value);
+    expect(service.playbackSetVideoSizing).toHaveBeenLastCalledWith(value, fallbackSource ? undefined : true);
+    const feedback = surface().getByText(label, { exact: true }).parentElement;
+    expect(feedback).toHaveClass(fallbackSource ? "lp-player-sizing-feedback" : "sr-only");
+    expect(feedback).not.toHaveAttribute("data-player-overlay");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   }
+  await waitFor(() => expect(surface().queryByText("Fit", { exact: true })).not.toBeInTheDocument(), { timeout: 1600 });
   vi.mocked(service.playbackSetVideoSizing!).mockRejectedValueOnce(new Error("Unavailable"));
   fireEvent.click(screen.getByRole("button", { name: "Video size: Fit to screen" }));
   expect(await screen.findByRole("status")).toHaveTextContent("could not be changed");
   expect(screen.getByRole("button", { name: "Video size: Fit to screen" })).toBeInTheDocument();
+  expect(surface().queryByText("Fill", { exact: true })).not.toBeInTheDocument();
 });
 
 it("uses the first Escape to dismiss volume and the next to exit fullscreen", async () => {

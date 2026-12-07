@@ -23,17 +23,39 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-const SKIP_OVERLAY_ID: &str = "1";
+const FEEDBACK_OVERLAY_ID: &str = "1";
 #[cfg(windows)]
 const SKIP_DURATION: Duration = Duration::from_millis(650);
 #[cfg(windows)]
-const SKIP_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const SIZING_FEEDBACK_DURATION: Duration = Duration::from_millis(900);
+#[cfg(windows)]
+const FEEDBACK_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 #[cfg(windows)]
-struct SkipOverlay {
-    feedback: PlaybackSkipFeedback,
+#[derive(Clone, Copy)]
+enum FeedbackLabel {
+    Skip(i16),
+    Sizing(VideoSizingMode),
+}
+
+#[cfg(windows)]
+struct FeedbackOverlay {
+    label: FeedbackLabel,
+    animate: bool,
     started_at: Instant,
     drawn_at: Option<Instant>,
+}
+
+#[cfg(windows)]
+impl FeedbackOverlay {
+    fn new(label: FeedbackLabel, animate: bool) -> Self {
+        Self {
+            label,
+            animate,
+            started_at: Instant::now(),
+            drawn_at: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -86,7 +108,7 @@ pub struct MpvBackend {
     subtitle_transition: Option<subtitles::PositionTransition>,
     subtitle_frame_at: Option<Instant>,
     #[cfg(windows)]
-    skip_overlay: Option<SkipOverlay>,
+    feedback_overlay: Option<FeedbackOverlay>,
     external_subtitles: HashMap<PathBuf, SubtitleFile>,
     logger: Option<crate::diagnostics::DiagnosticLogger>,
     open_started: Option<Instant>,
@@ -136,7 +158,7 @@ impl MpvBackend {
             subtitle_transition: None,
             subtitle_frame_at: None,
             #[cfg(windows)]
-            skip_overlay: None,
+            feedback_overlay: None,
             external_subtitles: HashMap::new(),
             logger: None,
             open_started: None,
@@ -509,7 +531,11 @@ impl PlaybackEngine for MpvBackend {
         Ok(())
     }
 
-    fn set_video_sizing(&mut self, mode: VideoSizingMode) -> Result<(), PlaybackError> {
+    fn set_video_sizing(
+        &mut self,
+        mode: VideoSizingMode,
+        animate_feedback: Option<bool>,
+    ) -> Result<(), PlaybackError> {
         self.require_media()?;
         #[cfg(windows)]
         {
@@ -533,6 +559,10 @@ impl PlaybackEngine for MpvBackend {
             )?;
             self.upscale_reconfigured_pending = true;
             self.evaluate_upscale(false);
+            if let Some(animate) = animate_feedback {
+                self.feedback_overlay =
+                    Some(FeedbackOverlay::new(FeedbackLabel::Sizing(mode), animate));
+            }
         }
         Ok(())
     }
@@ -813,26 +843,25 @@ impl PlaybackEngine for MpvBackend {
         if feedback.seconds == 0 || feedback.seconds.unsigned_abs() > 600 {
             return;
         }
-        self.skip_overlay = Some(SkipOverlay {
-            feedback,
-            started_at: Instant::now(),
-            drawn_at: None,
-        });
+        self.feedback_overlay = Some(FeedbackOverlay::new(
+            FeedbackLabel::Skip(feedback.seconds),
+            feedback.animate,
+        ));
     }
 
     #[cfg(windows)]
-    fn update_skip_feedback(&mut self) {
-        self.advance_skip_feedback(Instant::now());
+    fn update_playback_feedback(&mut self) {
+        self.advance_playback_feedback(Instant::now());
     }
 
     fn poll_interval(&self) -> Duration {
         #[cfg(windows)]
         if self
-            .skip_overlay
+            .feedback_overlay
             .as_ref()
-            .is_some_and(|overlay| overlay.feedback.animate)
+            .is_some_and(|overlay| overlay.animate)
         {
-            return SKIP_FRAME_INTERVAL;
+            return FEEDBACK_FRAME_INTERVAL;
         }
         if self.subtitle_transition.is_some() {
             subtitles::POSITION_FRAME_INTERVAL
@@ -1010,7 +1039,7 @@ impl PlaybackEngine for MpvBackend {
         self.subtitle_transition = None;
         self.subtitle_frame_at = None;
         #[cfg(windows)]
-        self.clear_skip_feedback();
+        self.clear_playback_feedback();
         #[cfg(windows)]
         if self.snapshot.media_id.is_some() {
             let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
@@ -1067,7 +1096,7 @@ impl PlaybackEngine for MpvBackend {
         self.subtitle_transition = None;
         self.subtitle_frame_at = None;
         #[cfg(windows)]
-        self.skip_overlay.take();
+        self.feedback_overlay.take();
         #[cfg(windows)]
         if let (Some(runtime), Some(handle)) = (self.runtime.take(), self.handle.take()) {
             runtime.terminate(handle);
@@ -1095,17 +1124,21 @@ impl PlaybackEngine for MpvBackend {
 
 #[cfg(windows)]
 impl MpvBackend {
-    fn advance_skip_feedback(&mut self, now: Instant) {
-        let Some(overlay) = self.skip_overlay.as_mut() else {
+    fn advance_playback_feedback(&mut self, now: Instant) {
+        let Some(overlay) = self.feedback_overlay.as_mut() else {
             return;
         };
         let elapsed = now.saturating_duration_since(overlay.started_at);
-        if elapsed >= SKIP_DURATION {
-            self.clear_skip_feedback();
+        let duration = match overlay.label {
+            FeedbackLabel::Skip(_) => SKIP_DURATION,
+            FeedbackLabel::Sizing(_) => SIZING_FEEDBACK_DURATION,
+        };
+        if elapsed >= duration {
+            self.clear_playback_feedback();
             return;
         }
         if overlay.drawn_at.is_some_and(|drawn_at| {
-            !overlay.feedback.animate || now.saturating_duration_since(drawn_at) < SKIP_FRAME_INTERVAL
+            !overlay.animate || now.saturating_duration_since(drawn_at) < FEEDBACK_FRAME_INTERVAL
         }) {
             return;
         }
@@ -1117,29 +1150,42 @@ impl MpvBackend {
             return;
         }
         overlay.drawn_at = Some(now);
-        let text = skip_overlay_text(overlay.feedback, elapsed, width, height);
+        let text = match overlay.label {
+            FeedbackLabel::Skip(seconds) => skip_overlay_text(
+                PlaybackSkipFeedback {
+                    seconds,
+                    animate: overlay.animate,
+                },
+                elapsed,
+                width,
+                height,
+            ),
+            FeedbackLabel::Sizing(mode) => {
+                sizing_overlay_text(mode, overlay.animate, elapsed, width, height)
+            }
+        };
         if let Err(error) = runtime.run_command(
             handle,
             &[
                 "osd-overlay",
-                SKIP_OVERLAY_ID,
+                FEEDBACK_OVERLAY_ID,
                 "ass-events",
                 &text,
                 &width.to_string(),
                 &height.to_string(),
             ],
         ) {
-            self.clear_skip_feedback();
+            self.clear_playback_feedback();
             if let Some(logger) = &self.logger {
-                logger.record("playback.skip_feedback", &error);
+                logger.record("playback.feedback", &error);
             }
         }
     }
 
-    fn clear_skip_feedback(&mut self) {
-        if self.skip_overlay.take().is_some() {
+    fn clear_playback_feedback(&mut self) {
+        if self.feedback_overlay.take().is_some() {
             if let (Some(runtime), Some(handle)) = (&self.runtime, self.handle) {
-                let _ = runtime.run_command(handle, &["osd-overlay", SKIP_OVERLAY_ID, "none", ""]);
+                let _ = runtime.run_command(handle, &["osd-overlay", FEEDBACK_OVERLAY_ID, "none", ""]);
             }
         }
     }
@@ -1634,6 +1680,38 @@ fn skip_overlay_text(
 }
 
 #[cfg(windows)]
+fn sizing_overlay_text(
+    mode: VideoSizingMode,
+    animate: bool,
+    elapsed: Duration,
+    width: u32,
+    height: u32,
+) -> String {
+    let label = match mode {
+        VideoSizingMode::Fit => "Fit",
+        VideoSizingMode::Fill => "Fill",
+        VideoSizingMode::Stretch => "Stretch",
+    };
+    let (alpha, scale) = if animate {
+        let progress =
+            (elapsed.as_secs_f64() / SIZING_FEEDBACK_DURATION.as_secs_f64()).clamp(0.0, 1.0);
+        let fade_in = 1.0 - (1.0 - (progress / 0.18).min(1.0)).powi(3);
+        let fade_out = ((1.0 - progress) / 0.28).min(1.0);
+        (
+            ((1.0 - fade_in.min(fade_out)) * 255.0).round() as u8,
+            92.0 + 8.0 * fade_in,
+        )
+    } else {
+        (0, 100.0)
+    };
+    let x = f64::from(width) / 2.0;
+    let y = f64::from(height) / 2.0;
+    format!(
+        r"{{\an5\pos({x:.2},{y:.2})\fnSegoe UI\fs28\b1\bord1.8\shad0\1c&HFFFFFF&\3c&H000000&\alpha&H{alpha:02X}&\fscx{scale:.2}\fscy{scale:.2}}}{label}"
+    )
+}
+
+#[cfg(windows)]
 const MPV_FORMAT_FLAG: i32 = 3;
 #[cfg(windows)]
 const MPV_FORMAT_DOUBLE: i32 = 5;
@@ -1955,6 +2033,25 @@ mod startup_tests {
         assert!(reduced_motion.contains(r"\an6\pos(696.00,240.00)"));
         assert!(reduced_motion.contains(r"\alpha&H00&"));
         assert!(reduced_motion.ends_with(r"+10\h›"));
+    }
+
+    #[test]
+    fn sizing_overlay_centers_each_mode_and_respects_reduced_motion() {
+        for (mode, label) in [
+            (VideoSizingMode::Fit, "Fit"),
+            (VideoSizingMode::Fill, "Fill"),
+            (VideoSizingMode::Stretch, "Stretch"),
+        ] {
+            let render = |animate, millis| {
+                sizing_overlay_text(mode, animate, Duration::from_millis(millis), 800, 480)
+            };
+            assert!(render(true, 0).contains(r"\an5\pos(400.00,240.00)"));
+            assert!(render(true, 0).contains(r"\alpha&HFF&\fscx92.00\fscy92.00"));
+            assert!(render(true, 400).contains(r"\alpha&H00&\fscx100.00\fscy100.00"));
+            assert!(render(true, 900).contains(r"\alpha&HFF&"));
+            assert!(render(false, 0).contains(r"\alpha&H00&\fscx100.00\fscy100.00"));
+            assert!(render(false, 0).ends_with(label));
+        }
     }
 
     #[test]

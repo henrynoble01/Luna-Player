@@ -78,7 +78,7 @@ export function AppShell({
     <PlayerChromeContext.Provider value={chrome}>
     <PlayerSidebarContext.Provider value={playerSidebar}>
       <div ref={rootRef} style={{ "--player-sidebar-width": sidebarCollapsed ? "64px" : "288px" } as CSSProperties}
-        className={cn("flex h-screen min-h-150 min-w-0 bg-luna-canvas text-luna-text", playerMode && "lp-player-shell", fullscreen && "lp-shell-fullscreen", controlsHidden && "lp-shell-controls-hidden", className)}>
+        className={cn("flex h-screen min-h-150 min-w-0 bg-transparent text-luna-text", playerMode && "lp-player-shell", fullscreen && "lp-shell-fullscreen", controlsHidden && "lp-shell-controls-hidden", className)}>
         <Sidebar
           playerMode={playerMode}
           playerQueueRef={setPlayerSidebar}
@@ -99,7 +99,7 @@ export function AppShell({
             onBack={onBack}
             backLabel={backLabel}
           />}
-          <main className={cn("min-h-0 flex-1 overflow-y-auto", playerMode ? "bg-black" : "bg-luna-canvas")}>
+          <main className={cn("min-h-0 flex-1 overflow-y-auto", playerMode ? "bg-black" : "bg-transparent")}>
             <ContentFrame width="full" flush className={cn(playerMode ? "h-full" : null, contentClassName)}>
               {children}
             </ContentFrame>

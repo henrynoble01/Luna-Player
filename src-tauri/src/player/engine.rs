@@ -71,7 +71,7 @@ pub trait PlaybackEngine: Send {
     fn pause(&mut self) -> Result<(), PlaybackError>;
     fn seek(&mut self, position_ms: u64) -> Result<(), PlaybackError>;
     fn show_skip_feedback(&mut self, _feedback: PlaybackSkipFeedback) {}
-    fn update_skip_feedback(&mut self) {}
+    fn update_playback_feedback(&mut self) {}
     fn set_volume(&mut self, value: f32) -> Result<(), PlaybackError>;
     fn set_speed(&mut self, value: f32) -> Result<(), PlaybackError>;
     fn set_equalizer(&mut self, _gains: [f32; 5]) -> Result<(), PlaybackError> {
@@ -89,7 +89,11 @@ pub trait PlaybackEngine: Send {
         ))
     }
     /// The HTML compatibility renderer applies the same mode in CSS.
-    fn set_video_sizing(&mut self, _mode: VideoSizingMode) -> Result<(), PlaybackError> {
+    fn set_video_sizing(
+        &mut self,
+        _mode: VideoSizingMode,
+        _animate_feedback: Option<bool>,
+    ) -> Result<(), PlaybackError> {
         Ok(())
     }
     fn select_audio_track(&mut self, id: Option<i32>) -> Result<(), PlaybackError>;
@@ -190,6 +194,7 @@ enum WorkerCommand {
     },
     SetVideoSizing {
         mode: VideoSizingMode,
+        animate_feedback: Option<bool>,
         response: PlaybackResponse,
     },
     SetEqualizer {
@@ -657,8 +662,13 @@ impl PlaybackManager {
     pub fn set_video_sizing(
         &self,
         mode: VideoSizingMode,
+        animate_feedback: Option<bool>,
     ) -> Result<PlaybackSnapshot, PlaybackError> {
-        self.request(|response| WorkerCommand::SetVideoSizing { mode, response })
+        self.request(|response| WorkerCommand::SetVideoSizing {
+            mode,
+            animate_feedback,
+            response,
+        })
     }
 
     pub fn set_presentation(&self, presentation: SurfacePresentation) -> Result<(), PlaybackError> {
@@ -961,7 +971,7 @@ fn run_worker(
         // Tick even during command bursts, without blocking or flooding UI IPC.
         if let Some(engine) = engine.as_mut() {
             engine.update_subtitle_animation();
-            engine.update_skip_feedback();
+            engine.update_playback_feedback();
         }
         let interval = engine
             .as_ref()
@@ -1053,9 +1063,13 @@ fn run_worker(
                         engine.set_speed(value)
                     })
                 }
-                WorkerCommand::SetVideoSizing { mode, response } => {
+                WorkerCommand::SetVideoSizing {
+                    mode,
+                    animate_feedback,
+                    response,
+                } => {
                     execute_engine_command(&mut engine, &shared, response, None, move |engine| {
-                        engine.set_video_sizing(mode)
+                        engine.set_video_sizing(mode, animate_feedback)
                     })
                 }
                 WorkerCommand::SetEqualizer { gains, response } => {

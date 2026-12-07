@@ -273,8 +273,9 @@ pub fn playback_set_fullscreen(
 pub fn playback_set_video_sizing(
     playback: State<'_, PlaybackManager>,
     mode: crate::player::surface::VideoSizingMode,
+    animate_feedback: Option<bool>,
 ) -> Result<PlaybackSnapshot, PlaybackError> {
-    playback.set_video_sizing(mode)
+    playback.set_video_sizing(mode, animate_feedback)
 }
 
 #[tauri::command(rename_all = "camelCase", async)]

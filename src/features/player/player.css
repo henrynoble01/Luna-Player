@@ -351,8 +351,32 @@ body:has(.lp-player-shell),
   100% { opacity: 0; transform: translateX(var(--skip-travel)); }
 }
 
+.lp-player-sizing-feedback {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: #fff;
+  font-size: clamp(1.125rem, 2.5vw, 1.625rem);
+  font-weight: 700;
+  text-shadow: 0 1px 3px #000, 0 0 6px #000;
+  pointer-events: none;
+}
+
+.lp-player-sizing-feedback > span {
+  display: block;
+  animation: lp-player-sizing-feedback 900ms ease-out both;
+}
+
+@keyframes lp-player-sizing-feedback {
+  0% { opacity: 0; transform: scale(0.92); }
+  18%, 72% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .lp-player-skip-feedback-content { animation: none; }
+  .lp-player-skip-feedback-content,
+  .lp-player-sizing-feedback > span { animation: none; }
 }
 
 .lp-player-surface-status {
@@ -1264,6 +1288,7 @@ body:has(.lp-player-shell),
   .lp-player-icon-button:not([aria-pressed="true"]):not([aria-expanded="true"]):not(:hover) { border-color: transparent; background: transparent; }
 .lp-player .lp-player-control-start .lp-player-play-button { background: var(--player-selected); border-color: var(--player-selected-border); color: var(--player-accent); }
 .lp-player .lp-player-control-row .lp-player-speed-trigger > span { font-size: 13px; }
+.lp-player .lp-player-bottom :is(button, input):focus-visible { outline-offset: -2px; }
 .lp-player-bottom :is(.lp-player-volume-popover, .lp-player-speed-popover, .lp-player-subtitle-popover) { top: auto; bottom: calc(100% + 8px); }
 .lp-player-bottom .lp-player-volume-popover { right: auto; left: 0; }
 .lp-player-bottom .lp-player-speed-popover { right: 0; left: auto; }

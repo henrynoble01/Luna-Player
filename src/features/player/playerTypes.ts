@@ -107,7 +107,7 @@ export interface PlaybackService {
   /** Optional for lightweight test adapters; native Tauri service implements it. */
   playbackResize?(bounds: PlaybackSurfaceBounds): Promise<PlaybackSnapshot>;
   playbackSetFullscreen?(enabled: boolean): Promise<PlaybackSnapshot>;
-  playbackSetVideoSizing?(mode: VideoSizingMode): Promise<PlaybackSnapshot>;
+  playbackSetVideoSizing?(mode: VideoSizingMode, animateFeedback?: boolean): Promise<PlaybackSnapshot>;
   /** Five gains in dB, ordered 100 Hz, 300 Hz, 1 kHz, 3 kHz, 10 kHz. */
   playbackSetEqualizer?(gains: number[]): Promise<PlaybackSnapshot>;
   playbackSetAudioCleanup?(

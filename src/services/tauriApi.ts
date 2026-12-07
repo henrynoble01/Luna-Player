@@ -359,8 +359,11 @@ export function playbackSetFullscreen(enabled: boolean): Promise<PlaybackSnapsho
   return invokeCommand<PlaybackSnapshot>("playback_set_fullscreen", { enabled });
 }
 
-export function playbackSetVideoSizing(mode: VideoSizingMode): Promise<PlaybackSnapshot> {
-  return invokeCommand<PlaybackSnapshot>("playback_set_video_sizing", { mode });
+export function playbackSetVideoSizing(mode: VideoSizingMode, animateFeedback?: boolean): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_set_video_sizing", {
+    mode,
+    ...(animateFeedback !== undefined && { animateFeedback }),
+  });
 }
 
 export function playbackSetUpscalePreset(preset: VideoUpscalePreset): Promise<PlaybackSnapshot> {

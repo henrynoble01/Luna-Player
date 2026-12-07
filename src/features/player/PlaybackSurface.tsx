@@ -12,6 +12,8 @@ import type {
 import { formatDisplayPath, formatDuration } from "./playerFormatters";
 import type { VideoSizingMode } from "../../types";
 
+const SIZING_FEEDBACK_LABELS: Record<VideoSizingMode, string> = { fit: "Fit", fill: "Fill", stretch: "Stretch" };
+
 export interface PlaybackSurfaceProps {
   /** Media identity/reference only; no arbitrary filesystem URL is required. */
   media: PlayerMedia;
@@ -33,6 +35,7 @@ export interface PlaybackSurfaceProps {
   onErrorAction?: () => void;
   onRetryFromBeginning?: () => void;
   sizingMode?: VideoSizingMode;
+  sizingFeedback?: VideoSizingMode;
 }
 
 export function PlaybackSurface({
@@ -54,6 +57,7 @@ export function PlaybackSurface({
   onErrorAction,
   onRetryFromBeginning,
   sizingMode = "fit",
+  sizingFeedback,
 }: PlaybackSurfaceProps) {
   const isBusy = status === "loading" || status === "buffering";
   const frameRef = useRef<HTMLDivElement>(null);
@@ -162,6 +166,10 @@ export function PlaybackSurface({
             </span>
           </div>
         )}
+
+        <div aria-live="polite" aria-atomic="true" className={fallbackSource && sizingFeedback ? "lp-player-sizing-feedback" : "sr-only"}>
+          {sizingFeedback && <span key={sizingFeedback}>{SIZING_FEEDBACK_LABELS[sizingFeedback]}</span>}
+        </div>
 
         {isBusy && showLoading && !error && (
           <div
