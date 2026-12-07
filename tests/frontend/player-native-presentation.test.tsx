@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { useNativePresentation } from "../../src/features/player/useNativePresentation";
 import type { PlaybackService } from "../../src/features/player/playerTypes";
@@ -127,4 +127,51 @@ it("reports toolbar click bounds separately from video cutouts and lifts subtitl
   await waitFor(() => expect(send.mock.lastCall?.[0].subtitleBottomInset).toBe(0.18));
   view.unmount();
   await waitFor(() => expect(send).toHaveBeenLastCalledWith({ fullscreen: false, controlsHidden: false, cursorHidden: false, overlays: [] }));
+});
+
+it("tracks sliding fullscreen controls while keeping the subtitle target at the toolbar's resting position", async () => {
+  let offset = 0;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains("lp-player-upper")) return new DOMRect(0, -offset, 900, 64);
+    if (this.classList.contains("lp-shell-sidebar")) return new DOMRect(-offset, 0, 64, 600);
+    if (this.classList.contains("lp-player-bottom")) return new DOMRect(0, 500 + offset, 900, 100);
+    return new DOMRect(0, 0, 900, 600);
+  });
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+    return [this.getBoundingClientRect()] as unknown as DOMRectList;
+  });
+  const send = vi.fn().mockResolvedValue(undefined);
+  const service = { playbackSetPresentation: send } as unknown as PlaybackService;
+  function Harness() {
+    const root = useRef<HTMLDivElement>(null);
+    useNativePresentation(root, service, { fullscreen: true, controlsHidden: false, cursorHidden: false }, vi.fn());
+    return <div ref={root}>
+      <div className="lp-player-surface-frame" />
+      <div className="lp-player-upper lp-player-chrome" data-player-overlay>Header</div>
+      <div className="lp-shell-sidebar lp-player-chrome" data-player-overlay>Sidebar</div>
+      <div className="lp-player-bottom lp-player-chrome">Toolbar</div>
+    </div>;
+  }
+  const view = render(<Harness />);
+  const transition = (type: string) => fireEvent(view.getByText("Header"), Object.assign(
+    new Event(type, { bubbles: true }), { propertyName: "translate" },
+  ));
+  const expectBounds = (amount: number) => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+    overlays: [{ x: 0, y: -amount, width: 900, height: 64 }, { x: -amount, y: 0, width: 64, height: 600 }],
+    bottomControlsBounds: { x: 0, y: 500 + amount, width: 900, height: 100 },
+    subtitleBottomInset: 0.18,
+  }));
+  transition("transitionrun");
+  offset = 20;
+  await waitFor(() => expectBounds(20));
+  offset = 10;
+  await waitFor(() => expectBounds(10));
+  transition("transitioncancel");
+  offset = 5;
+  await waitFor(() => expectBounds(5));
+  offset = 2;
+  await act(async () => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  expectBounds(5);
 });

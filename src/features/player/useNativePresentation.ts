@@ -8,15 +8,17 @@ function visibleControlsBounds(controls: HTMLElement | null): DOMRect | undefine
   if (bounds.width > 0 && bounds.height > 0) return bounds;
 }
 
-function subtitleBottomInset(root: HTMLElement, bar: DOMRect): number {
+function subtitleBottomInset(root: HTMLElement, bar: DOMRect, fullscreen: boolean): number {
   const viewport = root.querySelector<HTMLElement>(".lp-player-surface-frame");
   if (!viewport) return 0;
   const video = viewport.getBoundingClientRect();
-  if (video.height <= 0 || bar.top >= video.bottom || bar.bottom <= video.top ||
+  // Use the visible resting position while the fullscreen bar slides into place.
+  const top = fullscreen ? video.bottom - bar.height : bar.top;
+  if (video.height <= 0 || top >= video.bottom || bar.bottom <= video.top ||
     bar.right <= video.left || bar.left >= video.right) return 0;
   // CSS coordinates cancel out in this ratio, including Windows DPI scaling.
   // Leave a small gap above the seek bar as well as the occupied controls area.
-  return Math.min(1, Math.ceil((video.bottom - Math.max(video.top, bar.top) + 8) / video.height * 1000) / 1000);
+  return Math.min(1, Math.ceil((video.bottom - Math.max(video.top, top) + 8) / video.height * 1000) / 1000);
 }
 
 /** Keep one native viewport; reveal WebView controls using window regions. */
@@ -33,6 +35,7 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
     const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     let stopped = false, running = false, frame = 0, previous = "";
     let pending: PlaybackPresentation | null = null;
+    const movingControls = new Set<EventTarget>();
     const flush = async () => {
       if (running) return;
       running = true;
@@ -59,7 +62,7 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
         }).filter((rect) => rect.width > 0 && rect.height > 0).slice(0, 32);
       const controls = root.querySelector<HTMLElement>(".lp-player-bottom");
       const bar = state.current.controlsHidden ? undefined : visibleControlsBounds(controls);
-      const inset = bar ? subtitleBottomInset(root, bar) : 0;
+      const inset = bar ? subtitleBottomInset(root, bar, state.current.fullscreen) : 0;
       const next = { fullscreen: state.current.fullscreen, controlsHidden: state.current.controlsHidden, overlays,
         cursorHidden: state.current.cursorHidden,
         animateSubtitlePosition: !motion?.matches,
@@ -71,8 +74,20 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
       if (viewport) resize?.observe(viewport);
       if (controls) resize?.observe(controls);
       root.querySelectorAll<HTMLElement>("[data-player-overlay]").forEach((element) => resize?.observe(element));
+      if (movingControls.size) schedule();
     };
     const schedule = () => { if (!frame && !stopped) frame = requestAnimationFrame(measure); };
+    const startTransition = (event: TransitionEvent) => {
+      const { propertyName, target } = event;
+      if (propertyName !== "translate" || !(target instanceof HTMLElement) || !target.classList.contains("lp-player-chrome")) return;
+      // CSS translation moves the Win32 cutout without triggering ResizeObserver.
+      movingControls.add(target);
+      schedule();
+    };
+    const finishTransition = (event: TransitionEvent) => {
+      if (event.propertyName === "translate" && event.target) movingControls.delete(event.target);
+      schedule();
+    };
     scheduleMeasurement.current = schedule;
     motion?.addEventListener("change", schedule);
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
@@ -80,7 +95,9 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
     const mutations = new MutationObserver(schedule);
     mutations.observe(root, { subtree: true, childList: true, attributes: true,
       attributeFilter: ["class", "style", "hidden", "inert", "data-player-overlay", "data-player-overlay-rounded"] });
-    root.addEventListener("transitionend", schedule);
+    root.addEventListener("transitionrun", startTransition);
+    root.addEventListener("transitionend", finishTransition);
+    root.addEventListener("transitioncancel", finishTransition);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
     measure();
@@ -90,7 +107,9 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
       cancelAnimationFrame(frame);
       resize?.disconnect(); mutations.disconnect();
       motion?.removeEventListener("change", schedule);
-      root.removeEventListener("transitionend", schedule);
+      root.removeEventListener("transitionrun", startTransition);
+      root.removeEventListener("transitionend", finishTransition);
+      root.removeEventListener("transitioncancel", finishTransition);
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
       pending = { fullscreen: false, controlsHidden: false, cursorHidden: false, overlays: [] };

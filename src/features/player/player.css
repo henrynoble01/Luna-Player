@@ -64,6 +64,7 @@ body:has(.lp-player-shell),
   --player-controls-fade: 250ms;
   --player-controls-easing: cubic-bezier(0.2, 0.75, 0.25, 1);
   --player-controls-transition: opacity var(--player-controls-fade) var(--player-controls-easing),
+    translate var(--player-controls-fade) var(--player-controls-easing),
     visibility 0s var(--player-controls-visibility-delay, 0s);
   opacity: 1;
   visibility: visible;
@@ -72,14 +73,18 @@ body:has(.lp-player-shell),
 .lp-shell-controls-hidden .lp-shell-sidebar,
 .lp-player-controls-hidden .lp-player-bottom,
 .lp-player-fullscreen.lp-player-controls-hidden .lp-player-upper {
-  /* Keep the native video cutout until the WebView controls finish fading. */
-  --player-controls-fade: 300ms;
-  --player-controls-easing: cubic-bezier(0.4, 0, 0.25, 1);
   --player-controls-visibility-delay: var(--player-controls-fade);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
 }
+.lp-player-controls-hidden:not(.lp-player-fullscreen) .lp-player-bottom {
+  --player-controls-fade: 300ms;
+  --player-controls-easing: cubic-bezier(0.4, 0, 0.25, 1);
+}
+.lp-shell-controls-hidden .lp-shell-sidebar { translate: -100% 0; }
+.lp-player-fullscreen.lp-player-controls-hidden .lp-player-upper { translate: 0 -100%; }
+.lp-player-fullscreen.lp-player-controls-hidden .lp-player-bottom { translate: 0 100%; }
 .lp-player [data-player-video] { touch-action: manipulation; }
 
 .lp-player-cursor-hidden,
