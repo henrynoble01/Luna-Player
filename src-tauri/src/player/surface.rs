@@ -46,6 +46,8 @@ pub struct OverlayRect {
 pub struct SurfacePresentation {
     pub fullscreen: bool,
     pub controls_hidden: bool,
+    #[serde(default)]
+    pub cursor_hidden: bool,
     pub overlays: Vec<OverlayRect>,
     #[serde(default)]
     pub subtitle_bottom_inset: f64,
@@ -296,9 +298,9 @@ mod windows_surface {
                     .lock()
                     .ok()
                     .and_then(|input| {
-                        input
-                            .get(&(window as usize))
-                            .map(|state| state.presentation.controls_hidden)
+                        input.get(&(window as usize)).map(|state| {
+                            state.presentation.fullscreen && state.presentation.cursor_hidden
+                        })
                     })
                     .unwrap_or(false);
                 if hidden {
@@ -307,19 +309,21 @@ mod windows_surface {
                 }
             }
             WM_MOUSEMOVE => {
-                let changed = if let Ok(mut input) = INPUT.lock() {
+                let reveal = if let Ok(mut input) = INPUT.lock() {
                     let state = input.entry(window as usize).or_default();
-                    let changed = state.last_pointer != Some(lparam);
-                    state.last_pointer = Some(lparam);
-                    if changed {
+                    let changed = state.last_pointer.replace(lparam) != Some(lparam);
+                    if state.presentation.fullscreen && changed {
                         state.activity.get_or_insert(PointerActivity::Move);
-                        state.presentation.controls_hidden = false;
+                        // Restore the cursor on the window thread while the
+                        // WebView restarts its cursor-only idle timer.
+                        std::mem::take(&mut state.presentation.cursor_hidden)
+                    } else {
+                        false
                     }
-                    changed
                 } else {
                     false
                 };
-                if changed {
+                if reveal {
                     SetCursor(LoadCursorW(std::ptr::null_mut(), 32512usize as *const u16));
                 }
             }
@@ -328,8 +332,7 @@ mod windows_surface {
                     let state = input.entry(window as usize).or_default();
                     state.pressed = true;
                     state.double_pressed = message == WM_LBUTTONDBLCLK;
-                    // Windows can send a synthetic move after capture changes.
-                    // Only an actual cursor move should reveal hidden controls.
+                    // Capture changes can send a synthetic move at this point.
                     state.last_pointer = Some(lparam);
                 }
                 SetCapture(window);
@@ -349,9 +352,11 @@ mod windows_surface {
                     let pressed = std::mem::take(&mut state.pressed);
                     let double_pressed = std::mem::take(&mut state.double_pressed);
                     if pressed && inside {
-                        state.activity = Some(PointerActivity::Press);
-                        // Fullscreen single clicks only dismiss the chrome.
-                        // The OS-recognized second click toggles playback once.
+                        // In fullscreen the first click toggles controls and
+                        // the OS-recognized second click toggles playback.
+                        if !state.presentation.fullscreen || !double_pressed {
+                            state.activity = Some(PointerActivity::Press);
+                        }
                         if !state.presentation.fullscreen || double_pressed {
                             state.clicks = state.clicks.saturating_add(1);
                         }
@@ -436,7 +441,7 @@ mod windows_surface {
         if !is_valid(target.child) {
             return Ok(());
         }
-        let hidden = presentation.controls_hidden;
+        let hidden = presentation.fullscreen && presentation.cursor_hidden;
         if let Ok(mut input) = INPUT.lock() {
             let state = input.entry(target.child).or_default();
             if state.presentation.fullscreen != presentation.fullscreen {
@@ -444,6 +449,7 @@ mod windows_surface {
                 state.pressed = false;
                 state.double_pressed = false;
                 state.activity = None;
+                state.last_pointer = None;
             }
             state.presentation = presentation;
         }
@@ -813,7 +819,7 @@ mod windows_surface {
         }
 
         #[test]
-        fn fullscreen_single_clicks_dismiss_and_double_clicks_toggle_once() {
+        fn fullscreen_mouse_movement_restores_the_cursor_without_showing_controls() {
             let host = test_host();
             let target = NativeSurfaceTarget {
                 parent: host.parent,
@@ -827,6 +833,7 @@ mod windows_surface {
                 SurfacePresentation {
                     fullscreen: true,
                     controls_hidden: true,
+                    cursor_hidden: true,
                     ..Default::default()
                 },
             )
@@ -847,17 +854,21 @@ mod windows_surface {
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
             assert_eq!(take_clicks(host.child), 1, "toggle once per double-click");
             assert_eq!(take_clicks(host.child), 0);
-            assert_eq!(take_activity(host.child), Some(PointerActivity::Press));
+            assert_eq!(
+                take_activity(host.child),
+                None,
+                "only the first click toggles controls"
+            );
             send_mouse(&host, WM_LBUTTONDBLCLK, 25, 25);
             send_mouse(&host, WM_LBUTTONUP, -1, 25);
             assert_eq!(take_clicks(host.child), 0, "ignore cancelled double-clicks");
             send_mouse(&host, WM_MOUSEMOVE, 30, 30);
             assert_eq!(take_activity(host.child), Some(PointerActivity::Move));
+            let presentation = INPUT.lock().unwrap()[&host.child].presentation.clone();
+            assert!(presentation.controls_hidden);
+            assert!(!presentation.cursor_hidden);
             send_mouse(&host, WM_MOUSEMOVE, 30, 30);
-            assert!(
-                take_activity(host.child).is_none(),
-                "synthetic unchanged moves must not keep chrome visible"
-            );
+            assert_eq!(take_activity(host.child), None);
             set_presentation(target, SurfacePresentation::default()).unwrap();
             send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
             send_mouse(&host, WM_LBUTTONUP, 25, 25);

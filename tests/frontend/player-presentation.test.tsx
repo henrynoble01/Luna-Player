@@ -48,7 +48,7 @@ it.each([false, true])("never changes mute or volume when toggling the volume pa
 function setupChrome() {
   vi.useFakeTimers();
   let nativeActivity = (_activity: "move" | "press") => {};
-  const nativePress = vi.fn();
+  const videoPress = vi.fn();
   const unsubscribe = vi.fn();
   const service = { subscribeToPointerActivity: (listener: (activity: "move" | "press") => void) => {
     nativeActivity = listener;
@@ -56,41 +56,63 @@ function setupChrome() {
   } } as PlaybackService;
   function Harness({ fullscreen = true, pinned = false }) {
     const rootRef = useRef<HTMLDivElement>(null);
-    const { hidden } = useFullscreenControls({ fullscreen, pinned, rootRef, service, onNativePress: nativePress });
-    return <div ref={rootRef} data-testid="chrome" data-hidden={hidden}>
+    const { hidden, cursorHidden } = useFullscreenControls({ fullscreen, pinned, rootRef, service, onVideoPress: videoPress });
+    return <div ref={rootRef} data-testid="chrome" data-hidden={hidden} data-cursor-hidden={cursorHidden}>
       <button>Control</button><input type="range" aria-label="Test slider" />
     </div>;
   }
   const view = render(<Harness />);
-  const advance = () => act(() => vi.advanceTimersByTime(FULLSCREEN_IDLE_MS));
+  const advance = (duration = FULLSCREEN_IDLE_MS) => act(() => vi.advanceTimersByTime(duration));
   const hidden = () => expect(screen.getByTestId("chrome")).toHaveAttribute("data-hidden", "true");
   const visible = () => expect(screen.getByTestId("chrome")).toHaveAttribute("data-hidden", "false");
   return { ...view, Harness, advance, hidden, visible,
-    nativeActivity: (activity: "move" | "press" = "move") => act(() => nativeActivity(activity)), nativePress, unsubscribe };
+    nativePress: () => act(() => nativeActivity("press")),
+    nativeMove: () => act(() => nativeActivity("move")), videoPress, unsubscribe };
 }
 
-it("hides after inactivity or native clicks, wakes on movement, and cancels timers on exit", async () => {
+it("hides on schedule through movement and wakes on native video presses", async () => {
   const chrome = setupChrome();
-  chrome.visible(); chrome.advance(); chrome.hidden();
+  chrome.visible(); chrome.advance(FULLSCREEN_IDLE_MS - 1);
   fireEvent.pointerMove(screen.getByTestId("chrome"));
-  chrome.visible(); chrome.advance(); chrome.hidden();
-  chrome.nativeActivity(); chrome.visible(); chrome.advance(); chrome.hidden();
-  expect(chrome.nativePress).not.toHaveBeenCalled();
-  chrome.nativeActivity("press");
-  expect(chrome.nativePress).toHaveBeenCalledOnce();
+  chrome.advance(1);
   chrome.hidden();
-  chrome.nativeActivity(); chrome.visible();
-  chrome.nativeActivity("press"); chrome.hidden();
-  chrome.advance(); chrome.hidden();
+  fireEvent.pointerMove(screen.getByTestId("chrome"));
+  fireEvent.wheel(screen.getByTestId("chrome"));
   fireEvent.pointerDown(screen.getByTestId("chrome"));
-  chrome.visible();
+  chrome.hidden();
+  expect(chrome.videoPress).not.toHaveBeenCalled();
+  chrome.nativePress(); chrome.visible();
+  expect(chrome.videoPress).toHaveBeenCalledOnce();
+  chrome.nativePress(); chrome.hidden();
   chrome.rerender(<chrome.Harness fullscreen={false} />);
   chrome.advance(); chrome.visible();
-  chrome.nativeActivity("press"); chrome.visible();
+  chrome.nativePress(); chrome.visible();
   await act(async () => {});
   chrome.unmount();
   expect(chrome.unsubscribe).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("shows the idle cursor on browser and native movement while the controls stay hidden", () => {
+  const chrome = setupChrome();
+  const root = screen.getByTestId("chrome");
+  chrome.advance();
+  chrome.hidden();
+  expect(root).toHaveAttribute("data-cursor-hidden", "true");
+
+  fireEvent.pointerMove(root);
+  chrome.hidden();
+  expect(root).toHaveAttribute("data-cursor-hidden", "false");
+  chrome.advance();
+  expect(root).toHaveAttribute("data-cursor-hidden", "true");
+
+  chrome.nativeMove();
+  chrome.hidden();
+  expect(root).toHaveAttribute("data-cursor-hidden", "false");
+  chrome.advance();
+  expect(root).toHaveAttribute("data-cursor-hidden", "true");
+  chrome.rerender(<chrome.Harness fullscreen={false} />);
+  expect(root).toHaveAttribute("data-cursor-hidden", "false");
 });
 
 it("keeps chrome visible through menus, range dragging, and deliberate keyboard focus", () => {
@@ -104,8 +126,11 @@ it("keeps chrome visible through menus, range dragging, and deliberate keyboard 
   chrome.advance(); chrome.hidden();
   const button = screen.getByRole("button", { name: "Control" });
   fireEvent.keyDown(document.body, { key: "Tab" });
+  chrome.visible();
   act(() => button.focus());
   chrome.advance(); chrome.visible();
   fireEvent.pointerMove(screen.getByTestId("chrome"));
+  chrome.advance(); chrome.visible();
+  act(() => button.blur());
   chrome.advance(); chrome.hidden();
 });

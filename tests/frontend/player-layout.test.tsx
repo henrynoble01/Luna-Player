@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createStore, Provider } from "jotai";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
+import { settingsAtom } from "../../src/app/state/appAtoms";
 import { AppShell } from "../../src/components/layout/AppShell";
 import { PlayerView } from "../../src/features/player/PlayerView";
 import type { PlaybackService, PlaybackSnapshot, PlayerMedia } from "../../src/features/player/playerTypes";
@@ -29,7 +33,7 @@ const media: PlayerMedia = {
 };
 const second = { ...media, id: "two", fileName: "two.mp4", canonicalPath: "C:\\Videos\\two.mp4" };
 
-function renderPlayer(fallbackSource?: string, resumePositionMs = 0) {
+function renderPlayer(fallbackSource?: string, resumePositionMs = 0, skipAnimation?: boolean) {
   const snapshot: PlaybackSnapshot = {
     mediaId: media.id, positionMs: 0, durationMs: 60000, volume: 100, speed: 1,
     audioTracks: [], subtitleTracks: [], audioTrack: null, subtitleTrack: null,
@@ -64,13 +68,100 @@ function renderPlayer(fallbackSource?: string, resumePositionMs = 0) {
         onClose={onClose} onSelectMedia={onSelectMedia} />
     </AppShell>,
   }], { initialEntries: ["/player"] });
-  render(<RouterProvider router={router} />);
+  if (skipAnimation === undefined) {
+    render(<RouterProvider router={router} />);
+  } else {
+    const store = createStore();
+    store.set(settingsAtom, { ...DEFAULT_SETTINGS, skipAnimation });
+    render(<Provider store={store}><RouterProvider router={router} /></Provider>);
+  }
   return { service, onSelectMedia, onClose };
 }
 
 function surface() {
   return within(screen.getByRole("region", { name: `${media.fileName} playback surface` }));
 }
+
+it("groups the header tools and places playback, navigation, and options below the seek bar", async () => {
+  const { service } = renderPlayer(undefined, 12_000);
+  await surface().findByRole("button", { name: "Pause video" });
+  const headerActions = screen.getByRole("button", { name: "Audio tracks" }).parentElement!.parentElement!;
+  expect(within(headerActions).getByRole("button", { name: "Equalizer" })).toBeInTheDocument();
+  expect(within(headerActions).getByRole("button", { name: "Video upscaling" })).toBeInTheDocument();
+
+  const playback = within(screen.getByRole("group", { name: "Playback and volume" }));
+  const transport = screen.getByRole("group", { name: "Playback transport controls" });
+  const playbackOptions = screen.getByRole("group", { name: "Playback options" });
+  const navigation = within(transport);
+  const options = within(playbackOptions);
+
+  const seekBar = screen.getByRole("slider", { name: "Seek through video" });
+  expect(seekBar.closest(".lp-player-control-row")).toBeNull();
+  expect(screen.getByLabelText("Player controls")).not.toHaveAttribute("data-player-overlay");
+  for (const overlay of [seekBar, transport, playbackOptions, playback.getByRole("button", { name: "Volume controls" })]) {
+    expect(overlay).toHaveAttribute("data-player-overlay");
+  }
+  await waitFor(() => expect(playback.getByLabelText(/^Current time /)).toHaveTextContent("0:12 / 1:00"));
+  expect(playback.getByRole("button", { name: "Volume controls" })).toBeEnabled();
+  expect(navigation.getByRole("button", { name: "Play previous video" })).toBeDisabled();
+  expect(navigation.getByRole("button", { name: "Play next video" })).toBeEnabled();
+  expect(options.getByRole("button", { name: "Subtitles" })).toBeEnabled();
+  expect(options.getByRole("button", { name: "Enter fullscreen" })).toBeEnabled();
+
+  fireEvent.click(playback.getByRole("button", { name: "Pause video" }));
+  await waitFor(() => expect(service.playbackPause).toHaveBeenCalledOnce());
+});
+
+it("animates skips over browser video without cutting a hole in the native surface", async () => {
+  const { service } = renderPlayer("http://luna-media.localhost/test", 25_000);
+  await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(1));
+  const snapshot = await service.playbackGetState();
+  vi.mocked(service.playbackSeek).mockImplementation(async (positionMs) => ({ ...snapshot, positionMs }));
+
+  vi.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Skip forward 10 seconds" })));
+    expect(service.playbackSeek).toHaveBeenLastCalledWith(35_000);
+    const forward = surface().getByText("+10").closest("[data-direction]");
+    expect(forward).toHaveAttribute("data-direction", "forward");
+    expect(forward).not.toHaveAttribute("data-player-overlay");
+
+    await act(async () => vi.advanceTimersByTime(500));
+    await act(async () => fireEvent.keyDown(screen.getByRole("region", { name: "Video player" }), { key: "ArrowLeft" }));
+    expect(service.playbackSeek).toHaveBeenLastCalledWith(25_000);
+    expect(surface().getByText("−10").closest("[data-direction]")).toHaveAttribute("data-direction", "backward");
+    expect(surface().queryByText("+10")).not.toBeInTheDocument();
+
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(surface().getByText("−10")).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(surface().queryByText("−10")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("draws native skip feedback through the playback engine", async () => {
+  const { service } = renderPlayer(undefined, 25_000);
+  const video = await surface().findByRole("button", { name: "Pause video" });
+  const snapshot = await service.playbackGetState();
+  vi.mocked(service.playbackSeek).mockImplementation(async (positionMs) => ({ ...snapshot, positionMs }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Skip forward 10 seconds" })));
+  expect(service.playbackSeek).toHaveBeenLastCalledWith(35_000, { seconds: 10, animate: true });
+  expect(surface().queryByText("+10")).not.toBeInTheDocument();
+
+  await act(async () => fireEvent.keyDown(video, { key: "ArrowLeft" }));
+  expect(service.playbackSeek).toHaveBeenLastCalledWith(25_000, { seconds: -10, animate: true });
+  expect(surface().queryByText("−10")).not.toBeInTheDocument();
+});
+
+it("still skips normally with the animation turned off", async () => {
+  const { service } = renderPlayer(undefined, 25_000, false);
+  await surface().findByRole("button", { name: "Pause video" });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Skip backward 10 seconds" })));
+  expect(service.playbackSeek).toHaveBeenLastCalledWith(15_000);
+  expect(surface().queryByText("−10")).not.toBeInTheDocument();
+});
 
 it("places the queue in the left sidebar and preserves selection and sorting", async () => {
   const { service, onSelectMedia } = renderPlayer();
@@ -135,7 +226,7 @@ it.each([
 });
 
 it.each([undefined, "http://luna-media.localhost/test"])(
-  "hides fullscreen chrome on a video click and toggles once per double-click (%s)", async (fallbackSource) => {
+  "toggles fullscreen controls on video clicks and playback once per double-click (%s)", async (fallbackSource) => {
     const { service } = renderPlayer(fallbackSource);
     await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
@@ -152,6 +243,12 @@ it.each([undefined, "http://luna-media.localhost/test"])(
     expect(service.playbackPause).not.toHaveBeenCalled();
 
     fireEvent.pointerMove(video);
+    fireEvent.keyDown(video, { key: "m" });
+    expect(player).toHaveClass("lp-player-controls-hidden");
+    fireEvent.pointerDown(video, { pointerType: "touch" });
+    expect(player).toHaveClass("lp-player-controls-hidden");
+    fireEvent.pointerUp(video, { pointerType: "touch" });
+    fireEvent.click(video, { detail: 1 });
     expect(player).not.toHaveClass("lp-player-controls-hidden");
     const doubleClick = () => {
       fireEvent.pointerDown(video);
@@ -165,10 +262,12 @@ it.each([undefined, "http://luna-media.localhost/test"])(
     expect(player).toHaveClass("lp-player-controls-hidden");
     doubleClick();
     await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(2));
-    expect(player).toHaveClass("lp-player-controls-hidden");
+    expect(player).not.toHaveClass("lp-player-controls-hidden");
 
+    fireEvent.click(video, { detail: 1 });
     fireEvent.keyDown(document.body, { key: " " });
     await waitFor(() => expect(service.playbackPause).toHaveBeenCalledTimes(2));
+    expect(player).toHaveClass("lp-player-controls-hidden");
     fireEvent.keyDown(document.body, { key: "Escape" });
     await screen.findByRole("button", { name: "Enter fullscreen" });
     expect(player).not.toHaveClass("lp-player-controls-hidden");
@@ -176,6 +275,58 @@ it.each([undefined, "http://luna-media.localhost/test"])(
     await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(3));
   },
 );
+
+it("keeps arrow shortcuts on a transport button reached through Tab", async () => {
+  const { service } = renderPlayer(undefined, 0, false);
+  const user = userEvent.setup();
+  await surface().findByRole("button", { name: "Pause video" });
+  screen.getByRole("button", { name: "Skip forward 10 seconds" }).focus();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Play next video" })).toHaveFocus();
+
+  await user.keyboard("{ArrowRight}");
+  await waitFor(() => expect(service.playbackSeek).toHaveBeenLastCalledWith(10_000));
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(service.playbackSeek).toHaveBeenLastCalledWith(0));
+  await user.keyboard("{ArrowUp}");
+  await waitFor(() => expect(service.playbackSetVolume).toHaveBeenLastCalledWith(105));
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(service.playbackSetVolume).toHaveBeenLastCalledWith(100));
+
+  const seek = screen.getByRole("slider", { name: /seek/i });
+  seek.focus();
+  fireEvent.keyDown(seek, { key: "ArrowRight" });
+  expect(service.playbackSeek).toHaveBeenCalledTimes(2);
+});
+
+it("uses N and P from focused buttons in the displayed queue order", async () => {
+  const { onSelectMedia } = renderPlayer();
+  await surface().findByRole("button", { name: "Pause video" });
+  const next = screen.getByRole("button", { name: "Play next video" });
+  expect(next).toHaveAttribute("aria-keyshortcuts", "N");
+  next.focus();
+  fireEvent.keyDown(next, { key: "p" });
+  expect(onSelectMedia).not.toHaveBeenCalled();
+  fireEvent.keyDown(next, { key: "N" });
+  expect(onSelectMedia).toHaveBeenCalledExactlyOnceWith(second);
+  fireEvent.keyDown(next, { key: "n", repeat: true });
+  fireEvent.keyDown(next, { key: "n", ctrlKey: true });
+  expect(onSelectMedia).toHaveBeenCalledTimes(1);
+
+  const sort = screen.getByLabelText("Sort queue by");
+  fireEvent.change(sort, { target: { value: "name" } });
+  fireEvent.keyDown(sort, { key: "n" });
+  expect(onSelectMedia).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Sort queue ascending" }));
+  fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+  const fullscreen = await screen.findByRole("button", { name: "Exit fullscreen" });
+  fullscreen.focus();
+  fireEvent.keyDown(fullscreen, { key: "n" });
+  expect(onSelectMedia).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(fullscreen, { key: "P" });
+  expect(onSelectMedia).toHaveBeenCalledTimes(2);
+  expect(onSelectMedia).toHaveBeenLastCalledWith(second);
+});
 
 it.each([
   ["Escape", "button", "Exit fullscreen"],
@@ -253,10 +404,11 @@ it("uses the first Escape to dismiss volume and the next to exit fullscreen", as
   await screen.findByRole("button", { name: "Enter fullscreen" });
 });
 
-it("keeps the toolbar icon-only and dismisses speed before leaving fullscreen", async () => {
+it("keeps speed in the bottom bar and dismisses it before leaving fullscreen", async () => {
   const { service } = renderPlayer();
   await surface().findByRole("button", { name: "Pause video" });
-  expect(screen.getByLabelText("Playback shortcuts")).toHaveTextContent(/^1×$/);
+  expect(within(screen.getByRole("group", { name: "Playback options" }))
+    .getByRole("button", { name: "Playback speed" })).toHaveTextContent("1×");
   fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
   await screen.findByRole("button", { name: "Exit fullscreen" });
   fireEvent.click(screen.getByRole("button", { name: "Playback speed" }));

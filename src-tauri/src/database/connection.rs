@@ -10,10 +10,9 @@ use tauri::Manager;
 
 use crate::contracts::CommandError;
 
-use super::{database_error, migrations};
+use super::{database_error, migrations, recovery};
 
-const DATABASE_FILE_NAME: &str = "luna-player.sqlite3";
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The one connection manager used by all persistence commands.
 ///
@@ -24,6 +23,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct DatabaseState {
     pub(crate) connection: Arc<Mutex<Connection>>,
+    recovery: Arc<Mutex<Option<recovery::DatabaseRecovery>>>,
 }
 
 impl DatabaseState {
@@ -35,15 +35,14 @@ impl DatabaseState {
             database_error("The Luna application data directory could not be initialized.")
         })?;
 
-        let database_path = app_data_dir.join(DATABASE_FILE_NAME);
-        let mut connection = Connection::open(&database_path)
-            .map_err(|_| database_error("The Luna local database could not be opened."))?;
+        let (mut connection, recovered) = recovery::open(app_data_dir)?;
 
         configure_connection(&connection)?;
         migrations::run(&mut connection)?;
 
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            recovery: Arc::new(Mutex::new(recovered)),
         })
     }
 
@@ -60,6 +59,10 @@ impl DatabaseState {
         self.connection
             .lock()
             .map_err(|_| database_error("The local database connection is unavailable."))
+    }
+
+    pub(crate) fn take_recovery(&self) -> Option<recovery::DatabaseRecovery> {
+        self.recovery.lock().ok()?.take()
     }
 
     pub(crate) fn transaction<T, F>(&self, operation: F) -> Result<T, CommandError>
@@ -97,6 +100,7 @@ impl DatabaseState {
 
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            recovery: Arc::new(Mutex::new(None)),
         })
     }
 }

@@ -422,8 +422,17 @@ export function SettingsView({
             </div>
           </SettingsSection>
 
-          <SettingsSection id="settings-playback" title="Playback quality" icon={<Sparkles size={18} />}
-            description="Sharpen lower-resolution video when playing on a larger screen.">
+          <SettingsSection id="settings-playback" title="Playback" icon={<Sparkles size={18} />}>
+            <button type="button" role="switch" className="lp-settings-toggle"
+              aria-labelledby="skip-animation-label" aria-describedby="skip-animation-description"
+              aria-checked={draft.skipAnimation}
+              onClick={() => updateDraft("skipAnimation", !draft.skipAnimation)}>
+              <span>
+                <strong id="skip-animation-label">Skip animation</strong>
+                <small id="skip-animation-description">Show a brief indicator when skipping forward or backward.</small>
+              </span>
+              <span className="lp-settings-toggle-pill">{draft.skipAnimation ? "On" : "Off"}</span>
+            </button>
             <fieldset className="lp-settings-field">
               <legend>GPU upscaling preset</legend>
               <div className="lp-settings-segmented lp-settings-segmented-3">

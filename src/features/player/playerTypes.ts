@@ -7,6 +7,7 @@ import type {
   PlaybackEvent as SharedPlaybackEvent,
   PlaybackEventType as SharedPlaybackEventType,
   PlaybackSnapshot as SharedPlaybackSnapshot,
+  PlaybackSkipFeedback,
   PlaybackSurfaceBounds,
   PlaybackPresentation,
   VideoSizingMode,
@@ -86,7 +87,7 @@ export interface PlaybackService {
   playbackPrepare?(): Promise<void>;
   playbackPlay(): Promise<PlaybackSnapshot>;
   playbackPause(): Promise<PlaybackSnapshot>;
-  playbackSeek(positionMs: number): Promise<PlaybackSnapshot>;
+  playbackSeek(positionMs: number, skipFeedback?: PlaybackSkipFeedback): Promise<PlaybackSnapshot>;
   playbackSetVolume(value: number): Promise<PlaybackSnapshot>;
   /** Global audio support; optional for legacy/test playback adapters. */
   playbackGetAudioState?(): Promise<PlaybackAudioState>;

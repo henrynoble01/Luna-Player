@@ -14,6 +14,7 @@ import type {
   MediaItem,
   MediaReference,
   PlaybackSnapshot,
+  PlaybackSkipFeedback,
   PlaybackAudioState,
   PlaybackUpscaleState,
   VideoUpscalePreset,
@@ -278,8 +279,8 @@ export function playbackPause(): Promise<PlaybackSnapshot> {
 }
 
 /** `positionMs` is an absolute playback position in milliseconds. */
-export function playbackSeek(positionMs: number): Promise<PlaybackSnapshot> {
-  return invokeCommand<PlaybackSnapshot>("playback_seek", { positionMs });
+export function playbackSeek(positionMs: number, skipFeedback?: PlaybackSkipFeedback): Promise<PlaybackSnapshot> {
+  return invokeCommand<PlaybackSnapshot>("playback_seek", { positionMs, ...(skipFeedback && { skipFeedback }) });
 }
 
 /** `volume` is expressed as a percentage from 0 to 100. */

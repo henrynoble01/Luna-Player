@@ -7,6 +7,7 @@
 use crate::contracts::{
     PlaybackAudioState, PlaybackErrorEvent, PlaybackUpscaleState, VideoUpscalePreset,
 };
+use crate::player::engine::PlaybackSkipFeedback;
 use crate::player::{
     MediaReference, PlaybackError, PlaybackEventType, PlaybackInternalEvent,
     PlaybackManager, PlaybackSnapshot,
@@ -117,9 +118,10 @@ pub fn playback_seek(
     app: AppHandle,
     playback: State<'_, PlaybackManager>,
     position_ms: u64,
+    skip_feedback: Option<PlaybackSkipFeedback>,
 ) -> Result<PlaybackSnapshot, PlaybackError> {
     ensure_event_forwarder(&app, &playback);
-    playback.seek(position_ms)
+    playback.seek(position_ms, skip_feedback)
 }
 
 #[tauri::command(rename_all = "camelCase", async)]

@@ -271,6 +271,11 @@ export interface PlaybackSurfaceBounds {
   height: number;
 }
 
+export interface PlaybackSkipFeedback {
+  seconds: number;
+  animate: boolean;
+}
+
 export type VideoSizingMode = "fit" | "fill" | "stretch";
 
 export interface PlaybackOverlayBounds extends PlaybackSurfaceBounds {
@@ -282,6 +287,7 @@ export interface PlaybackOverlayBounds extends PlaybackSurfaceBounds {
 export interface PlaybackPresentation {
   fullscreen: boolean;
   controlsHidden: boolean;
+  cursorHidden: boolean;
   overlays: PlaybackOverlayBounds[];
   /** Fraction of the native viewport reserved below subtitles for controls. */
   subtitleBottomInset?: number;
@@ -346,6 +352,7 @@ export interface AppSettings {
   upscalePreset: VideoUpscalePreset;
   audioNoiseReduction: boolean;
   audioDialogueClarity: boolean;
+  skipAnimation: boolean;
 }
 
 export type NavigationRoute = "home" | "library" | "folders" | "history" | "settings";

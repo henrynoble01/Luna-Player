@@ -1,9 +1,10 @@
-import { act, fireEvent, render, renderHook } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HtmlVideoFallback } from "../../src/features/player/HtmlVideoFallback";
 import { PlayerQueue } from "../../src/features/player/PlayerQueue";
+import { PlayerView } from "../../src/features/player/PlayerView";
 import { TransportControls } from "../../src/features/player/TransportControls";
 import { usePlaybackController } from "../../src/features/player/usePlaybackController";
 import { usePlayerKeyboardShortcuts } from "../../src/features/player/usePlayerKeyboardShortcuts";
@@ -13,6 +14,10 @@ import type {
   PlaybackService,
   PlayerMedia,
 } from "../../src/features/player/playerTypes";
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ isFullscreen: async () => false }),
+}));
 
 const media: PlayerMedia = {
   id: "player-test-media",
@@ -354,6 +359,59 @@ describe("player controller behavior", () => {
     expect(service.savePlaybackState).toHaveBeenLastCalledWith(
       expect.objectContaining({ positionMs: 59_000, completed: true }),
     );
+  });
+
+  it.each([
+    { positionMs: 59_959, savedDurationMs: 60_000, completed: true },
+    { positionMs: 60_000, savedDurationMs: 60_000, completed: true },
+    { positionMs: 65_000, savedDurationMs: 90_000, completed: false },
+  ])("starts from zero for an end-of-file resume position of $positionMs", async ({ positionMs, savedDurationMs, completed }) => {
+    const service = createService({
+      mediaId: media.id, positionMs, durationMs: savedDurationMs, completed,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    });
+    const { result } = renderHook(() => usePlaybackController({ media, service, autoPlay: false }));
+    await flushPlaybackEffects();
+
+    expect(service.playbackOpen).toHaveBeenCalledWith(expect.objectContaining({ id: media.id }), 0);
+    expect(result.current.resumeNotice).toBeNull();
+    await act(async () => { await result.current.close(); });
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(expect.objectContaining({ positionMs: 0, completed }));
+  });
+
+  it("reopens a failed resume from the beginning when requested", async () => {
+    const service = createService({
+      mediaId: media.id, positionMs: 12_000, durationMs: 60_000, completed: false,
+      lastPlayedAt: null, playCount: 1, lastAudioTrack: null, lastSubtitleTrack: null,
+    });
+    vi.mocked(service.playbackPlay).mockRejectedValueOnce({
+      code: "playback", message: "The playback engine did not respond in time.",
+    });
+    let emitEvent!: (event: PlaybackEvent) => void;
+    const subscribe: PlaybackEventSubscriber = (listener) => {
+      emitEvent = listener;
+      return vi.fn();
+    };
+    render(<PlayerView
+      media={media} queue={[media]} playbackService={service} subscribeToPlaybackEvent={subscribe}
+      onClose={vi.fn()} onSelectMedia={vi.fn()}
+    />);
+    await flushPlaybackEffects();
+
+    act(() => emitEvent({ type: "playing", mediaId: media.id, positionMs: 12_000,
+      durationMs: 60_000, volume: 100, speed: 1, error: null }));
+    expect(screen.getByRole("alert")).toHaveTextContent("The playback engine did not respond in time.");
+    expect(service.savePlaybackState).not.toHaveBeenCalled();
+    expect(service.playbackOpen).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Start from beginning" }));
+    await flushPlaybackEffects();
+
+    expect(service.playbackOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: media.id }), 0);
+    expect(vi.mocked(service.playbackClose).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(service.playbackOpen).mock.invocationCallOrder[1]);
+    expect(service.playbackPlay).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: `${media.fileName} playback surface` })).toHaveAttribute("data-playback-status", "playing");
   });
 
   it.each([true, false])("resumes finished videos without clearing their marker (autoplay=%s)", async (autoPlay) => {

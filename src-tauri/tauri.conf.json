@@ -22,7 +22,9 @@
         "resizable": true,
         "fullscreen": false,
         "visible": false,
-        "backgroundColor": "#000000",
+        "transparent": true,
+        "backgroundColor": "#00000000",
+        "windowEffects": { "effects": ["acrylic"] },
         "dragDropEnabled": true,
         "focus": true,
         "zoomHotkeysEnabled": false

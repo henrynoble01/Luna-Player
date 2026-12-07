@@ -10,7 +10,7 @@ import {
   isPlaybackComplete,
 } from "./playerFormatters";
 import { isCommandErrorCode } from "./playerTypes";
-import type { PlaybackUpscaleState, VideoUpscalePreset } from "../../types";
+import type { PlaybackSkipFeedback, PlaybackUpscaleState, VideoUpscalePreset } from "../../types";
 import type {
   PlaybackCommandError,
   PlaybackControllerState,
@@ -33,6 +33,7 @@ const SEEK_EVENT_GUARD_MS = 4_000;
 const SEEK_POSITION_TOLERANCE_MS = 2_000;
 const TIME_UPDATE_BACKWARD_TOLERANCE_MS = 750;
 const TIME_UPDATE_FORWARD_PROGRESS_MS = 50;
+const END_OF_FILE_TOLERANCE_MS = 100;
 
 // Routes can unmount and mount distinct controllers for the same native player.
 // Keep teardown ordering at the service boundary rather than per component.
@@ -55,7 +56,7 @@ export interface PlaybackController extends PlaybackControllerState {
   pause: () => Promise<void>;
   togglePlayback: () => Promise<void>;
   seek: (positionMs: number) => Promise<void>;
-  skip: (seconds: number) => Promise<void>;
+  skip: (seconds: number, feedback?: PlaybackSkipFeedback) => Promise<void>;
   setVolume: (volume: number) => Promise<void>;
   adjustVolume: (delta: number) => Promise<void>;
   toggleMute: () => Promise<void>;
@@ -67,6 +68,7 @@ export interface PlaybackController extends PlaybackControllerState {
   setUpscalePreset: (preset: VideoUpscalePreset) => Promise<PlaybackSnapshot | null>;
   dismissResumeNotice: () => void;
   startOver: () => Promise<void>;
+  retryFromBeginning?: () => void;
   handlePlaybackEvent: (event: PlaybackEvent) => void;
   handlePlaybackError: (event: PlaybackErrorEvent) => void;
   close: () => Promise<void>;
@@ -78,12 +80,14 @@ interface ControllerSnapshot extends PlaybackControllerState {
   completed: boolean;
   /** Never persist placeholder positions before opening at saved progress. */
   progressReady: boolean;
+  attemptedResume: boolean;
 }
 
 function createInitialState(media: PlayerMedia): ControllerSnapshot {
   return {
     completed: false,
     progressReady: false,
+    attemptedResume: false,
     mediaId: media.id,
     status: "idle",
     positionMs: 0,
@@ -158,6 +162,7 @@ export function usePlaybackController({
   const { store: audioStore, audio } = usePlaybackAudio(service);
   const initialState = createInitialState(media);
   const [state, setState] = useState<ControllerSnapshot>(initialState);
+  const [restartRequest, setRestartRequest] = useState<{ mediaId: string; lifecycle: number } | null>(null);
   const stateRef = useRef<ControllerSnapshot>(initialState);
   const mediaRef = useRef<PlayerMedia>(media);
   const lifecycleRef = useRef(0);
@@ -293,6 +298,9 @@ export function usePlaybackController({
       const current = stateRef.current;
       if (incomingEvent.subtitleSessionId && current.subtitleSessionId &&
         incomingEvent.subtitleSessionId !== current.subtitleSessionId) return;
+      // The open command has already failed. Late decoder events must not
+      // replace its recovery action with a loading screen.
+      if (!current.progressReady && current.status === "error" && eventType !== "error") return;
       const eventDurationMs = eventNumber(
         incomingEvent.durationMs,
         current.durationMs,
@@ -468,6 +476,8 @@ export function usePlaybackController({
 
   useEffect(() => {
     const lifecycle = lifecycleRef.current + 1;
+    const restartFromBeginning = restartRequest?.mediaId === media.id &&
+      restartRequest.lifecycle === lifecycle - 1;
     lifecycleRef.current = lifecycle;
     closedLifecycleRef.current = null;
     mediaRef.current = media;
@@ -609,27 +619,30 @@ export function usePlaybackController({
 
       // History belongs to a file identity, never to the last active player.
       if (resumeState?.mediaId !== media.id) resumeState = null;
-      const savedDurationMs = (resumeState?.durationMs ?? 0) > 0
-        ? resumeState!.durationMs : media.durationMs ?? 0;
+      const mediaDurationMs = eventNumber(media.durationMs ?? 0, 0);
+      const savedDurationMs = Math.max(0, eventNumber(resumeState?.durationMs ?? 0, 0));
+      const durationMs = mediaDurationMs > 0 ? mediaDurationMs : savedDurationMs;
       const resumePositionMs = Math.max(0, eventNumber(resumeState?.positionMs ?? 0, 0));
-      const savedPositionMs = savedDurationMs > 0
-        ? clampPosition(resumePositionMs, savedDurationMs)
-        : resumePositionMs;
       const completed = resumeState
         ? isPlaybackComplete(
-          savedPositionMs,
-          savedDurationMs,
+          resumePositionMs,
+          savedDurationMs || durationMs,
           resumeState.completed,
         )
         : false;
-      const initialPositionMs = savedPositionMs;
+      // A finished item can store the last decoded frame just before the
+      // reported duration. Keep its watched marker when replaying from zero.
+      const endToleranceMs = completed ? END_OF_FILE_TOLERANCE_MS : 0;
+      const atEnd = durationMs > 0 && durationMs - resumePositionMs <= endToleranceMs;
+      const initialPositionMs = restartFromBeginning || atEnd ? 0 : resumePositionMs;
 
       commitState({
         ...stateRef.current,
+        attemptedResume: initialPositionMs > 0,
         completed,
         status: "loading",
         positionMs: initialPositionMs,
-        durationMs: savedDurationMs,
+        durationMs,
         resumeNotice: null,
         lastAudioTrack: resumeState?.lastAudioTrack ?? null,
         lastSubtitleTrack: null,
@@ -648,11 +661,11 @@ export function usePlaybackController({
         }
         const snapshotDurationValue = eventNumber(
           snapshot.durationMs,
-          savedDurationMs,
+          durationMs,
         );
         const snapshotDurationMs = snapshotDurationValue > 0
           ? Math.round(snapshotDurationValue)
-          : stateRef.current.durationMs || savedDurationMs;
+          : stateRef.current.durationMs || durationMs;
         const snapshotPositionMs = clampPosition(
           eventNumber(snapshot.positionMs, 0),
           snapshotDurationMs,
@@ -792,6 +805,7 @@ export function usePlaybackController({
     handlePlaybackEvent,
     media,
     onSessionSaved,
+    restartRequest,
     savePlaybackStateNow,
     scheduleSave,
     service,
@@ -820,6 +834,12 @@ export function usePlaybackController({
     playbackTransitions.set(service, transition);
     await transition;
   }, [audioStore, clearSaveTimer, onSessionSaved, savePlaybackStateNow, service]);
+
+  const retryFromBeginning = useCallback(() => {
+    const lifecycle = lifecycleRef.current;
+    if (closedLifecycleRef.current === lifecycle) return;
+    setRestartRequest({ mediaId: media.id, lifecycle });
+  }, [media.id]);
 
   const resize = useCallback(async (bounds: PlaybackSurfaceBounds) => {
     if (!service.playbackResize || bounds.width <= 0 || bounds.height <= 0) {
@@ -891,7 +911,7 @@ export function usePlaybackController({
   }, [pause, play]);
 
   const seek = useCallback(
-    async (requestedPositionMs: number) => {
+    async (requestedPositionMs: number, skipFeedback?: PlaybackSkipFeedback) => {
       if (!stateRef.current.progressReady || closedLifecycleRef.current === lifecycleRef.current) return;
       const requestId = seekRequestRef.current + 1;
       seekRequestRef.current = requestId;
@@ -911,7 +931,9 @@ export function usePlaybackController({
       void savePlaybackStateNow(mediaRef.current, optimisticState);
 
       try {
-        const snapshot = await runPlaybackCommand(() => service.playbackSeek(positionMs));
+        const snapshot = await runPlaybackCommand(() => skipFeedback
+          ? service.playbackSeek(positionMs, skipFeedback)
+          : service.playbackSeek(positionMs));
         if (requestId !== seekRequestRef.current) return;
 
         const snapshotDurationValue = eventNumber(
@@ -948,9 +970,9 @@ export function usePlaybackController({
   );
 
   const skip = useCallback(
-    async (seconds: number) => {
+    async (seconds: number, feedback?: PlaybackSkipFeedback) => {
       const safeSeconds = clampNumber(seconds, -600, 600);
-      await seek(stateRef.current.positionMs + safeSeconds * 1000);
+      await seek(stateRef.current.positionMs + safeSeconds * 1000, feedback);
     },
     [seek],
   );
@@ -1209,6 +1231,9 @@ export function usePlaybackController({
     setUpscalePreset,
     dismissResumeNotice,
     startOver,
+    retryFromBeginning: state.mediaId === media.id && state.status === "error" &&
+      state.error?.code === "playback" && state.attemptedResume && !state.progressReady
+      ? retryFromBeginning : undefined,
     handlePlaybackEvent,
     handlePlaybackError,
     close,

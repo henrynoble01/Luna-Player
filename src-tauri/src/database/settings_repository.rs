@@ -44,8 +44,8 @@ pub(crate) fn save(
                 "INSERT INTO app_settings
                     (id, last_folder, last_opened_media, view_mode, density,
                      thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset,
-                     audio_noise_reduction, audio_dialogue_clarity, include_recycle_bin)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     audio_noise_reduction, audio_dialogue_clarity, include_recycle_bin, skip_animation)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(id) DO UPDATE SET
                     last_folder = excluded.last_folder,
                     last_opened_media = excluded.last_opened_media,
@@ -60,7 +60,8 @@ pub(crate) fn save(
                     upscale_preset = excluded.upscale_preset,
                     audio_noise_reduction = excluded.audio_noise_reduction,
                     audio_dialogue_clarity = excluded.audio_dialogue_clarity,
-                    include_recycle_bin = excluded.include_recycle_bin",
+                    include_recycle_bin = excluded.include_recycle_bin,
+                    skip_animation = excluded.skip_animation",
                 params![
                     row.last_folder,
                     row.last_opened_media,
@@ -76,6 +77,7 @@ pub(crate) fn save(
                     i64::from(row.audio_noise_reduction),
                     i64::from(row.audio_dialogue_clarity),
                     row.include_recycle_bin,
+                    row.skip_animation,
                 ],
             )
             .map_err(|_| database_error("The application preferences could not be saved."))?;
@@ -169,6 +171,7 @@ impl SettingsRow {
             upscale_preset,
             audio_noise_reduction: settings.audio_noise_reduction,
             audio_dialogue_clarity: settings.audio_dialogue_clarity,
+            skip_animation: settings.skip_animation,
         })
     }
 }
@@ -194,7 +197,7 @@ fn query_row(transaction: &Transaction<'_>) -> Result<SettingsRow, CommandError>
         .query_row(
             "SELECT last_folder, last_opened_media, view_mode, density,
                     thumbnail_size, sort_field, sort_direction, theme, library_browse_mode, equalizer_gains, upscale_preset,
-                    audio_noise_reduction, audio_dialogue_clarity, include_recycle_bin
+                    audio_noise_reduction, audio_dialogue_clarity, include_recycle_bin, skip_animation
                FROM app_settings WHERE id = 1",
             [],
             SettingsRow::from_row,
@@ -208,6 +211,23 @@ fn query_row(transaction: &Transaction<'_>) -> Result<SettingsRow, CommandError>
 mod tests {
     use super::*;
     use crate::contracts::VideoUpscalePreset;
+
+    #[test]
+    fn skip_animation_stays_off_after_reopening_settings() {
+        let root =
+            std::env::temp_dir().join(format!("luna-settings-skip-{}", uuid::Uuid::new_v4()));
+        let db = DatabaseState::initialize(&root).unwrap();
+        let mut settings = get(&db).unwrap();
+        assert!(settings.skip_animation);
+        settings.skip_animation = false;
+        assert!(!save(&db, &settings).unwrap().skip_animation);
+        drop(db);
+
+        let db = DatabaseState::initialize(&root).unwrap();
+        assert!(!get(&db).unwrap().skip_animation);
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn settings_repository_round_trips_upscale_presets_and_falls_back_on_corrupt_db_value() {
@@ -245,6 +265,7 @@ mod tests {
             upscale_preset: "bogus".into(),
             audio_noise_reduction: false,
             audio_dialogue_clarity: false,
+            skip_animation: true,
         };
         assert_eq!(
             corrupt_row.to_contract().unwrap().upscale_preset,

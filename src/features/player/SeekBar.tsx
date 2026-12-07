@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 
 import {
   clampPosition,
@@ -14,6 +14,7 @@ export interface SeekBarProps {
   playbackRate?: number;
   disabled?: boolean;
   onSeek: (positionMs: number) => void;
+  renderControls?: (timestamp: ReactNode) => ReactNode;
 }
 
 const MAX_CLOCK_CORRECTION_MS = 2_500;
@@ -30,6 +31,7 @@ export function SeekBar({
   playbackRate = 1,
   disabled = false,
   onSeek,
+  renderControls,
 }: SeekBarProps) {
   const safePosition = clampPosition(positionMs, durationMs);
   const safePlaybackRate = Number.isFinite(playbackRate) && playbackRate > 0
@@ -131,6 +133,8 @@ export function SeekBar({
   const percentage = formatPercentage(displayedPosition, durationMs);
   const max = Math.max(durationMs, 1);
   const style = { "--player-progress": `${percentage}%` } as CSSProperties;
+  const currentTime = formatDuration(displayedPosition, "0:00");
+  const totalTime = formatDuration(durationMs);
 
   const setDraft = useCallback((nextPositionMs: number | null) => {
     draftPositionRef.current = nextPositionMs;
@@ -173,17 +177,12 @@ export function SeekBar({
     [commitSeek],
   );
 
-  return (
-    <div className="lp-player-seek-row">
-      <span
-        className="lp-player-time"
-        aria-label={`Current time ${formatDuration(displayedPosition, "0:00")}`}
-      >
-        {formatDuration(displayedPosition, "0:00")}
-      </span>
+  const slider = (
       <div className="lp-player-seek-control">
         <input
           className="lp-player-seek-input"
+          data-player-overlay
+          data-player-overlay-rounded
           type="range"
           min={0}
           max={max}
@@ -194,9 +193,7 @@ export function SeekBar({
           aria-valuemin={0}
           aria-valuemax={durationMs}
           aria-valuenow={displayedPosition}
-          aria-valuetext={`${formatDuration(displayedPosition, "0:00")} of ${
-            formatDuration(durationMs)
-          }`}
+          aria-valuetext={`${currentTime} of ${totalTime}`}
           style={style}
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
@@ -227,12 +224,32 @@ export function SeekBar({
           }}
         />
       </div>
+  );
+
+  if (renderControls) {
+    return (
+      <>
+        {slider}
+        {renderControls(
+          <span className="lp-player-time lp-player-timestamp" aria-label={`Current time ${currentTime} of ${totalTime}`} data-player-overlay data-player-overlay-rounded>
+            {currentTime} <span>/ {totalTime}</span>
+          </span>,
+        )}
+      </>
+    );
+  }
+
+  const remainingTime = formatDuration(Math.max(0, durationMs - displayedPosition), "0:00");
+  return (
+    <div className="lp-player-seek-row">
+      <span className="lp-player-time" aria-label={`Current time ${currentTime}`}>{currentTime}</span>
+      {slider}
       <span
         className="lp-player-time"
-        aria-label={`Remaining time ${formatDuration(Math.max(0, durationMs - displayedPosition), "0:00")}`}
-        title={`Total duration ${formatDuration(durationMs)}`}
+        aria-label={`Remaining time ${remainingTime}`}
+        title={`Total duration ${totalTime}`}
       >
-        −{formatDuration(Math.max(0, durationMs - displayedPosition), "0:00")}
+        −{remainingTime}
       </span>
     </div>
   );

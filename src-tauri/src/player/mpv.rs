@@ -6,6 +6,8 @@
 //! with D3D11 GPU output; React remains the command/event owner.
 
 use super::engine::{PlaybackBackendFactory, PlaybackEngine};
+#[cfg(windows)]
+use super::engine::PlaybackSkipFeedback;
 use super::runtime::NativeRuntimeLocator;
 use super::subtitles::{self, SubtitleFile};
 use super::surface::{NativeSurfaceTarget, VideoSizingMode};
@@ -19,6 +21,20 @@ use super::upscale::{self, AutoMonitor, TargetUpscaleProfile, UpscaleProfileConf
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+const SKIP_OVERLAY_ID: &str = "1";
+#[cfg(windows)]
+const SKIP_DURATION: Duration = Duration::from_millis(650);
+#[cfg(windows)]
+const SKIP_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+#[cfg(windows)]
+struct SkipOverlay {
+    feedback: PlaybackSkipFeedback,
+    started_at: Instant,
+    drawn_at: Option<Instant>,
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MpvFactory;
@@ -69,6 +85,8 @@ pub struct MpvBackend {
     subtitle_bottom_inset: f64,
     subtitle_transition: Option<subtitles::PositionTransition>,
     subtitle_frame_at: Option<Instant>,
+    #[cfg(windows)]
+    skip_overlay: Option<SkipOverlay>,
     external_subtitles: HashMap<PathBuf, SubtitleFile>,
     logger: Option<crate::diagnostics::DiagnosticLogger>,
     open_started: Option<Instant>,
@@ -117,6 +135,8 @@ impl MpvBackend {
             subtitle_bottom_inset: 0.0,
             subtitle_transition: None,
             subtitle_frame_at: None,
+            #[cfg(windows)]
+            skip_overlay: None,
             external_subtitles: HashMap::new(),
             logger: None,
             open_started: None,
@@ -788,7 +808,32 @@ impl PlaybackEngine for MpvBackend {
         }
     }
 
+    #[cfg(windows)]
+    fn show_skip_feedback(&mut self, feedback: PlaybackSkipFeedback) {
+        if feedback.seconds == 0 || feedback.seconds.unsigned_abs() > 600 {
+            return;
+        }
+        self.skip_overlay = Some(SkipOverlay {
+            feedback,
+            started_at: Instant::now(),
+            drawn_at: None,
+        });
+    }
+
+    #[cfg(windows)]
+    fn update_skip_feedback(&mut self) {
+        self.advance_skip_feedback(Instant::now());
+    }
+
     fn poll_interval(&self) -> Duration {
+        #[cfg(windows)]
+        if self
+            .skip_overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.feedback.animate)
+        {
+            return SKIP_FRAME_INTERVAL;
+        }
         if self.subtitle_transition.is_some() {
             subtitles::POSITION_FRAME_INTERVAL
         } else {
@@ -965,6 +1010,8 @@ impl PlaybackEngine for MpvBackend {
         self.subtitle_transition = None;
         self.subtitle_frame_at = None;
         #[cfg(windows)]
+        self.clear_skip_feedback();
+        #[cfg(windows)]
         if self.snapshot.media_id.is_some() {
             let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
             if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
@@ -1020,6 +1067,8 @@ impl PlaybackEngine for MpvBackend {
         self.subtitle_transition = None;
         self.subtitle_frame_at = None;
         #[cfg(windows)]
+        self.skip_overlay.take();
+        #[cfg(windows)]
         if let (Some(runtime), Some(handle)) = (self.runtime.take(), self.handle.take()) {
             runtime.terminate(handle);
         }
@@ -1046,6 +1095,55 @@ impl PlaybackEngine for MpvBackend {
 
 #[cfg(windows)]
 impl MpvBackend {
+    fn advance_skip_feedback(&mut self, now: Instant) {
+        let Some(overlay) = self.skip_overlay.as_mut() else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(overlay.started_at);
+        if elapsed >= SKIP_DURATION {
+            self.clear_skip_feedback();
+            return;
+        }
+        if overlay.drawn_at.is_some_and(|drawn_at| {
+            !overlay.feedback.animate || now.saturating_duration_since(drawn_at) < SKIP_FRAME_INTERVAL
+        }) {
+            return;
+        }
+        let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) else {
+            return;
+        };
+        let (width, height) = (self.surface.width, self.surface.height);
+        if width == 0 || height == 0 {
+            return;
+        }
+        overlay.drawn_at = Some(now);
+        let text = skip_overlay_text(overlay.feedback, elapsed, width, height);
+        if let Err(error) = runtime.run_command(
+            handle,
+            &[
+                "osd-overlay",
+                SKIP_OVERLAY_ID,
+                "ass-events",
+                &text,
+                &width.to_string(),
+                &height.to_string(),
+            ],
+        ) {
+            self.clear_skip_feedback();
+            if let Some(logger) = &self.logger {
+                logger.record("playback.skip_feedback", &error);
+            }
+        }
+    }
+
+    fn clear_skip_feedback(&mut self) {
+        if self.skip_overlay.take().is_some() {
+            if let (Some(runtime), Some(handle)) = (&self.runtime, self.handle) {
+                let _ = runtime.run_command(handle, &["osd-overlay", SKIP_OVERLAY_ID, "none", ""]);
+            }
+        }
+    }
+
     fn external_subtitle_paths(&self) -> Vec<(i32, PathBuf)> {
         let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) else {
             return vec![];
@@ -1503,6 +1601,39 @@ impl MpvBackend {
 }
 
 #[cfg(windows)]
+fn skip_overlay_text(
+    feedback: PlaybackSkipFeedback,
+    elapsed: Duration,
+    width: u32,
+    height: u32,
+) -> String {
+    let progress = (elapsed.as_secs_f64() / SKIP_DURATION.as_secs_f64()).clamp(0.0, 1.0);
+    let (offset, opacity) = if !feedback.animate {
+        (0.0, 1.0)
+    } else if progress < 0.22 {
+        let remaining = (1.0 - progress / 0.22).powi(3);
+        (-8.0 * remaining, 1.0 - remaining)
+    } else if progress > 0.73 {
+        let fade = (progress - 0.73) / 0.27;
+        (8.0 * fade, 1.0 - fade)
+    } else {
+        (0.0, 1.0)
+    };
+    let backward = feedback.seconds < 0;
+    let (alignment, inset, direction, label) = if backward {
+        (4, 0.13, -1.0, format!(r"‹\h−{}", feedback.seconds.unsigned_abs()))
+    } else {
+        (6, 0.87, 1.0, format!(r"+{}\h›", feedback.seconds))
+    };
+    let x = f64::from(width) * inset + offset * direction;
+    let y = f64::from(height) / 2.0;
+    let alpha = ((1.0 - opacity) * 255.0).round() as u8;
+    format!(
+        r"{{\an{alignment}\pos({x:.2},{y:.2})\fnSegoe UI\fs25\b1\bord1.2\shad0\1c&HFFFFFF&\3c&H000000&\alpha&H{alpha:02X}&}}{label}"
+    )
+}
+
+#[cfg(windows)]
 const MPV_FORMAT_FLAG: i32 = 3;
 #[cfg(windows)]
 const MPV_FORMAT_DOUBLE: i32 = 5;
@@ -1803,6 +1934,28 @@ fn audio_cleanup_filter_spec(noise_reduction: bool, dialogue_clarity: bool) -> O
 mod startup_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn skip_overlay_moves_and_fades_on_the_correct_side() {
+        let render = |seconds, animate, millis| {
+            skip_overlay_text(
+                PlaybackSkipFeedback { seconds, animate },
+                Duration::from_millis(millis),
+                800,
+                480,
+            )
+        };
+        let backward = render(-10, true, 250);
+        assert!(backward.contains(r"\an4\pos(104.00,240.00)"));
+        assert!(backward.ends_with(r"‹\h−10"));
+        assert!(render(10, true, 0).contains(r"\pos(688.00,240.00)"));
+        assert!(render(10, true, 0).contains(r"\alpha&HFF&"));
+        assert!(render(10, true, 650).contains(r"\pos(704.00,240.00)"));
+        let reduced_motion = render(10, false, 0);
+        assert!(reduced_motion.contains(r"\an6\pos(696.00,240.00)"));
+        assert!(reduced_motion.contains(r"\alpha&H00&"));
+        assert!(reduced_motion.ends_with(r"+10\h›"));
+    }
 
     #[test]
     #[ignore = "requires approved Windows libmpv; writes subtitle screenshot evidence"]

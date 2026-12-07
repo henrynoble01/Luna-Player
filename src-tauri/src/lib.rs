@@ -11,6 +11,7 @@ mod windows;
 
 use player::fallback::{FallbackMediaRegistry, FALLBACK_URI_SCHEME};
 use tauri::{webview::PageLoadEvent, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
 fn emit_external_request(app: &tauri::AppHandle, request: &contracts::ExternalFileOpenedEvent) {
@@ -108,7 +109,19 @@ fn initialize_application_state(
     windows::initialize().map_err(std::io::Error::other)?;
     initialize_external_file_forwarding(app.handle());
     logger.record("startup", "application state initialization completed");
+    let app_handle = app.handle().clone();
+    tauri::async_runtime::spawn_blocking(move || refresh_database_backup(&app_handle, true));
     Ok(())
+}
+
+fn refresh_database_backup(app: &tauri::AppHandle, only_if_missing: bool) {
+    if let Ok(app_data) = app.path().app_data_dir() {
+        if let Err(error) = database::save_backup(&app_data, only_if_missing) {
+            if let Some(logger) = app.try_state::<diagnostics::DiagnosticLogger>() {
+                logger.record("database.backup", &error.message);
+            }
+        }
+    }
 }
 
 fn shutdown_application(app: &tauri::AppHandle) {
@@ -174,6 +187,22 @@ pub fn run() {
                     let _ = window.restore_state(StateFlags::all() - StateFlags::VISIBLE);
                     let _ = window.show();
                     let _ = window.set_focus();
+                }
+                let app = webview.app_handle();
+                if let Some(recovery) = app
+                    .try_state::<database::DatabaseState>()
+                    .and_then(|database| database.take_recovery())
+                {
+                    let message = recovery.message();
+                    if let Some(logger) = app.try_state::<diagnostics::DiagnosticLogger>() {
+                        logger.record("database.recovered", message);
+                    }
+                    app.dialog()
+                        .message(message)
+                        .title("Luna Player database recovery")
+                        .kind(MessageDialogKind::Warning)
+                        .parent(&window)
+                        .show(|_| {});
                 }
             }
         })
@@ -260,6 +289,7 @@ pub fn run() {
                                 }
                                 playback.shutdown_worker();
                             }
+                            refresh_database_backup(&app, false);
                             exit_stage.store(2, Ordering::SeqCst);
                             app.exit(code.unwrap_or(0));
                         });

@@ -12,10 +12,12 @@ mod media_repository;
 mod migrations;
 mod models;
 mod playback_repository;
+mod recovery;
 mod settings_repository;
 
 pub use connection::DatabaseState;
 pub(crate) use media_repository::IndexedVideos;
+pub(crate) use recovery::save_backup;
 pub(crate) use settings_repository::include_recycle_bin;
 
 const VISIBLE_MEDIA: &str =

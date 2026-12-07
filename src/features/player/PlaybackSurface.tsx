@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import { HtmlVideoFallback } from "./HtmlVideoFallback";
 import type {
@@ -21,14 +22,16 @@ export interface PlaybackSurfaceProps {
   speed: number;
   isPlaying: boolean;
   error: PlaybackCommandError | null;
+  skipFeedback?: { seconds: number; revision: number } | null;
   /** App-owned compatibility source. Omit this when native playback owns the surface. */
   fallbackSource?: string;
   onTogglePlayback?: () => void;
-  onHideControls?: () => void;
+  onFullscreenVideoClick?: () => void;
   isFullscreen?: boolean;
   onPlaybackEvent?: (event: PlaybackEvent) => void;
   onResize?: (bounds: PlaybackSurfaceBounds) => void;
   onErrorAction?: () => void;
+  onRetryFromBeginning?: () => void;
   sizingMode?: VideoSizingMode;
 }
 
@@ -41,13 +44,15 @@ export function PlaybackSurface({
   speed,
   isPlaying,
   error,
+  skipFeedback,
   fallbackSource,
   onTogglePlayback,
-  onHideControls,
+  onFullscreenVideoClick,
   isFullscreen = false,
   onPlaybackEvent,
   onResize,
   onErrorAction,
+  onRetryFromBeginning,
   sizingMode = "fit",
 }: PlaybackSurfaceProps) {
   const isBusy = status === "loading" || status === "buffering";
@@ -122,7 +127,7 @@ export function PlaybackSurface({
               volume={volume}
               speed={speed}
               onTogglePlayback={onTogglePlayback}
-              onHideControls={onHideControls}
+              onFullscreenVideoClick={onFullscreenVideoClick}
               isFullscreen={isFullscreen}
               onPlaybackEvent={onPlaybackEvent}
             />
@@ -132,17 +137,31 @@ export function PlaybackSurface({
               type="button"
               className="lp-player-native-surface"
               aria-label={isPlaying ? "Pause video" : "Play video"}
-              title={isFullscreen ? "Click to hide controls. Double-click or press Space to play/pause." : undefined}
+              title={isFullscreen ? "Click to show or hide controls. Double-click or press Space to play/pause." : undefined}
               onClick={(event) => {
                 // Keyboard/assistive activation retains the button's play action.
-                if (isFullscreen && event.detail > 0) onHideControls?.();
-                else onTogglePlayback?.();
+                if (!isFullscreen || event.detail === 0) onTogglePlayback?.();
+                else if (event.detail === 1) onFullscreenVideoClick?.();
               }}
               onDoubleClick={isFullscreen ? onTogglePlayback : undefined}
               data-player-video
               data-native-renderer="libmpv"
             />
           )}
+
+        {fallbackSource && skipFeedback && (
+          <div
+            className="lp-player-skip-feedback"
+            data-direction={skipFeedback.seconds < 0 ? "backward" : "forward"}
+            aria-hidden="true"
+          >
+            <span key={skipFeedback.revision} className="lp-player-skip-feedback-content">
+              {skipFeedback.seconds < 0 && <ChevronLeft size={22} />}
+              <span>{skipFeedback.seconds < 0 ? "−" : "+"}{Math.abs(skipFeedback.seconds)}</span>
+              {skipFeedback.seconds > 0 && <ChevronRight size={22} />}
+            </span>
+          </div>
+        )}
 
         {isBusy && showLoading && !error && (
           <div
@@ -167,14 +186,19 @@ export function PlaybackSurface({
                 {formatDisplayPath(error.path)}
               </p>
             )}
-            {onErrorAction && (
-              <button
-                type="button"
-                className="lp-player-button lp-player-button-secondary"
-                onClick={onErrorAction}
-              >
-                Back to library
-              </button>
+            {(onRetryFromBeginning || onErrorAction) && (
+              <div className="lp-player-error-actions">
+                {onRetryFromBeginning && (
+                  <button type="button" className="lp-player-button lp-player-button-primary" onClick={onRetryFromBeginning}>
+                    Start from beginning
+                  </button>
+                )}
+                {onErrorAction && (
+                  <button type="button" className="lp-player-button lp-player-button-secondary" onClick={onErrorAction}>
+                    Back to library
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}

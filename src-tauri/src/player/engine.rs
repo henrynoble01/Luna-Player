@@ -33,6 +33,12 @@ enum VolumeChange {
     RetrySave,
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct PlaybackSkipFeedback {
+    pub seconds: i16,
+    pub animate: bool,
+}
+
 pub trait PlaybackEngine: Send {
     fn prepare(&mut self) -> Result<(), PlaybackError> {
         Ok(())
@@ -64,6 +70,8 @@ pub trait PlaybackEngine: Send {
     fn play(&mut self) -> Result<(), PlaybackError>;
     fn pause(&mut self) -> Result<(), PlaybackError>;
     fn seek(&mut self, position_ms: u64) -> Result<(), PlaybackError>;
+    fn show_skip_feedback(&mut self, _feedback: PlaybackSkipFeedback) {}
+    fn update_skip_feedback(&mut self) {}
     fn set_volume(&mut self, value: f32) -> Result<(), PlaybackError>;
     fn set_speed(&mut self, value: f32) -> Result<(), PlaybackError>;
     fn set_equalizer(&mut self, _gains: [f32; 5]) -> Result<(), PlaybackError> {
@@ -169,6 +177,7 @@ enum WorkerCommand {
     Pause(PlaybackResponse),
     Seek {
         position_ms: u64,
+        skip_feedback: Option<PlaybackSkipFeedback>,
         response: PlaybackResponse,
     },
     UpdateVolume {
@@ -569,9 +578,14 @@ impl PlaybackManager {
         self.request(WorkerCommand::Pause)
     }
 
-    pub fn seek(&self, position_ms: u64) -> Result<PlaybackSnapshot, PlaybackError> {
+    pub fn seek(
+        &self,
+        position_ms: u64,
+        skip_feedback: Option<PlaybackSkipFeedback>,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
         self.request(|response| WorkerCommand::Seek {
             position_ms,
+            skip_feedback,
             response,
         })
     }
@@ -947,6 +961,7 @@ fn run_worker(
         // Tick even during command bursts, without blocking or flooding UI IPC.
         if let Some(engine) = engine.as_mut() {
             engine.update_subtitle_animation();
+            engine.update_skip_feedback();
         }
         let interval = engine
             .as_ref()
@@ -1015,13 +1030,20 @@ fn run_worker(
                 ),
                 WorkerCommand::Seek {
                     position_ms,
+                    skip_feedback,
                     response,
                 } => execute_engine_command(
                     &mut engine,
                     &shared,
                     response,
                     Some(PlaybackEventType::TimeUpdated),
-                    move |engine| engine.seek(position_ms),
+                    move |engine| {
+                        engine.seek(position_ms)?;
+                        if let Some(feedback) = skip_feedback {
+                            engine.show_skip_feedback(feedback);
+                        }
+                        Ok(())
+                    },
                 ),
                 WorkerCommand::UpdateVolume { change, response } => {
                     let _ = response.send(apply_volume_change(&mut engine, &shared, change));
@@ -1994,7 +2016,7 @@ mod tests {
         wait_for_event(&events, PlaybackEventType::Loaded);
         manager.play().expect("play should succeed");
         wait_for_event(&events, PlaybackEventType::Playing);
-        manager.seek(500).expect("seek should succeed");
+        manager.seek(500, None).expect("seek should succeed");
         wait_for_event(&events, PlaybackEventType::TimeUpdated);
         manager.pause().expect("pause should succeed");
         wait_for_event(&events, PlaybackEventType::Paused);
@@ -2026,7 +2048,7 @@ mod tests {
         wait_for_status(&manager, PlaybackStatus::Loaded);
 
         manager.play().expect("play should succeed");
-        manager.seek(1_000).expect("seek should succeed");
+        manager.seek(1_000, None).expect("seek should succeed");
         manager.pause().expect("pause should succeed");
         assert_eq!(manager.set_volume(0.0).unwrap().volume, 0.0);
         assert_eq!(manager.set_volume(100.0).unwrap().volume, 100.0);

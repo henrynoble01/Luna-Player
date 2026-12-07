@@ -58,6 +58,21 @@ it("defaults Recycle Bin videos to hidden and saves an explicit opt-in", async (
   expect(toggle).toHaveAttribute("aria-checked", "true");
 });
 
+it("defaults skip animation to on and saves the toggle in either direction", async () => {
+  const { onChanged, onSave } = renderSettings();
+  const toggle = screen.getByRole("switch", { name: "Skip animation" });
+  const save = screen.getByRole("button", { name: "Save changes" });
+  expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  for (const enabled of [false, true]) {
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-checked", String(enabled));
+    fireEvent.click(save);
+    await waitFor(() => expect(onChanged).toHaveBeenLastCalledWith(expect.objectContaining({ skipAnimation: enabled })));
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ skipAnimation: enabled }));
+  }
+});
+
 it("preserves automatically saved equalizer and upscale settings when saving an existing Settings draft", async () => {
   const onSave = vi.fn().mockResolvedValue(undefined);
   const onChanged = vi.fn();

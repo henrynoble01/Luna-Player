@@ -20,10 +20,11 @@ function subtitleBottomInset(root: HTMLElement, fullscreen: boolean, controlsHid
 
 /** Keep one native viewport; reveal WebView controls using window regions. */
 export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, service: PlaybackService,
-  fullscreen: boolean, controlsHidden: boolean, onError: (message: string) => void) {
-  const state = useRef({ fullscreen, controlsHidden, onError });
+  { fullscreen, controlsHidden, cursorHidden }: Pick<PlaybackPresentation, "fullscreen" | "controlsHidden" | "cursorHidden">,
+  onError: (message: string) => void) {
+  const state = useRef({ fullscreen, controlsHidden, cursorHidden, onError });
   const scheduleMeasurement = useRef<() => void>(() => undefined);
-  state.current = { fullscreen, controlsHidden, onError };
+  state.current = { fullscreen, controlsHidden, cursorHidden, onError };
   useEffect(() => {
     const root = rootRef.current;
     const send = service.playbackSetPresentation;
@@ -57,6 +58,7 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
         }).filter((rect) => rect.width > 0 && rect.height > 0).slice(0, 32);
       const inset = subtitleBottomInset(root, state.current.fullscreen, state.current.controlsHidden);
       const next = { fullscreen: state.current.fullscreen, controlsHidden: state.current.controlsHidden, overlays,
+        cursorHidden: state.current.cursorHidden,
         animateSubtitlePosition: !motion?.matches,
         ...(inset > 0 ? { subtitleBottomInset: inset } : {}) };
       const key = JSON.stringify(next);
@@ -84,9 +86,9 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
       root.removeEventListener("transitionend", schedule);
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
-      pending = { fullscreen: false, controlsHidden: false, overlays: [] };
+      pending = { fullscreen: false, controlsHidden: false, cursorHidden: false, overlays: [] };
       void flush();
     };
   }, [rootRef, service]);
-  useEffect(() => { scheduleMeasurement.current(); }, [fullscreen, controlsHidden]);
+  useEffect(() => { scheduleMeasurement.current(); }, [fullscreen, controlsHidden, cursorHidden]);
 }

@@ -1,4 +1,6 @@
 import { PlayerIcon } from "./PlayerIcon";
+import { SKIP_SECONDS } from "./playerFormatters";
+import { PLAYER_KEYBOARD_SHORTCUTS } from "./usePlayerKeyboardShortcuts";
 
 export interface TransportControlsProps {
   isPlaying: boolean;
@@ -8,9 +10,30 @@ export interface TransportControlsProps {
   skipSeconds?: number;
   onPrevious: () => void;
   onSkipBackward: () => void;
-  onTogglePlayback: () => void;
+  onTogglePlayback?: () => void;
   onSkipForward: () => void;
   onNext: () => void;
+}
+
+export function PlaybackToggleButton({ isPlaying, disabled, onTogglePlayback }: {
+  isPlaying: boolean;
+  disabled?: boolean;
+  onTogglePlayback: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="lp-player-play-button"
+      data-player-overlay
+      data-player-overlay-rounded
+      onClick={onTogglePlayback}
+      disabled={disabled}
+      aria-label={isPlaying ? "Pause video" : "Play video"}
+      title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+    >
+      <PlayerIcon name={isPlaying ? "pause" : "play"} size={24} />
+    </button>
+  );
 }
 
 export function TransportControls({
@@ -18,7 +41,7 @@ export function TransportControls({
   disabled = false,
   hasPrevious,
   hasNext,
-  skipSeconds = 10,
+  skipSeconds = SKIP_SECONDS,
   onPrevious,
   onSkipBackward,
   onTogglePlayback,
@@ -28,6 +51,9 @@ export function TransportControls({
   return (
     <div
       className="lp-player-transport"
+      data-player-overlay
+      data-player-overlay-rounded
+      role="group"
       aria-label="Playback transport controls"
     >
       <button
@@ -36,7 +62,8 @@ export function TransportControls({
         onClick={onPrevious}
         disabled={disabled || !hasPrevious}
         aria-label="Play previous video"
-        title="Previous video ([)"
+        title={`Previous video (${PLAYER_KEYBOARD_SHORTCUTS.previous})`}
+        aria-keyshortcuts="P"
       >
         <PlayerIcon name="previous" />
       </button>
@@ -51,16 +78,9 @@ export function TransportControls({
         <PlayerIcon name="skipBackward" size={24} />
         <span aria-hidden="true">{skipSeconds}</span>
       </button>
-      <button
-        type="button"
-        className="lp-player-play-button"
-        onClick={onTogglePlayback}
-        disabled={disabled}
-        aria-label={isPlaying ? "Pause video" : "Play video"}
-        title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-      >
-        <PlayerIcon name={isPlaying ? "pause" : "play"} size={24} />
-      </button>
+      {onTogglePlayback && (
+        <PlaybackToggleButton isPlaying={isPlaying} disabled={disabled} onTogglePlayback={onTogglePlayback} />
+      )}
       <button
         type="button"
         className="lp-player-icon-button lp-player-skip-button"
@@ -78,7 +98,8 @@ export function TransportControls({
         onClick={onNext}
         disabled={disabled || !hasNext}
         aria-label="Play next video"
-        title="Next video (])"
+        title={`Next video (${PLAYER_KEYBOARD_SHORTCUTS.next})`}
+        aria-keyshortcuts="N"
       >
         <PlayerIcon name="next" />
       </button>

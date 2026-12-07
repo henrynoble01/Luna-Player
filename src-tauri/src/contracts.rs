@@ -572,6 +572,12 @@ pub struct AppSettings {
     pub audio_noise_reduction: bool,
     #[serde(default)]
     pub audio_dialogue_clarity: bool,
+    #[serde(default = "default_skip_animation")]
+    pub skip_animation: bool,
+}
+
+fn default_skip_animation() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -591,6 +597,7 @@ impl Default for AppSettings {
             upscale_preset: VideoUpscalePreset::Off,
             audio_noise_reduction: false,
             audio_dialogue_clarity: false,
+            skip_animation: default_skip_animation(),
         }
     }
 }

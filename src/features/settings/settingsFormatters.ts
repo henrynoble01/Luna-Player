@@ -9,6 +9,7 @@ export function settingsEqual(left: AppSettings, right: AppSettings): boolean {
     left.equalizerGains.every((gain, index) => gain === right.equalizerGains[index]) &&
     left.audioNoiseReduction === right.audioNoiseReduction &&
     left.audioDialogueClarity === right.audioDialogueClarity &&
+    left.skipAnimation === right.skipAnimation &&
     left.upscalePreset === right.upscalePreset &&
     left.density === right.density &&
     left.thumbnailSize === right.thumbnailSize &&

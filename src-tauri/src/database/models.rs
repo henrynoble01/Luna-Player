@@ -62,6 +62,7 @@ pub(crate) struct SettingsRow {
     pub(crate) upscale_preset: String,
     pub(crate) audio_noise_reduction: bool,
     pub(crate) audio_dialogue_clarity: bool,
+    pub(crate) skip_animation: bool,
 }
 
 impl MediaRow {
@@ -226,6 +227,7 @@ impl SettingsRow {
             audio_noise_reduction: row.get::<_, i64>(11)? != 0,
             audio_dialogue_clarity: row.get::<_, i64>(12)? != 0,
             include_recycle_bin: row.get(13)?,
+            skip_animation: row.get(14)?,
         })
     }
 
@@ -266,6 +268,7 @@ impl SettingsRow {
             "upscalePreset": upscale_preset,
             "audioNoiseReduction": self.audio_noise_reduction,
             "audioDialogueClarity": self.audio_dialogue_clarity,
+            "skipAnimation": self.skip_animation,
         }))
     }
 }

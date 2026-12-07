@@ -4,6 +4,7 @@ export const RESUME_THRESHOLD_MS = 10_000;
 export const COMPLETION_REMAINING_MIN_MS = 30_000;
 export const COMPLETION_REMAINING_MAX_MS = 60_000;
 export const COMPLETION_PERCENTAGE = 95;
+export const SKIP_SECONDS = 10;
 
 export function clampNumber(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {

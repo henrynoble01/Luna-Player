@@ -48,6 +48,7 @@ export function Sidebar({
           )}
         >
           <IconButton
+            className="lp-player-sidebar-toggle"
             label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             size="sm"

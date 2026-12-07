@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   upscalePreset: "off",
   audioNoiseReduction: false,
   audioDialogueClarity: false,
+  skipAnimation: true,
   density: "comfortable",
   thumbnailSize: 220,
   sortField: "name",

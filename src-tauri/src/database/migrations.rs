@@ -4,7 +4,7 @@ use crate::contracts::CommandError;
 
 use super::database_error;
 
-pub(crate) const CURRENT_VERSION: u32 = 9;
+pub(crate) const CURRENT_VERSION: u32 = 10;
 
 pub(crate) struct Migration {
     pub(crate) version: u32,
@@ -47,6 +47,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 9,
         sql: include_str!("migrations/0009_recycle_bin_preference.sql"),
+    },
+    Migration {
+        version: 10,
+        sql: include_str!("migrations/0010_skip_animation_preference.sql"),
     },
 ];
 
@@ -129,6 +133,24 @@ fn run_migrations(
 mod tests {
     use super::*;
     use rusqlite::{Connection, OptionalExtension};
+
+    #[test]
+    fn skip_animation_defaults_to_on_when_upgrading() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_migrations(&mut connection, &MIGRATIONS[..9]).unwrap();
+        connection
+            .execute("UPDATE app_settings SET theme = 'dark'", [])
+            .unwrap();
+        run(&mut connection).unwrap();
+        let settings: (bool, String) = connection
+            .query_row(
+                "SELECT skip_animation, theme FROM app_settings WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(settings, (true, "dark".into()));
+    }
 
     #[test]
     fn recycle_bin_is_off_when_upgrading_an_existing_library() {

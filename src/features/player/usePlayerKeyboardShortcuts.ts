@@ -8,8 +8,8 @@ export const PLAYER_KEYBOARD_SHORTCUTS = {
   volumeDown: "Down",
   mute: "M",
   fullscreen: "F / F11",
-  previous: "[",
-  next: "]",
+  previous: "P / [",
+  next: "N / ]",
   escape: "Esc",
 } as const;
 
@@ -28,29 +28,10 @@ export interface UsePlayerKeyboardShortcutsOptions {
   onEscape: () => void;
 }
 
-function isTypingOrInteractiveTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-
-  if (
-    target.closest(
-      "input:not([type=range]), textarea, select, dialog, [contenteditable], [role=dialog], [data-player-keyboard-ignore=true]",
-    )
-  ) {
-    return true;
-  }
-
-  // Let buttons, links, and sliders retain their native Space/Arrow behavior.
-  return target.closest("button, a, input[type=range]") !== null;
-}
-
 /**
  * Player keyboard map:
  * Space play/pause, Left/Right seek 10 seconds, Up/Down volume, M mute,
- * F/F11 fullscreen, [/] previous/next, and Esc exit fullscreen or leave player.
- * F11 and fullscreen Escape work with focused controls. Other shortcuts leave
- * text fields and interactive controls to handle their own keys.
+ * F/F11 fullscreen, P/N and [/] previous/next, and Esc to exit or leave player.
  */
 export function usePlayerKeyboardShortcuts({
   enabled = true,
@@ -99,9 +80,8 @@ export function usePlayerKeyboardShortcuts({
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const handlers = handlersRef.current;
-      if (
-        !handlers.enabled || event.defaultPrevented
-      ) {
+      if (!handlers.enabled || event.defaultPrevented || event.isComposing ||
+        event.altKey || event.ctrlKey || event.metaKey) {
         return;
       }
 
@@ -110,7 +90,7 @@ export function usePlayerKeyboardShortcuts({
       // A fullscreen button, seek slider, or track selector may retain focus.
       // Let Escape/F11 reach the window before filtering interactive targets.
       if (key === "F11" || (key === "Escape" && handlers.isFullscreen)) {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.shiftKey) return;
         event.preventDefault();
         if (!event.repeat) {
           if (key === "F11") handlers.onToggleFullscreen();
@@ -119,12 +99,15 @@ export function usePlayerKeyboardShortcuts({
         return;
       }
 
-      if (isTypingOrInteractiveTarget(event.target)) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, dialog, [contenteditable], [role=dialog], [role=menu], [data-player-keyboard-ignore=true]")) return;
+      const focusedButtonOrLink = target?.closest("button, a");
 
       switch (key) {
         case " ":
         case "Space":
         case "Spacebar":
+          if (focusedButtonOrLink) return;
           event.preventDefault();
           handlers.onTogglePlayback();
           break;
@@ -145,22 +128,27 @@ export function usePlayerKeyboardShortcuts({
           handlers.onVolumeDown();
           break;
         case "m":
+          if (focusedButtonOrLink) return;
           event.preventDefault();
           handlers.onToggleMute();
           break;
         case "f":
+          if (focusedButtonOrLink) return;
           event.preventDefault();
           if (!event.repeat) handlers.onToggleFullscreen();
           break;
         case "[":
+        case "p":
           event.preventDefault();
-          handlers.onPrevious();
+          if (!event.repeat) handlers.onPrevious();
           break;
         case "]":
+        case "n":
           event.preventDefault();
-          handlers.onNext();
+          if (!event.repeat) handlers.onNext();
           break;
         case "Escape":
+          if (focusedButtonOrLink) return;
           event.preventDefault();
           // Holding Escape after leaving fullscreen must not close the player.
           if (!event.repeat) handlers.onEscape();
