@@ -5,8 +5,12 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $target = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'src-tauri/target/shared-runtime/final' }
 if ((Test-Path -LiteralPath $target) -and (Get-ChildItem -LiteralPath $target)) { throw 'Use a fresh verification directory.' }
 $sevenZip = 'C:/Program Files/7-Zip/7z.exe'
-$nsis = Join-Path $repo 'src-tauri/target/release/bundle/nsis/Luna Player_0.1.0_x64-setup.exe'
-$msi = Join-Path $repo 'src-tauri/target/release/bundle/msi/Luna Player_0.1.0_x64_en-US.msi'
+$config = Get-Content -LiteralPath (Join-Path $repo 'src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json
+$name = $config.productName
+$version = $config.version
+$language = $config.bundle.windows.wix.language
+$nsis = Join-Path $repo "src-tauri/target/release/bundle/nsis/${name}_${version}_x64-setup.exe"
+$msi = Join-Path $repo "src-tauri/target/release/bundle/msi/${name}_${version}_x64_${language}.msi"
 $null = New-Item -ItemType Directory -Path $target -Force
 & $sevenZip x $nsis "-o$target/nsis" -y -bso0 -bsp0
 if ($LASTEXITCODE -ne 0) { throw 'NSIS extraction failed' }

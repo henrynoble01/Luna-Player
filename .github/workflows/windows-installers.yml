@@ -1,0 +1,92 @@
+name: Windows installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Read the committed version
+        id: version
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'The app version must be major.minor.patch.'
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$($config.version)") {
+            throw "The tag must match v$($config.version) from tauri.conf.json."
+          }
+          "app_version=$($config.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Download the pinned media runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $lock = Get-Content src-tauri/resources/media-tools/ffmpeg.lock.json -Raw | ConvertFrom-Json
+          if ($lock.asset -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]+\.zip$') {
+            throw 'The pinned media archive must be a ZIP filename.'
+          }
+          gh release download windows-media-runtime --repo $env:GITHUB_REPOSITORY --pattern $lock.asset --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) {
+            throw "Upload $($lock.asset) to the published windows-media-runtime prerelease before building."
+          }
+          $archive = Join-Path $env:RUNNER_TEMP $lock.asset
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $lock.archiveSha256) {
+            throw 'The media archive does not match the checksum in ffmpeg.lock.json.'
+          }
+          $cache = New-Item -ItemType Directory -Path src-tauri/target/media-tools-provision -Force
+          Copy-Item -LiteralPath $archive -Destination $cache.FullName
+
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build and verify MSI and NSIS installers
+        run: npm run tauri:build -- -UseCommittedVersion
+
+      - name: Stage installers and checksums
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $name = $config.productName
+          $version = $config.version
+          $language = $config.bundle.windows.wix.language
+          $bundle = 'src-tauri/target/release/bundle'
+          $stage = New-Item -ItemType Directory -Path artifacts/windows-installers
+          $installers = @(
+            "$bundle/nsis/${name}_${version}_x64-setup.exe"
+            "$bundle/msi/${name}_${version}_x64_${language}.msi"
+          )
+          foreach ($installer in $installers) {
+            Copy-Item -LiteralPath $installer -Destination $stage.FullName
+          }
+          Get-ChildItem -LiteralPath $stage.FullName -File |
+            ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name } |
+            Set-Content -LiteralPath (Join-Path $stage.FullName 'SHA256SUMS.txt') -Encoding ascii
+          @{ version = $version; commit = $env:GITHUB_SHA } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage.FullName 'build.json') -Encoding utf8
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v7
+        with:
+          name: luna-player-${{ steps.version.outputs.app_version }}-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/windows-installers/
+          if-no-files-found: error
