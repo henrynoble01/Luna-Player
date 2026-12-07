@@ -81,6 +81,7 @@ export interface FolderInfo {
   modifiedAt: string | null;
   files: number;
   folders: number;
+  sizeBytes: number | null;
   recycleReference: FolderReference | null;
 }
 
@@ -289,6 +290,8 @@ export interface PlaybackPresentation {
   controlsHidden: boolean;
   cursorHidden: boolean;
   overlays: PlaybackOverlayBounds[];
+  /** Visible toolbar area where clicks on native video should be ignored. */
+  bottomControlsBounds?: PlaybackSurfaceBounds;
   /** Fraction of the native viewport reserved below subtitles for controls. */
   subtitleBottomInset?: number;
   /** Disable movement transitions when the OS requests reduced motion. */

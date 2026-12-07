@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAtomValue } from "jotai";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { settingsAtom } from "../../app/state/appAtoms";
 import { PlayerSidebarContext } from "../../components/layout/PlayerSidebarContext";
@@ -19,7 +19,7 @@ import { RepeatControl, type RepeatMode } from "./RepeatControl";
 import { VolumeControl } from "./VolumeControl";
 import { WheelVolumeControl } from "./WheelVolumeControl";
 import { SKIP_SECONDS, VOLUME_STEP } from "./playerFormatters";
-import { useFullscreenControls } from "./useFullscreenControls";
+import { usePlayerControlsVisibility } from "./usePlayerControlsVisibility";
 import { useNativePresentation } from "./useNativePresentation";
 import { PlayerQueue } from "./PlayerQueue";
 import {
@@ -35,7 +35,6 @@ import {
   type PlaybackEventSubscriber,
   type PlaybackService,
   type PlayerMedia,
-  type PlaybackSurfaceBounds,
 } from "./playerTypes";
 import { usePlaybackController } from "./usePlaybackController";
 import { usePlayerKeyboardShortcuts } from "./usePlayerKeyboardShortcuts";
@@ -86,8 +85,33 @@ export function PlayerView({
   const sidebarTarget = useContext(PlayerSidebarContext);
   const shell = useContext(PlayerChromeContext);
   const playerRef = useRef<HTMLDivElement>(null);
+  const upperRef = useRef<HTMLDivElement>(null);
+  const fullscreenPending = useRef(false);
+  const fullscreenRequest = useRef(0);
   const rootRef = shell?.rootRef ?? playerRef;
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [playerNotice, setPlayerNotice] = useState<string | null>(null);
+  const setShellFullscreen = shell?.setFullscreen;
+  const applyFullscreenLayout = useCallback((enabled: boolean) => {
+    setIsFullscreen(enabled);
+    setShellFullscreen?.(enabled);
+  }, [setShellFullscreen]);
+  const setWindowFullscreen = useCallback(async (enabled: boolean) => {
+    if (fullscreenPending.current) return;
+    fullscreenPending.current = true;
+    const request = ++fullscreenRequest.current;
+    try {
+      await getCurrentWindow().setFullscreen(enabled);
+      applyFullscreenLayout(enabled);
+      void playbackService.playbackSetFullscreen?.(enabled).catch(() => {
+        if (fullscreenRequest.current === request && playerRef.current) {
+          setPlayerNotice("The native playback layout could not be updated.");
+        }
+      });
+    } finally {
+      fullscreenPending.current = false;
+    }
+  }, [applyFullscreenLayout, playbackService]);
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [equalizerOpen, setEqualizerOpen] = useState(false);
@@ -103,7 +127,17 @@ export function PlayerView({
   const [sizingPending, setSizingPending] = useState(false);
   const [sizingFeedback, setSizingFeedback] = useState<{ mediaId: string; mode: VideoSizingMode } | null>(null);
   const sizingBusy = useRef(false);
-  const [playerNotice, setPlayerNotice] = useState<string | null>(null);
+  const toggleFullscreen = useCallback(async () => {
+    if (fullscreenPending.current) return;
+    try {
+      const appWindow = getCurrentWindow();
+      const currentlyFullscreen = await appWindow.isFullscreen().catch(() => isFullscreen);
+      setPlayerNotice(null);
+      await setWindowFullscreen(!currentlyFullscreen);
+    } catch {
+      setPlayerNotice("Fullscreen is unavailable for this window.");
+    }
+  }, [isFullscreen, setWindowFullscreen]);
   const [skipFeedback, setSkipFeedback] = useState<{ mediaId: string; seconds: number; revision: number } | null>(null);
   const [queueSortField, setQueueSortField] = useState<QueueSortField>("playlist");
   const [queueSortDirection, setQueueSortDirection] = useState<QueueSortDirection>("asc");
@@ -121,16 +155,33 @@ export function PlayerView({
     setVolumeWheelActivity((revision) => revision + 1);
     void controller.adjustVolume(delta);
   });
-  const chrome = useFullscreenControls({ fullscreen: isFullscreen,
+  const chrome = usePlayerControlsVisibility({ fullscreen: isFullscreen,
     pinned: controller.subtitleBusy || volumeOpen || speedOpen || equalizerOpen || upscaleOpen || !!trackMenu || !!controller.error || !!controller.resumeNotice ||
       (isFullscreen && !!shell && !shell.sidebarCollapsed), rootRef, service: playbackService,
-    onVideoPress: () => { if (controller.subtitlePicking) return; setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); setUpscaleOpen(false); } });
+    onVideoPress: () => { if (controller.subtitlePicking) return; setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); setUpscaleOpen(false); },
+    onVideoDoublePress: toggleFullscreen });
+  const fullscreenControlsHidden = isFullscreen && chrome.hidden;
   useNativePresentation(rootRef, playbackService, {
     fullscreen: isFullscreen, controlsHidden: chrome.hidden, cursorHidden: chrome.cursorHidden,
   }, setPlayerNotice);
-  useEffect(() => { shell?.setFullscreen(isFullscreen); }, [isFullscreen, shell?.setFullscreen]);
-  useEffect(() => { shell?.setControlsHidden(chrome.hidden); }, [chrome.hidden, shell?.setControlsHidden]);
+  useLayoutEffect(() => { shell?.setControlsHidden(fullscreenControlsHidden); }, [fullscreenControlsHidden, shell?.setControlsHidden]);
   useEffect(() => () => { shell?.setFullscreen(false); shell?.setControlsHidden(false); }, [shell?.setFullscreen, shell?.setControlsHidden]);
+
+  useLayoutEffect(() => {
+    const player = playerRef.current;
+    const upper = upperRef.current;
+    if (!player || !upper) return;
+    const measure = () => {
+      const height = `${upper.getBoundingClientRect().height}px`;
+      if (player.style.getPropertyValue("--player-upper-height") !== height) {
+        player.style.setProperty("--player-upper-height", height);
+      }
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(upper);
+    return () => observer?.disconnect();
+  }, []);
 
   const sizingReady = controller.mediaId === media.id && !["idle", "loading", "error", "closed"].includes(controller.status);
   const browserVideoSource = controller.mediaSource ?? fallbackSource;
@@ -243,7 +294,7 @@ export function PlayerView({
       .isFullscreen()
       .then((fullscreen) => {
         if (!cancelled) {
-          setIsFullscreen(fullscreen);
+          applyFullscreenLayout(fullscreen);
         }
       })
       .catch(() => {
@@ -253,39 +304,19 @@ export function PlayerView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyFullscreenLayout]);
 
   const closePlayer = useCallback(async () => {
+    if (fullscreenPending.current) return;
     if (isFullscreen) {
-      await getCurrentWindow().setFullscreen(false);
-      await playbackService.playbackSetFullscreen?.(false);
-      setIsFullscreen(false);
+      await setWindowFullscreen(false);
     }
     await controller.close();
     await onClose();
-  }, [controller, onClose, isFullscreen, playbackService]);
-
-  const toggleFullscreen = useCallback(async () => {
-    try {
-      const appWindow = getCurrentWindow();
-      const currentlyFullscreen = await appWindow.isFullscreen().catch(() =>
-        isFullscreen
-      );
-      const nextFullscreen = !currentlyFullscreen;
-
-      await appWindow.setFullscreen(nextFullscreen);
-      await playbackService.playbackSetFullscreen?.(nextFullscreen);
-      const actualFullscreen = await appWindow.isFullscreen().catch(() =>
-        nextFullscreen
-      );
-      setIsFullscreen(actualFullscreen);
-      setPlayerNotice(null);
-    } catch {
-      setPlayerNotice("Fullscreen is unavailable for this window.");
-    }
-  }, [isFullscreen, playbackService]);
+  }, [controller, onClose, isFullscreen, setWindowFullscreen]);
 
   const leaveFullscreenOrClose = useCallback(async () => {
+    if (fullscreenPending.current) return;
     if (volumeOpen) { setVolumeOpen(false); return; }
     if (speedOpen) { setSpeedOpen(false); return; }
     if (equalizerOpen) { setEqualizerOpen(false); return; }
@@ -297,9 +328,7 @@ export function PlayerView({
         isFullscreen
       );
       if (currentlyFullscreen || isFullscreen) {
-        await appWindow.setFullscreen(false);
-        await playbackService.playbackSetFullscreen?.(false);
-        setIsFullscreen(false);
+        await setWindowFullscreen(false);
         return;
       }
     } catch {
@@ -310,11 +339,7 @@ export function PlayerView({
     }
 
     await closePlayer();
-  }, [closePlayer, isFullscreen, playbackService, volumeOpen, speedOpen, equalizerOpen, trackMenu]);
-
-  const handleSurfaceResize = useCallback((bounds: PlaybackSurfaceBounds) => {
-    void controller.resize(bounds);
-  }, [controller.resize]);
+  }, [closePlayer, isFullscreen, setWindowFullscreen, volumeOpen, speedOpen, equalizerOpen, upscaleOpen, trackMenu]);
 
   const goToQueueItem = useCallback(
     (offset: -1 | 1) => {
@@ -400,7 +425,7 @@ export function PlayerView({
         <section className="lp-player-stage" aria-label="Video player">
           <WheelVolumeControl key={`wheel-volume:${media.id}`} volume={controller.volume} activity={volumeWheelActivity}
             enabled={sizingReady && !volumeOpen} onVolumeChange={(volume) => void controller.setVolume(volume)} />
-          <div className="lp-player-upper lp-player-chrome" inert={chrome.hidden} data-player-overlay>
+          <div ref={upperRef} className="lp-player-upper lp-player-chrome" inert={fullscreenControlsHidden} data-player-overlay>
             <PlayerHeader media={media} onClose={() => void closePlayer()} actions={<>
               <EqualizerControl mediaId={media.id} ready={sizingReady}
                 available={!!playbackService.playbackSetEqualizer && !(controller.mediaSource ?? fallbackSource)}
@@ -439,13 +464,15 @@ export function PlayerView({
             sizingFeedback={sizingFeedback?.mediaId === media.id ? sizingFeedback.mode : undefined}
             fallbackSource={browserVideoSource}
             isFullscreen={isFullscreen}
-            onFullscreenVideoClick={chrome.handleVideoPress}
+            onVideoPress={chrome.handleVideoPress}
+            onVideoDoublePress={toggleFullscreen}
             onTogglePlayback={() => {
+              if (!isFullscreen) chrome.show();
               setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false);
               void controller.togglePlayback();
             }}
             onPlaybackEvent={controller.handlePlaybackEvent}
-            onResize={handleSurfaceResize}
+            onResize={controller.resize}
             onRetryFromBeginning={controller.retryFromBeginning}
             onErrorAction={() => {
               void closePlayer();

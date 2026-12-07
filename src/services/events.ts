@@ -79,7 +79,7 @@ export function onPlaybackError(handler: EventHandler<PlaybackErrorEvent>): Prom
   return subscribe("playback_error", handler);
 }
 
-export function onPlaybackPointerActivity(handler: EventHandler<"move" | "press">): Promise<Unsubscribe> {
+export function onPlaybackPointerActivity(handler: EventHandler<"move" | "press" | "doublePress">): Promise<Unsubscribe> {
   return subscribe("playback_pointer_activity", handler);
 }
 

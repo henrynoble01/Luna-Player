@@ -4,7 +4,7 @@ import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
 import { getFolderInfo, normalizeCommandError, recycleFolder } from "../../services/tauriApi";
 import type { FolderInfo, FolderItem } from "../../types";
-import { formatDate, formatDisplayPath } from "./libraryFormatters";
+import { formatBytes, formatDate, formatDisplayPath } from "./libraryFormatters";
 import { LibraryContextMenu } from "./LibraryContextMenu";
 import type { FolderMenuTarget } from "./contextMenuTrigger";
 import type { RecycledFolder } from "./libraryTypes";
@@ -44,6 +44,7 @@ function FolderDialog({ target, mode, onClose, onRecycled }: {
   onRecycled: FolderActionsProps["onRecycled"];
 }) {
   const { folder } = target;
+  const deleting = mode === "delete";
   const [info, setInfo] = useState<FolderInfo | null>(null);
   const [error, setError] = useState("");
   const [moving, setMoving] = useState(false);
@@ -53,12 +54,12 @@ function FolderDialog({ target, mode, onClose, onRecycled }: {
   useEffect(() => {
     mounted.current = true;
     let active = true;
-    getFolderInfo(folder.canonicalPath).then(
+    getFolderInfo(folder.canonicalPath, !deleting).then(
       (result) => { if (active) setInfo(result); },
       (failure) => { if (active) setError(normalizeCommandError(failure).message); },
     );
     return () => { active = false; mounted.current = false; };
-  }, [folder.canonicalPath]);
+  }, [deleting, folder.canonicalPath]);
 
   async function confirm() {
     if (busy.current || !info?.recycleReference) return;
@@ -79,12 +80,12 @@ function FolderDialog({ target, mode, onClose, onRecycled }: {
     }
   }
 
-  const deleting = mode === "delete";
   const details = [
     ["Name", folder.name],
     ["Location", formatDisplayPath(info?.canonicalPath ?? folder.canonicalPath)],
     ...(!deleting && info ? [
       ["Last modified", formatDate(info.modifiedAt)],
+      ["Size", formatBytes(info.sizeBytes)],
       ["Files", String(info.files)],
       ["Subfolders", String(info.folders)],
     ] : []),

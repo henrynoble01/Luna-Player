@@ -188,8 +188,8 @@ export function recycleMedia(mediaReference: MediaReference): Promise<void> {
   return invokeCommand<void>("recycle_media", { mediaReference });
 }
 
-export function getFolderInfo(path: string): Promise<FolderInfo> {
-  return invokeCommand<FolderInfo>("get_folder_info", { path });
+export function getFolderInfo(path: string, includeSize = true): Promise<FolderInfo> {
+  return invokeCommand<FolderInfo>("get_folder_info", { path, includeSize });
 }
 
 export function recycleFolder(folderReference: FolderReference): Promise<string | null> {

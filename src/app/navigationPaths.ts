@@ -31,7 +31,10 @@ export function isLibraryRoutePath(path: string): boolean {
     path.startsWith(`${ROUTE_PATHS.library}#`) ||
     path === FOLDER_VIDEOS_PATH ||
     path.startsWith(`${FOLDER_VIDEOS_PATH}?`) ||
-    path.startsWith(`${FOLDER_VIDEOS_PATH}#`);
+    path.startsWith(`${FOLDER_VIDEOS_PATH}#`) ||
+    path === ROUTE_PATHS.folders ||
+    path.startsWith(`${ROUTE_PATHS.folders}?`) ||
+    path.startsWith(`${ROUTE_PATHS.folders}#`);
 }
 
 export function playerRoute(path: string): string {

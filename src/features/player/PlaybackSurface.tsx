@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import { HtmlVideoFallback } from "./HtmlVideoFallback";
@@ -13,6 +13,8 @@ import { formatDisplayPath, formatDuration } from "./playerFormatters";
 import type { VideoSizingMode } from "../../types";
 
 const SIZING_FEEDBACK_LABELS: Record<VideoSizingMode, string> = { fit: "Fit", fill: "Fill", stretch: "Stretch" };
+const DOUBLE_TAP_MS = 500;
+const DOUBLE_TAP_DISTANCE_PX = 24;
 
 export interface PlaybackSurfaceProps {
   /** Media identity/reference only; no arbitrary filesystem URL is required. */
@@ -28,10 +30,11 @@ export interface PlaybackSurfaceProps {
   /** App-owned compatibility source. Omit this when native playback owns the surface. */
   fallbackSource?: string;
   onTogglePlayback?: () => void;
-  onFullscreenVideoClick?: () => void;
+  onVideoPress?: () => void;
+  onVideoDoublePress?: () => void;
   isFullscreen?: boolean;
   onPlaybackEvent?: (event: PlaybackEvent) => void;
-  onResize?: (bounds: PlaybackSurfaceBounds) => void;
+  onResize?: (bounds: PlaybackSurfaceBounds) => void | Promise<void>;
   onErrorAction?: () => void;
   onRetryFromBeginning?: () => void;
   sizingMode?: VideoSizingMode;
@@ -50,8 +53,9 @@ export function PlaybackSurface({
   skipFeedback,
   fallbackSource,
   onTogglePlayback,
-  onFullscreenVideoClick,
-  isFullscreen = false,
+  onVideoPress,
+  onVideoDoublePress,
+  isFullscreen,
   onPlaybackEvent,
   onResize,
   onErrorAction,
@@ -62,6 +66,38 @@ export function PlaybackSurface({
   const isBusy = status === "loading" || status === "buffering";
   const frameRef = useRef<HTMLDivElement>(null);
   const [showLoading, setShowLoading] = useState(false);
+  const pendingTap = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+
+  useEffect(() => () => {
+    if (pendingTap.current) clearTimeout(pendingTap.current.timer);
+    pendingTap.current = null;
+  }, [media.id, fallbackSource, isFullscreen]);
+
+  const handleVideoClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (!(event.target instanceof Element) || !event.target.matches("[data-player-video]")) return;
+    if (event.detail === 0) {
+      // Keyboard and assistive activation of the video button still plays or pauses.
+      onTogglePlayback?.();
+      return;
+    }
+
+    const first = pendingTap.current;
+    if (first) {
+      clearTimeout(first.timer);
+      pendingTap.current = null;
+      // Touch-generated clicks can report detail=1 for both taps.
+      if (event.detail === 2 || Math.hypot(event.clientX - first.x, event.clientY - first.y) <= DOUBLE_TAP_DISTANCE_PX) {
+        onVideoDoublePress?.();
+        return;
+      }
+      onVideoPress?.();
+    }
+    const timer = setTimeout(() => {
+      pendingTap.current = null;
+      onVideoPress?.();
+    }, DOUBLE_TAP_MS);
+    pendingTap.current = { timer, x: event.clientX, y: event.clientY };
+  };
 
   useEffect(() => {
     setShowLoading(false);
@@ -78,7 +114,23 @@ export function PlaybackSurface({
     }
 
     let previousKey = "";
+    let frameRequest = 0;
+    let running = false;
+    let pending: PlaybackSurfaceBounds | null = null;
+    let stopped = false;
+    const flush = async () => {
+      if (running || stopped) return;
+      running = true;
+      while (pending && !stopped) {
+        const next = pending;
+        pending = null;
+        try { await onResize(next); }
+        catch { /* Keep sending newer bounds if one resize fails. */ }
+      }
+      running = false;
+    };
     const measure = () => {
+      frameRequest = 0;
       const bounds = frame.getBoundingClientRect();
       const next = {
         x: bounds.left,
@@ -89,25 +141,29 @@ export function PlaybackSurface({
       const key = `${next.x},${next.y},${next.width},${next.height}`;
       if (key === previousKey) return;
       previousKey = key;
-      onResize(next);
+      pending = next;
+      void flush();
     };
+    const schedule = () => { if (!frameRequest && !stopped) frameRequest = requestAnimationFrame(measure); };
     measure();
     const observer = typeof ResizeObserver === "undefined"
       ? null
-      : new ResizeObserver(measure);
+      : new ResizeObserver(schedule);
     observer?.observe(frame);
     const sidebar = frame.closest(".lp-player-shell")?.querySelector(".lp-shell-sidebar");
     if (sidebar) {
       observer?.observe(sidebar);
     }
-    window.addEventListener("resize", measure);
+    window.addEventListener("resize", schedule);
     // The native child window is positioned in OS coordinates, so keep it
     // aligned when the player is scrolled inside the app shell as well.
-    window.addEventListener("scroll", measure, true);
+    window.addEventListener("scroll", schedule, true);
     return () => {
+      stopped = true;
+      cancelAnimationFrame(frameRequest);
       observer?.disconnect();
-      window.removeEventListener("resize", measure);
-      window.removeEventListener("scroll", measure, true);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
     };
   }, [onResize]);
 
@@ -119,7 +175,7 @@ export function PlaybackSurface({
       data-sizing-mode={sizingMode}
       data-player-volume-wheel
     >
-      <div ref={frameRef} className="lp-player-surface-frame">
+      <div ref={frameRef} className="lp-player-surface-frame" onClick={handleVideoClick}>
         {fallbackSource
           ? (
             <HtmlVideoFallback
@@ -130,9 +186,6 @@ export function PlaybackSurface({
               seekRevision={seekRevision}
               volume={volume}
               speed={speed}
-              onTogglePlayback={onTogglePlayback}
-              onFullscreenVideoClick={onFullscreenVideoClick}
-              isFullscreen={isFullscreen}
               onPlaybackEvent={onPlaybackEvent}
             />
           )
@@ -141,13 +194,6 @@ export function PlaybackSurface({
               type="button"
               className="lp-player-native-surface"
               aria-label={isPlaying ? "Pause video" : "Play video"}
-              title={isFullscreen ? "Click to show or hide controls. Double-click or press Space to play/pause." : undefined}
-              onClick={(event) => {
-                // Keyboard/assistive activation retains the button's play action.
-                if (!isFullscreen || event.detail === 0) onTogglePlayback?.();
-                else if (event.detail === 1) onFullscreenVideoClick?.();
-              }}
-              onDoubleClick={isFullscreen ? onTogglePlayback : undefined}
               data-player-video
               data-native-renderer="libmpv"
             />

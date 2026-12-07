@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 use super::{paths, recycle::recycle_item};
 use crate::contracts::{CommandError, CommandErrorCode, FolderInfo, FolderReference};
 
-pub(crate) fn folder_info(input: &str) -> Result<FolderInfo, CommandError> {
+pub(crate) fn folder_info(input: &str, include_size: bool) -> Result<FolderInfo, CommandError> {
     let directory = paths::normalize_existing_directory(input)?;
     let metadata = fs::metadata(&directory).map_err(|error| paths::io_error(input, error))?;
     let mut files = 0;
@@ -24,8 +24,43 @@ pub(crate) fn folder_info(input: &str) -> Result<FolderInfo, CommandError> {
         modified_at: metadata.modified().ok().map(paths::system_time_to_rfc3339),
         files,
         folders,
+        size_bytes: if include_size {
+            directory_size(&directory)
+        } else {
+            None
+        },
         recycle_reference: folder_reference(input, &directory),
     })
+}
+
+fn directory_size(directory: &Path) -> Option<u64> {
+    let mut directories = vec![directory.to_path_buf()];
+    let mut bytes = 0_u64;
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).ok()? {
+            let entry = entry.ok()?;
+            let metadata = entry.metadata().ok()?;
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+                    // Junctions and mount points can lead outside this folder.
+                    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                        continue;
+                    }
+                }
+                directories.push(entry.path());
+            } else if metadata.is_file() {
+                bytes = bytes.checked_add(metadata.len())?;
+            }
+        }
+    }
+    Some(bytes)
 }
 
 // Bind confirmation to the actual directory, including its volume, file ID and
@@ -114,7 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counts_all_immediate_entries_and_detects_a_replaced_directory() {
+    fn counts_immediate_entries_sums_nested_files_and_detects_replacement() {
         let root = std::env::temp_dir().join(format!("luna-folder-info-{}", uuid::Uuid::new_v4()));
         let target = root.join("Season");
         let nested = target.join("extras");
@@ -122,8 +157,11 @@ mod tests {
         fs::write(target.join("notes.txt"), b"notes").unwrap();
         fs::write(target.join("clip.mp4"), b"clip").unwrap();
         fs::write(nested.join("bonus.mp4"), b"bonus").unwrap();
-        let info = folder_info(target.to_str().unwrap()).unwrap();
+        let info = folder_info(target.to_str().unwrap(), true).unwrap();
         assert_eq!((info.files, info.folders), (2, 1));
+        assert_eq!(info.size_bytes, Some(14));
+        let delete_details = folder_info(target.to_str().unwrap(), false).unwrap();
+        assert_eq!(delete_details.size_bytes, None);
         #[cfg(windows)]
         {
             let reference = info.recycle_reference.unwrap();
@@ -147,7 +185,7 @@ mod tests {
         let nested = folder.join("extras");
         fs::create_dir(&nested).unwrap();
         fs::write(nested.join("notes.txt"), b"Recycle Bin test fixture").unwrap();
-        let info = folder_info(folder.to_str().unwrap()).unwrap();
+        let info = folder_info(folder.to_str().unwrap(), false).unwrap();
         recycle_folder(&info.recycle_reference.unwrap()).unwrap();
         assert!(!folder.exists());
     }

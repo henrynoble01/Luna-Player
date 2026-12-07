@@ -3,7 +3,7 @@ import type { VirtualItem } from "@tanstack/react-virtual";
 
 import { listLibraryVideos, normalizeCommandError } from "../../services/tauriApi";
 import type { DirectorySnapshot, LibraryScanProgressEvent, MediaItem } from "../../types";
-import type { LibraryFailure, LibraryRequestStatus } from "./libraryTypes";
+import type { CachedThumbnails, LibraryFailure, LibraryRequestStatus } from "./libraryTypes";
 
 interface LibraryCatalog {
   snapshot: DirectorySnapshot | null;
@@ -25,10 +25,22 @@ export const libraryGridMeasurementsAtom = atom<{
   layout: string;
   rows: VirtualItem[];
 } | null>(null);
-export const libraryMediaMeasurementsAtom = atom<{
+interface MediaMeasurements {
+  scope?: string;
   width: number;
   layout: string;
   rows: VirtualItem[];
+}
+
+export const libraryMediaMeasurementsAtom = atom<MediaMeasurements | null>(null);
+export const folderMediaMeasurementsAtom = atom<MediaMeasurements | null>(null);
+export const playbackBrowseViewAtom = atom<{
+  scope: string;
+  query: string;
+  mediaOffset: number;
+  pageOffset: number;
+  snapshot: DirectorySnapshot | null;
+  thumbnails: CachedThumbnails;
 } | null>(null);
 
 const refreshPendingAtom = atom(false);

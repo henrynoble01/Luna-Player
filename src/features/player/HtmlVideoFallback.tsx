@@ -22,8 +22,6 @@ export interface HtmlVideoFallbackProps {
   volume: number;
   speed: number;
   onTogglePlayback?: () => void;
-  onFullscreenVideoClick?: () => void;
-  isFullscreen?: boolean;
   onPlaybackEvent?: (event: PlaybackEvent) => void;
 }
 
@@ -54,8 +52,6 @@ export function HtmlVideoFallback({
   volume,
   speed,
   onTogglePlayback,
-  onFullscreenVideoClick,
-  isFullscreen = false,
   onPlaybackEvent,
 }: HtmlVideoFallbackProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -263,11 +259,7 @@ export function HtmlVideoFallback({
       playsInline
       muted={volume === 0}
       data-player-video
-      onClick={(event) => {
-        if (!isFullscreen) onTogglePlayback?.();
-        else if (event.detail === 1) onFullscreenVideoClick?.();
-      }}
-      onDoubleClick={isFullscreen ? onTogglePlayback : undefined}
+      onClick={onTogglePlayback}
       onLoadedMetadata={(event) => {
         const video = event.currentTarget;
         applyPendingPosition(video);

@@ -120,7 +120,7 @@ export interface PlaybackService {
     listener: (state: PlaybackUpscaleState) => void,
   ): MaybePromise<Unsubscribe>;
   playbackSetPresentation?(presentation: PlaybackPresentation): Promise<void>;
-  subscribeToPointerActivity?(listener: (activity: "move" | "press") => void): MaybePromise<Unsubscribe>;
+  subscribeToPointerActivity?(listener: (activity: "move" | "press" | "doublePress") => void): MaybePromise<Unsubscribe>;
 }
 
 export type Unsubscribe = () => void;

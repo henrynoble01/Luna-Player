@@ -8,6 +8,7 @@ import { settingsAtom } from "../../src/app/state/appAtoms";
 import { AppShell } from "../../src/components/layout/AppShell";
 import { PlayerView } from "../../src/features/player/PlayerView";
 import type { PlaybackService, PlaybackSnapshot, PlayerMedia } from "../../src/features/player/playerTypes";
+import { PLAYER_CONTROLS_IDLE_MS } from "../../src/features/player/usePlayerControlsVisibility";
 
 const appWindow = vi.hoisted(() => ({
   isFullscreen: vi.fn(),
@@ -89,7 +90,8 @@ it("groups the header tools and places playback, navigation, and options below t
   expect(within(headerActions).getByRole("button", { name: "Equalizer" })).toBeInTheDocument();
   expect(within(headerActions).getByRole("button", { name: "Video upscaling" })).toBeInTheDocument();
 
-  const playback = within(screen.getByRole("group", { name: "Playback and volume" }));
+  const playbackGroup = screen.getByRole("group", { name: "Playback and volume" });
+  const playback = within(playbackGroup);
   const transport = screen.getByRole("group", { name: "Playback transport controls" });
   const playbackOptions = screen.getByRole("group", { name: "Playback options" });
   const navigation = within(transport);
@@ -97,10 +99,9 @@ it("groups the header tools and places playback, navigation, and options below t
 
   const seekBar = screen.getByRole("slider", { name: "Seek through video" });
   expect(seekBar.closest(".lp-player-control-row")).toBeNull();
-  expect(screen.getByLabelText("Player controls")).not.toHaveAttribute("data-player-overlay");
-  for (const overlay of [seekBar, transport, playbackOptions, playback.getByRole("button", { name: "Volume controls" })]) {
-    expect(overlay).toHaveAttribute("data-player-overlay");
-  }
+  const controls = screen.getByLabelText("Player controls");
+  expect(controls).not.toHaveAttribute("data-player-overlay");
+  expect(controls.querySelectorAll("[data-player-overlay]")).toHaveLength(0);
   await waitFor(() => expect(playback.getByLabelText(/^Current time /)).toHaveTextContent("0:12 / 1:00"));
   expect(playback.getByRole("button", { name: "Volume controls" })).toBeEnabled();
   expect(navigation.getByRole("button", { name: "Play previous video" })).toBeDisabled();
@@ -110,6 +111,29 @@ it("groups the header tools and places playback, navigation, and options below t
 
   fireEvent.click(playback.getByRole("button", { name: "Pause video" }));
   await waitFor(() => expect(service.playbackPause).toHaveBeenCalledOnce());
+
+  fireEvent.click(options.getByRole("button", { name: "Playback speed" }));
+  expect(options.getByRole("menu", { name: "Playback speed options" })).toHaveAttribute("data-player-overlay");
+});
+
+it("hides the windowed bottom overlay after idle and reveals it over the video on movement", async () => {
+  const { service } = renderPlayer();
+  const video = await surface().findByRole("button", { name: "Pause video" });
+  const controls = screen.getByLabelText("Player controls").closest(".lp-player-bottom")!;
+  vi.useFakeTimers();
+  try {
+    fireEvent.pointerMove(video);
+    act(() => vi.advanceTimersByTime(PLAYER_CONTROLS_IDLE_MS));
+    expect(controls).toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "Audio tracks" }).closest(".lp-player-upper")).not.toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument();
+
+    fireEvent.pointerMove(video);
+    expect(controls).not.toHaveAttribute("inert");
+    expect(service.playbackPause).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("animates skips over browser video without cutting a hole in the native surface", async () => {
@@ -189,12 +213,26 @@ it("places the queue in the left sidebar and preserves selection and sorting", a
   expect(service.playbackOpen).toHaveBeenCalledTimes(1);
 });
 
-it("toggles playback once per click on the WebView surface", async () => {
-  const { service } = renderPlayer();
-  fireEvent.click(await surface().findByRole("button", { name: "Pause video" }));
+it.each([undefined, "http://luna-media.localhost/test"])("toggles playback from the video and Play button, but not toolbar gaps (%s)", async (fallbackSource) => {
+  const { service } = renderPlayer(fallbackSource);
+  await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(1));
+  const video = screen.getByRole("region", { name: `${media.fileName} playback surface` }).querySelector("[data-player-video]")!;
+  const toolbar = screen.getByLabelText("Player controls").closest(".lp-player-bottom")!;
+  fireEvent.click(toolbar);
+  fireEvent.doubleClick(toolbar);
+  expect(service.playbackPause).not.toHaveBeenCalled();
+  const transport = screen.getByRole("group", { name: "Playback transport controls" });
+  fireEvent.wheel(within(transport).getByRole("button", { name: "Skip forward 10 seconds" }), { deltaY: 100 });
+  expect(service.playbackSetVolume).not.toHaveBeenCalled();
+  fireEvent.wheel(transport, { deltaY: 100 });
+  await waitFor(() => expect(service.playbackSetVolume).toHaveBeenLastCalledWith(95));
+  fireEvent.click(video);
   await waitFor(() => expect(service.playbackPause).toHaveBeenCalledTimes(1));
   expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument();
-  fireEvent.click(await surface().findByRole("button", { name: "Play video" }));
+  fireEvent.click(toolbar);
+  expect(service.playbackPlay).toHaveBeenCalledTimes(1);
+  const playback = within(screen.getByRole("group", { name: "Playback and volume" }));
+  fireEvent.click(await playback.findByRole("button", { name: "Play video" }));
   await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(2));
 });
 
@@ -226,53 +264,51 @@ it.each([
 });
 
 it.each([undefined, "http://luna-media.localhost/test"])(
-  "toggles fullscreen controls on video clicks and playback once per double-click (%s)", async (fallbackSource) => {
+  "toggles the windowed bottom bar and all fullscreen controls on single taps (%s)", async (fallbackSource) => {
     const { service } = renderPlayer(fallbackSource);
     await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
-    await screen.findByRole("button", { name: "Exit fullscreen" });
     const region = screen.getByRole("region", { name: `${media.fileName} playback surface` });
     const video = region.querySelector<HTMLElement>("[data-player-video]")!;
     const player = region.closest(".lp-player")!;
-    // A click also closes an open popover, without its pinning effect waking chrome.
-    fireEvent.click(screen.getByRole("button", { name: "Volume controls" }));
-    fireEvent.pointerDown(video);
-    fireEvent.click(video, { detail: 1 });
-    expect(player).toHaveClass("lp-player-controls-hidden");
-    expect(screen.queryByRole("group", { name: "Volume adjustment" })).not.toBeInTheDocument();
-    expect(service.playbackPause).not.toHaveBeenCalled();
+    const toolbar = player.querySelector(".lp-player-bottom")!;
+    const upper = player.querySelector(".lp-player-upper")!;
+    const sidebar = screen.getByRole("complementary", { name: "Player sidebar" });
+    const tap = (detail = 1) => fireEvent.click(video, { detail, clientX: 100, clientY: 100 });
 
+    tap();
+    await waitFor(() => expect(toolbar).toHaveAttribute("inert"));
     fireEvent.pointerMove(video);
-    fireEvent.keyDown(video, { key: "m" });
-    expect(player).toHaveClass("lp-player-controls-hidden");
-    fireEvent.pointerDown(video, { pointerType: "touch" });
-    expect(player).toHaveClass("lp-player-controls-hidden");
-    fireEvent.pointerUp(video, { pointerType: "touch" });
-    fireEvent.click(video, { detail: 1 });
-    expect(player).not.toHaveClass("lp-player-controls-hidden");
-    const doubleClick = () => {
-      fireEvent.pointerDown(video);
-      fireEvent.click(video, { detail: 1 });
-      fireEvent.pointerDown(video);
-      fireEvent.click(video, { detail: 2 });
-      fireEvent.doubleClick(video, { detail: 2 });
-    };
-    doubleClick();
-    await waitFor(() => expect(service.playbackPause).toHaveBeenCalledTimes(1));
-    expect(player).toHaveClass("lp-player-controls-hidden");
-    doubleClick();
-    await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(2));
-    expect(player).not.toHaveClass("lp-player-controls-hidden");
+    expect(toolbar).toHaveAttribute("inert");
+    expect(upper).not.toHaveAttribute("inert");
+    expect(sidebar).not.toHaveAttribute("inert");
+    tap();
+    await waitFor(() => expect(toolbar).not.toHaveAttribute("inert"));
 
-    fireEvent.click(video, { detail: 1 });
-    fireEvent.keyDown(document.body, { key: " " });
-    await waitFor(() => expect(service.playbackPause).toHaveBeenCalledTimes(2));
-    expect(player).toHaveClass("lp-player-controls-hidden");
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    tap();
+    tap(2);
+    await screen.findByRole("button", { name: "Exit fullscreen" });
+    expect(player).toHaveClass("lp-player-fullscreen");
+    expect(toolbar).not.toHaveAttribute("inert");
+
+    fireEvent.click(screen.getByRole("button", { name: "Volume controls" }));
+    tap();
+    await waitFor(() => expect(toolbar).toHaveAttribute("inert"));
+    expect(upper).toHaveAttribute("inert");
+    expect(sidebar).toHaveAttribute("inert");
+    expect(screen.queryByRole("group", { name: "Volume adjustment" })).not.toBeInTheDocument();
+    tap();
+    await waitFor(() => expect(toolbar).not.toHaveAttribute("inert"));
+    expect(upper).not.toHaveAttribute("inert");
+    expect(sidebar).not.toHaveAttribute("inert");
+
+    tap();
+    tap(); // Some touch input reports two clicks with detail=1.
     await screen.findByRole("button", { name: "Enter fullscreen" });
-    expect(player).not.toHaveClass("lp-player-controls-hidden");
-    fireEvent.click(video, { detail: 1 });
-    await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(service.playbackSetFullscreen!).mock.calls).toEqual([[true], [false]]);
+    expect(service.playbackPause).not.toHaveBeenCalled();
+    expect(service.playbackPlay).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document.body, { key: " " });
+    await waitFor(() => expect(service.playbackPause).toHaveBeenCalledTimes(1));
   },
 );
 
@@ -374,6 +410,46 @@ it("toggles fullscreen with F11 from a focused control", async () => {
 it.each([
   { renderer: "native", fallbackSource: undefined },
   { renderer: "browser", fallbackSource: "http://luna-media.localhost/test" },
+])("keeps $renderer playback mounted while switching the player and sidebar layout", async ({ fallbackSource }) => {
+  const { service } = renderPlayer(fallbackSource);
+  const viewport = screen.getByRole("region", { name: `${media.fileName} playback surface` });
+  await waitFor(() => expect(viewport).toHaveAttribute("data-playback-status", "playing"));
+  const video = viewport.querySelector("[data-player-video]");
+  expect(video).toBeVisible();
+  const snapshot = await service.playbackGetState();
+  const finishNativeUpdates: Array<() => void> = [];
+  vi.mocked(service.playbackSetFullscreen!).mockImplementation(() => new Promise((resolve) => {
+    finishNativeUpdates.push(() => resolve(snapshot));
+  }));
+  const player = screen.getByRole("region", { name: "Video player" }).closest(".lp-player")!;
+  const shell = player.closest(".lp-player-shell");
+
+  fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+  const exit = await screen.findByRole("button", { name: "Exit fullscreen" });
+  expect(player).toHaveClass("lp-player-fullscreen");
+  expect(shell).toHaveClass("lp-shell-fullscreen");
+  expect(service.playbackSetFullscreen).toHaveBeenCalledWith(true);
+  expect(viewport.querySelector("[data-player-video]")).toBe(video);
+  expect(video).toBeVisible();
+  expect(viewport).toHaveAttribute("data-playback-status", "playing");
+
+  fireEvent.click(exit);
+  await screen.findByRole("button", { name: "Enter fullscreen" });
+  expect(player).not.toHaveClass("lp-player-fullscreen");
+  expect(shell).not.toHaveClass("lp-shell-fullscreen");
+  expect(service.playbackSetFullscreen).toHaveBeenCalledWith(false);
+  expect(viewport.querySelector("[data-player-video]")).toBe(video);
+  expect(video).toBeVisible();
+  expect(viewport).toHaveAttribute("data-playback-status", "playing");
+  await act(async () => { finishNativeUpdates.forEach((complete) => complete()); });
+  expect(player).not.toHaveClass("lp-player-fullscreen");
+  expect(service.playbackOpen).toHaveBeenCalledTimes(1);
+  expect(service.playbackPause).not.toHaveBeenCalled();
+});
+
+it.each([
+  { renderer: "native", fallbackSource: undefined },
+  { renderer: "browser", fallbackSource: "http://luna-media.localhost/test" },
 ])("shows each sizing mode in the $renderer player and clears the feedback", async ({ fallbackSource }) => {
   const { service } = renderPlayer(fallbackSource);
   const viewport = screen.getByRole("region", { name: `${media.fileName} playback surface` });
@@ -447,21 +523,36 @@ it("closes the speed popover when another panel opens or the fullscreen video is
   fireEvent.pointerDown(video);
   fireEvent.click(video, { detail: 1 });
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  expect(video.closest(".lp-player")).toHaveClass("lp-player-controls-hidden");
+  await waitFor(() => expect(video.closest(".lp-player")).toHaveClass("lp-player-controls-hidden"));
 });
 
-it("hides fullscreen controls without toggling playback and restores the sidebar on exit", async () => {
+it("hides all fullscreen controls on idle and restores the windowed sidebar on exit", async () => {
   const { service } = renderPlayer();
   await surface().findByRole("button", { name: "Pause video" });
   fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
   await screen.findByRole("button", { name: "Exit fullscreen" });
   expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
   const video = surface().getByRole("button", { name: "Pause video" });
-  fireEvent.click(video, { detail: 1 });
+  const player = video.closest(".lp-player")!;
+  const toolbar = player.querySelector(".lp-player-bottom")!;
+  const upper = player.querySelector(".lp-player-upper")!;
+  const sidebar = screen.getByRole("complementary", { name: "Player sidebar" });
+  vi.useFakeTimers();
+  try {
+    // Tab wakes the controls and starts the idle timer without focusing a control.
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => vi.advanceTimersByTime(PLAYER_CONTROLS_IDLE_MS));
+    expect(toolbar).toHaveAttribute("inert");
+    expect(upper).toHaveAttribute("inert");
+    expect(sidebar).toHaveAttribute("inert");
+  } finally {
+    vi.useRealTimers();
+  }
   expect(service.playbackPause).not.toHaveBeenCalled();
-  fireEvent.pointerMove(video);
-  fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen" }));
+  fireEvent.keyDown(document.body, { key: "Escape" });
   await screen.findByRole("button", { name: "Collapse sidebar" });
+  expect(upper).not.toHaveAttribute("inert");
+  expect(sidebar).not.toHaveAttribute("inert");
 });
 
 it("opens the bottom menu with keyboard navigation and dismisses without closing playback", async () => {

@@ -34,7 +34,8 @@ export function Sidebar({
       data-player-overlay={playerMode || undefined}
       aria-label={playerMode ? "Player sidebar" : "Primary navigation"}
       className={cn(
-        "flex h-full w-64 min-w-64 flex-col border-r border-luna-border bg-luna-surface px-3 py-3 transition-[width,min-width,padding] duration-280 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
+        "flex h-full w-64 min-w-64 flex-col border-r border-luna-border bg-luna-surface px-3 py-3",
+        playerMode && "transition-[width,min-width,padding] duration-280 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
         playerMode && !collapsed ? "w-72 min-w-72" : null,
         collapsed ? "w-16 min-w-16 px-2" : null,
         className,

@@ -177,6 +177,7 @@ pub struct FolderInfo {
     pub modified_at: Option<String>,
     pub files: u64,
     pub folders: u64,
+    pub size_bytes: Option<u64>,
     pub recycle_reference: Option<FolderReference>,
 }
 

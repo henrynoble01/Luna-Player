@@ -24,8 +24,6 @@ export function PlaybackToggleButton({ isPlaying, disabled, onTogglePlayback }: 
     <button
       type="button"
       className="lp-player-play-button"
-      data-player-overlay
-      data-player-overlay-rounded
       onClick={onTogglePlayback}
       disabled={disabled}
       aria-label={isPlaying ? "Pause video" : "Play video"}
@@ -50,9 +48,7 @@ export function TransportControls({
 }: TransportControlsProps) {
   return (
     <div
-      className="lp-player-transport"
-      data-player-overlay
-      data-player-overlay-rounded
+      className="lp-player-transport lp-player-control-group"
       role="group"
       aria-label="Playback transport controls"
     >

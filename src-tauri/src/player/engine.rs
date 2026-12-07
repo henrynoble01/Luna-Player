@@ -673,7 +673,7 @@ impl PlaybackManager {
 
     pub fn set_presentation(&self, presentation: SurfacePresentation) -> Result<(), PlaybackError> {
         presentation.validate().map_err(worker_error)?;
-        let inset = if presentation.fullscreen && !presentation.controls_hidden {
+        let inset = if !presentation.controls_hidden {
             presentation.subtitle_bottom_inset
         } else {
             0.0
@@ -1792,7 +1792,12 @@ mod tests {
         manager.play().unwrap();
         assert_eq!(counts.subtitle_insets.lock().unwrap().last(), Some(&0.3));
         manager
-            .set_presentation(presentation(false, false, 0.3))
+            .set_presentation(presentation(false, false, 0.25))
+            .unwrap();
+        manager.play().unwrap();
+        assert_eq!(counts.subtitle_insets.lock().unwrap().last(), Some(&0.25));
+        manager
+            .set_presentation(presentation(false, true, 0.25))
             .unwrap();
         manager.play().unwrap();
         assert_eq!(counts.subtitle_insets.lock().unwrap().last(), Some(&0.0));

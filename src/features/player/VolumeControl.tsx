@@ -58,8 +58,6 @@ export function VolumeControl({
         ref={triggerRef}
         type="button"
         className="lp-player-icon-button lp-player-shortcut"
-        data-player-overlay
-        data-player-overlay-rounded
         onClick={() => setOpen(!open)}
         disabled={disabled}
         aria-label="Volume controls"

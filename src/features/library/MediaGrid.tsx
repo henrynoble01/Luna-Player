@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useStore } from "jotai";
-import { libraryMediaMeasurementsAtom } from "./libraryState";
+import { folderMediaMeasurementsAtom, libraryMediaMeasurementsAtom } from "./libraryState";
 import type { Density, MediaItem, ViewMode } from "../../types";
 import { MediaCard, type MediaCardInteractions } from "./MediaCard";
 import { LibraryIcon } from "./libraryIcons";
@@ -18,6 +18,8 @@ export interface MediaGridProps extends MediaCardInteractions {
   thumbnailSize?: number;
   groups?: MediaGroup[];
   scrollRootRef?: RefObject<HTMLDivElement | null>;
+  mediaScrollRef?: RefObject<HTMLDivElement | null>;
+  measurementScope?: string;
   onOpenMedia: (media: MediaItem) => void;
   onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
@@ -97,6 +99,8 @@ export function MediaGrid({
   thumbnailSize = 176,
   groups,
   scrollRootRef,
+  mediaScrollRef,
+  measurementScope,
   onOpenMedia,
   onRequestThumbnail,
   getThumbnailState,
@@ -112,10 +116,14 @@ export function MediaGrid({
 }: MediaGridProps) {
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const scrollRef = scrollRootRef ?? localScrollRef;
+  const scrollRef = scrollRootRef ?? mediaScrollRef ?? localScrollRef;
   const store = useStore();
+  const measurementsAtom = measurementScope ? folderMediaMeasurementsAtom : libraryMediaMeasurementsAtom;
   const rememberScroll = initialScrollOffset !== undefined;
-  const [savedMeasurements] = useState(() => rememberScroll ? store.get(libraryMediaMeasurementsAtom) : null);
+  const [savedMeasurements] = useState(() => {
+    const cached = rememberScroll ? store.get(measurementsAtom) : null;
+    return cached?.scope === measurementScope ? cached : null;
+  });
   const width = useElementWidth(scrollRef, savedMeasurements?.width);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
   const columns = gridColumnCount(width, density, thumbnailSize);
@@ -152,8 +160,8 @@ export function MediaGrid({
 
   useLayoutEffect(() => {
     if (!rememberScroll) return;
-    return () => store.set(libraryMediaMeasurementsAtom, { width, layout, rows: virtualizer.takeSnapshot() });
-  }, [layout, rememberScroll, store, virtualizer, width]);
+    return () => store.set(measurementsAtom, { scope: measurementScope, width, layout, rows: virtualizer.takeSnapshot() });
+  }, [layout, measurementScope, measurementsAtom, rememberScroll, store, virtualizer, width]);
 
   if (media.length === 0) return null;
 
@@ -185,10 +193,10 @@ export function MediaGrid({
             : (fillAvailableHeight
                 ? "min-h-0 flex-1"
                 : "h-[min(64vh,46rem)] min-h-56") +
-              " overflow-auto rounded-2xl border border-luna-border bg-luna-canvas p-2" +
+              " overflow-auto rounded-2xl border border-luna-border bg-luna-canvas p-2 [overflow-anchor:none]" +
               (lastPlayedMediaId ? " pb-20" : "")
         }
-        ref={scrollRootRef ? undefined : localScrollRef}
+        ref={scrollRootRef ? undefined : scrollRef}
         role='region'
       >
         <div

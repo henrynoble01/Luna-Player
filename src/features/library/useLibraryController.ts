@@ -22,6 +22,7 @@ import type {
 import {
   DEFAULT_LIBRARY_PREFERENCES,
   EMPTY_THUMBNAIL_STATE,
+  type CachedThumbnails,
   type LibraryFailure,
   type LibraryPreferences,
   type LibraryRequestStatus,
@@ -42,7 +43,10 @@ import {
 } from "./libraryState";
 
 export interface UseLibraryControllerOptions {
+  initialFolderQuery?: string;
   initialFolderPath?: string | null;
+  initialFolderSnapshot?: DirectorySnapshot;
+  initialThumbnails?: CachedThumbnails;
   routeContext: LibraryRouteContext;
   globalLibrary?: boolean;
   settings: AppSettings;
@@ -75,6 +79,7 @@ export interface LibraryController {
   retry: () => void;
   requestThumbnail: (media: MediaItem) => Promise<ThumbnailPayload | null>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
+  cachedThumbnails: CachedThumbnails;
 }
 
 const THUMBNAIL_MIN = 96;
@@ -143,6 +148,9 @@ function toMediaReference(media: MediaItem): MediaReference {
 
 export function useLibraryController({
   initialFolderPath,
+  initialFolderQuery = "",
+  initialFolderSnapshot,
+  initialThumbnails,
   routeContext,
   globalLibrary = false,
   settings,
@@ -151,10 +159,10 @@ export function useLibraryController({
   const [path, setPath] = useState<string | null>(() =>
     globalLibrary ? null : normalizePath(initialFolderPath)
   );
-  const [folderSnapshot, setSnapshot] = useState<DirectorySnapshot | null>(null);
-  const [folderStatus, setStatus] = useState<LibraryRequestStatus>("idle");
+  const [folderSnapshot, setSnapshot] = useState<DirectorySnapshot | null>(initialFolderSnapshot ?? null);
+  const [folderStatus, setStatus] = useState<LibraryRequestStatus>(initialFolderSnapshot ? "ready" : "idle");
   const [folderError, setError] = useState<LibraryFailure | null>(null);
-  const [folderQuery, setFolderQuery] = useState("");
+  const [folderQuery, setFolderQuery] = useState(initialFolderQuery);
   const [libraryQuery, setLibraryQuery] = useAtom(libraryQueryAtom);
   const catalog = useAtomValue(libraryCatalogAtom);
   const scanProgress = useAtomValue(libraryScanProgressAtom);
@@ -166,13 +174,21 @@ export function useLibraryController({
   const error = globalLibrary ? catalog.error : folderError;
   const query = globalLibrary ? libraryQuery : folderQuery;
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [thumbnailStates, setThumbnailStates] = useState<
-    Record<string, ThumbnailState>
-  >({});
+  const [thumbnailCache] = useState(() => {
+    const cache = new Map<string, ThumbnailPayload | null>();
+    for (const [key, payload] of initialThumbnails ?? []) {
+      if (payload) cache.set(key, payload);
+    }
+    return cache;
+  });
+  const [thumbnailStates, setThumbnailStates] = useState<Record<string, ThumbnailState>>({});
 
   const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
-  const thumbnailCacheRef = useRef(new Map<string, ThumbnailPayload | null>());
+  const refreshOnReturn = useRef(initialFolderSnapshot && {
+    path: normalizePath(initialFolderPath),
+    query: initialFolderQuery,
+  });
   const thumbnailInflightRef = useRef(
     new Map<string, Promise<ThumbnailPayload | null>>(),
   );
@@ -198,8 +214,8 @@ export function useLibraryController({
     setPath((
       currentPath,
     ) => (currentPath === nextPath ? currentPath : nextPath));
-    setFolderQuery("");
-  }, [globalLibrary, initialFolderPath]);
+    setFolderQuery(initialFolderQuery);
+  }, [globalLibrary, initialFolderPath, initialFolderQuery]);
 
   useEffect(() => {
     if (globalLibrary) void loadCatalog("initial");
@@ -239,7 +255,7 @@ export function useLibraryController({
       setThumbnailStates((current) => {
         const matchingKey = Object.keys(current).find((key) => key.startsWith(localKeyPrefix));
         const key = matchingKey ?? `${payload.mediaId}:${preferences.thumbnailSize}`;
-        thumbnailCacheRef.current.set(key, payload);
+        thumbnailCache.set(key, payload);
         return {
           ...current,
           [key]: { status: "ready", payload },
@@ -256,7 +272,7 @@ export function useLibraryController({
       unsubscribeThumbnail?.();
       unsubscribeDirectory?.();
     };
-  }, [globalLibrary, path, preferences.thumbnailSize]);
+  }, [globalLibrary, path, preferences.thumbnailSize, thumbnailCache]);
 
   const setViewMode = useCallback(
     (nextViewMode: ViewMode) => {
@@ -306,11 +322,16 @@ export function useLibraryController({
       return;
     }
 
-    setError(null);
-    setStatus("loading");
-    setSnapshot((currentSnapshot) =>
-      currentSnapshot?.canonicalPath === path ? currentSnapshot : null
-    );
+    const returnView = refreshOnReturn.current;
+    const refreshInBackground = returnView?.path === path && returnView.query === folderQuery;
+    if (!refreshInBackground) {
+      refreshOnReturn.current = undefined;
+      setError(null);
+      setStatus("loading");
+      setSnapshot((currentSnapshot) =>
+        currentSnapshot?.canonicalPath === path ? currentSnapshot : null
+      );
+    }
 
     const options: DirectoryOptions = {
       query: folderQuery,
@@ -324,12 +345,14 @@ export function useLibraryController({
       .listDirectory(path, options)
       .then((nextSnapshot) => {
         if (disposed || requestIdRef.current !== requestId) return;
+        refreshOnReturn.current = undefined;
         setSnapshot(nextSnapshot);
         setStatus("ready");
         setError(null);
       })
       .catch((requestError: unknown) => {
         if (disposed || requestIdRef.current !== requestId) return;
+        refreshOnReturn.current = undefined;
         setSnapshot(null);
         setStatus("error");
         setError(normalizeFailure(requestError, path));
@@ -362,12 +385,12 @@ export function useLibraryController({
 
   const thumbnailStateFor = useCallback(
     (media: MediaItem): ThumbnailState => {
-      return (
-        thumbnailStates[thumbnailCacheKey(media, preferences.thumbnailSize)] ??
-          EMPTY_THUMBNAIL_STATE
-      );
+      const key = thumbnailCacheKey(media, preferences.thumbnailSize);
+      const cached = thumbnailCache.get(key);
+      if (cached !== undefined) return { status: cached ? "ready" : "missing", payload: cached };
+      return thumbnailStates[key] ?? EMPTY_THUMBNAIL_STATE;
     },
-    [preferences.thumbnailSize, thumbnailStates],
+    [preferences.thumbnailSize, thumbnailCache, thumbnailStates],
   );
 
   const requestThumbnail = useCallback(
@@ -376,7 +399,7 @@ export function useLibraryController({
 
       const size = preferences.thumbnailSize;
       const cacheKey = thumbnailCacheKey(media, size);
-      const cached = thumbnailCacheRef.current.get(cacheKey);
+      const cached = thumbnailCache.get(cacheKey);
       if (cached !== undefined) {
         if (mountedRef.current) {
           setThumbnailStates((current) => ({
@@ -403,7 +426,7 @@ export function useLibraryController({
       const request = tauriApi
         .getThumbnail(toMediaReference(media), size, true)
         .then((payload) => {
-          thumbnailCacheRef.current.set(cacheKey, payload);
+          thumbnailCache.set(cacheKey, payload);
           if (mountedRef.current) {
             setThumbnailStates((current) => ({
               ...current,
@@ -431,7 +454,7 @@ export function useLibraryController({
       thumbnailInflightRef.current.set(cacheKey, request);
       return request;
     },
-    [preferences.thumbnailSize],
+    [preferences.thumbnailSize, thumbnailCache],
   );
 
   const visibleEntries = useMemo(
@@ -480,5 +503,6 @@ export function useLibraryController({
     retry,
     requestThumbnail,
     getThumbnailState: thumbnailStateFor,
+    cachedThumbnails: thumbnailCache,
   };
 }

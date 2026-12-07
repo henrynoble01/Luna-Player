@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { VolumeControl } from "../../src/features/player/VolumeControl";
-import { useFullscreenControls, FULLSCREEN_IDLE_MS } from "../../src/features/player/useFullscreenControls";
+import { usePlayerControlsVisibility, PLAYER_CONTROLS_IDLE_MS } from "../../src/features/player/usePlayerControlsVisibility";
 import type { PlaybackService } from "../../src/features/player/playerTypes";
 
 afterEach(() => vi.useRealTimers());
@@ -47,32 +47,35 @@ it.each([false, true])("never changes mute or volume when toggling the volume pa
 
 function setupChrome() {
   vi.useFakeTimers();
-  let nativeActivity = (_activity: "move" | "press") => {};
+  let nativeActivity = (_activity: "move" | "press" | "doublePress") => {};
   const videoPress = vi.fn();
+  const videoDoublePress = vi.fn();
   const unsubscribe = vi.fn();
-  const service = { subscribeToPointerActivity: (listener: (activity: "move" | "press") => void) => {
+  const service = { subscribeToPointerActivity: (listener: typeof nativeActivity) => {
     nativeActivity = listener;
     return unsubscribe;
   } } as PlaybackService;
   function Harness({ fullscreen = true, pinned = false }) {
     const rootRef = useRef<HTMLDivElement>(null);
-    const { hidden, cursorHidden } = useFullscreenControls({ fullscreen, pinned, rootRef, service, onVideoPress: videoPress });
+    const { hidden, cursorHidden } = usePlayerControlsVisibility({ fullscreen, pinned, rootRef, service,
+      onVideoPress: videoPress, onVideoDoublePress: videoDoublePress });
     return <div ref={rootRef} data-testid="chrome" data-hidden={hidden} data-cursor-hidden={cursorHidden}>
       <button>Control</button><input type="range" aria-label="Test slider" />
     </div>;
   }
   const view = render(<Harness />);
-  const advance = (duration = FULLSCREEN_IDLE_MS) => act(() => vi.advanceTimersByTime(duration));
+  const advance = (duration = PLAYER_CONTROLS_IDLE_MS) => act(() => vi.advanceTimersByTime(duration));
   const hidden = () => expect(screen.getByTestId("chrome")).toHaveAttribute("data-hidden", "true");
   const visible = () => expect(screen.getByTestId("chrome")).toHaveAttribute("data-hidden", "false");
   return { ...view, Harness, advance, hidden, visible,
     nativePress: () => act(() => nativeActivity("press")),
+    nativeDoublePress: () => act(() => nativeActivity("doublePress")), videoDoublePress,
     nativeMove: () => act(() => nativeActivity("move")), videoPress, unsubscribe };
 }
 
 it("hides on schedule through movement and wakes on native video presses", async () => {
   const chrome = setupChrome();
-  chrome.visible(); chrome.advance(FULLSCREEN_IDLE_MS - 1);
+  chrome.visible(); chrome.advance(PLAYER_CONTROLS_IDLE_MS - 1);
   fireEvent.pointerMove(screen.getByTestId("chrome"));
   chrome.advance(1);
   chrome.hidden();
@@ -84,13 +87,36 @@ it("hides on schedule through movement and wakes on native video presses", async
   chrome.nativePress(); chrome.visible();
   expect(chrome.videoPress).toHaveBeenCalledOnce();
   chrome.nativePress(); chrome.hidden();
+  chrome.nativeDoublePress(); chrome.hidden();
+  expect(chrome.videoDoublePress).toHaveBeenCalledOnce();
+  expect(chrome.videoPress).toHaveBeenCalledTimes(2);
   chrome.rerender(<chrome.Harness fullscreen={false} />);
-  chrome.advance(); chrome.visible();
+  chrome.visible();
+  chrome.advance(); chrome.hidden();
   chrome.nativePress(); chrome.visible();
   await act(async () => {});
   chrome.unmount();
   expect(chrome.unsubscribe).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("keeps windowed controls visible during pointer activity and reveals them again after idle", () => {
+  const chrome = setupChrome();
+  chrome.rerender(<chrome.Harness fullscreen={false} />);
+  const root = screen.getByTestId("chrome");
+  chrome.advance(PLAYER_CONTROLS_IDLE_MS - 1);
+  fireEvent.pointerMove(root);
+  chrome.advance(1); chrome.visible();
+  chrome.advance(); chrome.hidden();
+  expect(root).toHaveAttribute("data-cursor-hidden", "false");
+
+  chrome.nativeMove(); chrome.visible();
+  chrome.advance(); chrome.hidden();
+  fireEvent.pointerMove(root);
+  chrome.visible();
+  chrome.advance(); chrome.hidden();
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  chrome.visible();
 });
 
 it("shows the idle cursor on browser and native movement while the controls stay hidden", () => {

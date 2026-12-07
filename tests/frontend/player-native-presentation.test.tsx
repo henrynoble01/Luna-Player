@@ -70,7 +70,7 @@ it("honors reduced motion and responds to preference changes without a layout ch
   } finally { vi.unstubAllGlobals(); }
 });
 
-it("lifts subtitles above measured fullscreen controls and resets on hide, exit, and teardown", async () => {
+it("reports toolbar click bounds separately from video cutouts and lifts subtitles in both window modes", async () => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.classList.contains("lp-player-surface-frame")) return new DOMRect(100, 50, 900, 600);
     if (this.classList.contains("lp-player-bottom")) {
@@ -89,18 +89,23 @@ it("lifts subtitles above measured fullscreen controls and resets on hide, exit,
     useNativePresentation(root, service, { fullscreen, controlsHidden: hidden, cursorHidden }, vi.fn());
     return <div ref={root}>
       <div className="lp-player-surface-frame" />
-      <div className="lp-player-bottom" data-player-overlay style={{ height, visibility: visible ? "visible" : "hidden" }}>Controls</div>
+      <div className="lp-player-bottom" style={{ height, visibility: visible ? "visible" : "hidden" }}>Controls</div>
     </div>;
   }
   const view = render(<Harness />);
-  await waitFor(() => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ subtitleBottomInset: 0.18 })));
+  await waitFor(() => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+    bottomControlsBounds: { x: 100, y: 550, width: 900, height: 100 }, overlays: [], subtitleBottomInset: 0.18,
+  })));
   // Responsive wrapping increases the toolbar height; the reserved area follows it.
   view.rerender(<Harness height={160} />);
-  await waitFor(() => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ subtitleBottomInset: 0.28 })));
+  await waitFor(() => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+    bottomControlsBounds: { x: 100, y: 490, width: 900, height: 160 }, subtitleBottomInset: 0.28,
+  })));
   // These state changes do not alter the DOM: the hook must schedule its own measurement.
   view.rerender(<Harness height={160} hidden cursorHidden />);
   await waitFor(() => expect(send.mock.lastCall?.[0]).toMatchObject({ fullscreen: true, controlsHidden: true, cursorHidden: true }));
   expect(send.mock.lastCall?.[0].subtitleBottomInset).toBeUndefined();
+  expect(send.mock.lastCall?.[0].bottomControlsBounds).toBeUndefined();
   view.rerender(<Harness height={160} hidden />);
   await waitFor(() => expect(send.mock.lastCall?.[0]).toMatchObject({ fullscreen: true, controlsHidden: true, cursorHidden: false }));
   expect(send.mock.lastCall?.[0].subtitleBottomInset).toBeUndefined();
@@ -108,10 +113,16 @@ it("lifts subtitles above measured fullscreen controls and resets on hide, exit,
   await waitFor(() => expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ subtitleBottomInset: 0.18 })));
   view.rerender(<Harness fullscreen={false} />);
   await waitFor(() => expect(send.mock.lastCall?.[0]).toMatchObject({ fullscreen: false, controlsHidden: false }));
+  expect(send.mock.lastCall?.[0].subtitleBottomInset).toBe(0.18);
+  expect(send.mock.lastCall?.[0].bottomControlsBounds).toEqual({ x: 100, y: 550, width: 900, height: 100 });
+  view.rerender(<Harness fullscreen={false} hidden />);
+  await waitFor(() => expect(send.mock.lastCall?.[0]).toMatchObject({ fullscreen: false, controlsHidden: true }));
   expect(send.mock.lastCall?.[0].subtitleBottomInset).toBeUndefined();
+  expect(send.mock.lastCall?.[0].bottomControlsBounds).toBeUndefined();
   view.rerender(<Harness visible={false} />);
-  await waitFor(() => expect(send.mock.lastCall?.[0].overlays).toEqual([]));
+  await waitFor(() => expect(send.mock.lastCall?.[0]).toMatchObject({ fullscreen: true, controlsHidden: false }));
   expect(send.mock.lastCall?.[0].subtitleBottomInset).toBeUndefined();
+  expect(send.mock.lastCall?.[0].bottomControlsBounds).toBeUndefined();
   view.rerender(<Harness />);
   await waitFor(() => expect(send.mock.lastCall?.[0].subtitleBottomInset).toBe(0.18));
   view.unmount();

@@ -140,7 +140,7 @@ it("resumes saved progress for both automatic and manual queue selection without
   const banner = screen.getByRole("region", { name: "Resumed playback" });
   expect(banner).toHaveTextContent("Resumed at 0:12. Start from the beginning?");
   expect(banner.parentElement).toHaveClass("lp-player-upper", "lp-player-chrome");
-  expect(banner.previousElementSibling).toHaveAttribute("aria-label", "Playback shortcuts");
+  expect(banner.previousElementSibling).toHaveClass("lp-player-header");
   expect(banner).not.toHaveAttribute("aria-modal");
   expect(service.playbackOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: second.id }), 12000);
   const seekCount = vi.mocked(service.playbackSeek).mock.calls.length;

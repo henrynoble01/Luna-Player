@@ -2,16 +2,17 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { PlaybackPresentation } from "../../types";
 import type { PlaybackService } from "./playerTypes";
 
-function subtitleBottomInset(root: HTMLElement, fullscreen: boolean, controlsHidden: boolean): number {
-  if (!fullscreen || controlsHidden) return 0;
+function visibleControlsBounds(controls: HTMLElement | null): DOMRect | undefined {
+  if (!controls?.getClientRects().length || getComputedStyle(controls).visibility === "hidden") return;
+  const bounds = controls.getBoundingClientRect();
+  if (bounds.width > 0 && bounds.height > 0) return bounds;
+}
+
+function subtitleBottomInset(root: HTMLElement, bar: DOMRect): number {
   const viewport = root.querySelector<HTMLElement>(".lp-player-surface-frame");
-  const controls = root.querySelector<HTMLElement>(".lp-player-bottom");
-  if (!viewport || !controls || !controls.getClientRects().length) return 0;
-  const style = getComputedStyle(controls);
-  if (style.visibility === "hidden" || style.display === "none") return 0;
+  if (!viewport) return 0;
   const video = viewport.getBoundingClientRect();
-  const bar = controls.getBoundingClientRect();
-  if (video.height <= 0 || bar.height <= 0 || bar.top >= video.bottom || bar.bottom <= video.top ||
+  if (video.height <= 0 || bar.top >= video.bottom || bar.bottom <= video.top ||
     bar.right <= video.left || bar.left >= video.right) return 0;
   // CSS coordinates cancel out in this ratio, including Windows DPI scaling.
   // Leave a small gap above the seek bar as well as the occupied controls area.
@@ -56,13 +57,19 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
             ...(Number.isFinite(radius) && radius > 0
               ? { borderRadius: Math.min(radius, rect.width / 2, rect.height / 2) } : {}) };
         }).filter((rect) => rect.width > 0 && rect.height > 0).slice(0, 32);
-      const inset = subtitleBottomInset(root, state.current.fullscreen, state.current.controlsHidden);
+      const controls = root.querySelector<HTMLElement>(".lp-player-bottom");
+      const bar = state.current.controlsHidden ? undefined : visibleControlsBounds(controls);
+      const inset = bar ? subtitleBottomInset(root, bar) : 0;
       const next = { fullscreen: state.current.fullscreen, controlsHidden: state.current.controlsHidden, overlays,
         cursorHidden: state.current.cursorHidden,
         animateSubtitlePosition: !motion?.matches,
+        ...(bar ? { bottomControlsBounds: { x: bar.x, y: bar.y, width: bar.width, height: bar.height } } : {}),
         ...(inset > 0 ? { subtitleBottomInset: inset } : {}) };
       const key = JSON.stringify(next);
       if (key !== previous) { previous = key; pending = next; void flush(); }
+      const viewport = root.querySelector(".lp-player-surface-frame");
+      if (viewport) resize?.observe(viewport);
+      if (controls) resize?.observe(controls);
       root.querySelectorAll<HTMLElement>("[data-player-overlay]").forEach((element) => resize?.observe(element));
     };
     const schedule = () => { if (!frame && !stopped) frame = requestAnimationFrame(measure); };

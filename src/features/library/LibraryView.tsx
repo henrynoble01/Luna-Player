@@ -24,7 +24,7 @@ import { sortDirectoryEntries } from "./librarySelectors";
 import { displayFolderName, formatDuration } from "./libraryFormatters";
 import { LibraryIcon } from "./libraryIcons";
 import type { LibraryRouteContext, RecycledFolder } from "./libraryTypes";
-import { libraryScrollOffsetAtom, libraryVideoScrollOffsetAtom } from "./libraryState";
+import { libraryScrollOffsetAtom, libraryVideoScrollOffsetAtom, playbackBrowseViewAtom } from "./libraryState";
 import { useLibraryController } from "./useLibraryController";
 import { useMediaActions } from "./useMediaActions";
 import { MediaActions } from "./MediaActions";
@@ -134,23 +134,40 @@ function LibraryContent({
 }: LibraryViewProps & { browseButtonRef: RefObject<HTMLButtonElement | null> }) {
   const topBarContent = useContext(TopBarContentContext);
   const libraryScrollRef = useRef<HTMLDivElement>(null);
+  const mediaScrollRef = useRef<HTMLDivElement>(null);
+  const libraryOffsetAtOpen = useRef<number | null>(null);
   const store = useStore();
   const allVideos = globalLibrary && settings.libraryBrowseMode === "all";
   const scrollOffsetAtom = allVideos ? libraryVideoScrollOffsetAtom : libraryScrollOffsetAtom;
   const [initialScrollOffset] = useState(() => globalLibrary ? store.get(scrollOffsetAtom) : 0);
+  const initialScope = globalLibrary ? "library" : initialFolderPath ? `${routeContext}:${folderKey(initialFolderPath)}` : null;
+  const [returnView] = useState(() => {
+    const saved = store.get(playbackBrowseViewAtom);
+    return saved?.scope === initialScope ? saved : null;
+  });
+  const pendingRestore = useRef(returnView);
   useLayoutEffect(() => {
     const scrollRoot = libraryScrollRef.current;
     if (!globalLibrary || !scrollRoot) return;
-    return () => store.set(scrollOffsetAtom, scrollRoot.scrollTop);
+    return () => store.set(scrollOffsetAtom, libraryOffsetAtOpen.current ?? scrollRoot.scrollTop);
   }, [globalLibrary, scrollOffsetAtom, store]);
 
   const controller = useLibraryController({
     initialFolderPath,
+    initialFolderQuery: globalLibrary ? undefined : returnView?.query,
+    initialFolderSnapshot: returnView?.snapshot ?? undefined,
+    initialThumbnails: returnView?.thumbnails,
     routeContext,
     globalLibrary,
     settings,
     onSettingsChange,
   });
+  const folderScope = !globalLibrary && controller.path ? `${routeContext}:${folderKey(controller.path)}` : null;
+  const scope = globalLibrary ? "library" : folderScope;
+  const savedView = pendingRestore.current?.scope === scope &&
+    pendingRestore.current.query === controller.query ? pendingRestore.current : null;
+  const mediaOffset = allVideos ? initialScrollOffset : folderScope ? savedView?.mediaOffset ?? 0 : undefined;
+  const measurementScope = folderScope ? `${folderScope}:${controller.query}` : undefined;
 
   const { latest, byFolder } = useAtomValue(lastPlayedTargetsAtom);
   const lastPlayedFolderKey = latest ? directFolderForMedia(latest.media.canonicalPath).key : undefined;
@@ -200,12 +217,26 @@ function LibraryContent({
     [navigateToFolder],
   );
 
-  const handleOpenMedia = useCallback(
-    (mediaItem: MediaItem) => {
-      onOpenMedia(mediaItem, controller.playableMedia);
-    },
-    [controller.playableMedia, onOpenMedia],
-  );
+  const rememberPlaybackPosition = useCallback(() => {
+    if (globalLibrary) {
+      libraryOffsetAtOpen.current = libraryScrollRef.current?.scrollTop ?? 0;
+    }
+    if (scope) {
+      store.set(playbackBrowseViewAtom, {
+        scope,
+        query: controller.query,
+        mediaOffset: mediaScrollRef.current?.scrollTop ?? 0,
+        pageOffset: libraryScrollRef.current?.closest("main")?.scrollTop ?? 0,
+        snapshot: globalLibrary ? null : controller.snapshot,
+        thumbnails: controller.cachedThumbnails,
+      });
+    }
+  }, [controller.cachedThumbnails, controller.query, controller.snapshot, globalLibrary, scope, store]);
+
+  const handleOpenMedia = useCallback((mediaItem: MediaItem) => {
+    rememberPlaybackPosition();
+    onOpenMedia(mediaItem, controller.playableMedia);
+  }, [controller.playableMedia, onOpenMedia, rememberPlaybackPosition]);
 
   const handleOpenVideoFolder = useCallback(
     (folder: FolderItem) => {
@@ -245,6 +276,15 @@ function LibraryContent({
     (globalLibrary && Boolean(controller.snapshot)) ||
     controller.status === "ready" ||
     (!globalLibrary && controller.status === "idle" && !controller.path);
+  useLayoutEffect(() => {
+    if (!savedView || !showEntries || !hasVisibleEntries) return;
+    if (!globalLibrary) {
+      const page = libraryScrollRef.current?.closest("main");
+      if (page) page.scrollTop = savedView.pageOffset;
+    }
+    pendingRestore.current = null;
+    if (store.get(playbackBrowseViewAtom) === savedView) store.set(playbackBrowseViewAtom, null);
+  }, [globalLibrary, hasVisibleEntries, savedView, showEntries, store]);
   const title = globalLibrary
     ? "Library"
     : routeContext === "videos"
@@ -420,7 +460,9 @@ function LibraryContent({
                   {controller.viewMode === "list" ? (
                     <MediaList
                       lastPlayedMediaId={target?.media.id}
-                      initialScrollOffset={allVideos ? initialScrollOffset : undefined}
+                      initialScrollOffset={mediaOffset}
+                      mediaScrollRef={mediaScrollRef}
+                      measurementScope={measurementScope}
                       showFolderContext={allVideos}
                       fillAvailableHeight={fillAvailableHeight}
                       {...mediaActions.cardInteractions}
@@ -437,7 +479,9 @@ function LibraryContent({
                   ) : (
                     <MediaGrid
                       lastPlayedMediaId={target?.media.id}
-                      initialScrollOffset={allVideos ? initialScrollOffset : undefined}
+                      initialScrollOffset={mediaOffset}
+                      mediaScrollRef={mediaScrollRef}
+                      measurementScope={measurementScope}
                       showFolderContext={allVideos}
                       fillAvailableHeight={fillAvailableHeight}
                       {...mediaActions.cardInteractions}
@@ -468,6 +512,7 @@ function LibraryContent({
           className="fixed bottom-5 right-5 z-20 grid size-14 place-items-center rounded-full bg-luna-accent text-luna-on-accent shadow-lg transition-colors hover:bg-luna-accent-strong focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-luna-accent sm:bottom-6 sm:right-8"
           onClick={() => {
             const queue = controller.playableMedia;
+            rememberPlaybackPosition();
             onOpenMedia(target.media, queue.some((item) => item.id === target.media.id) ? queue : [target.media]);
           }}
         >

@@ -49,7 +49,8 @@ beforeEach(() => {
   vi.mocked(api.listLibraryVideos).mockImplementation(async () => snapshot("luna://all-videos",
     moved ? [] : [{ kind: "media", media: video }]));
   vi.mocked(api.getFolderInfo).mockResolvedValue({
-    canonicalPath: path, modifiedAt: null, files: 7, folders: 2, recycleReference: reference,
+    canonicalPath: path, modifiedAt: null, files: 7, folders: 2, sizeBytes: 1_610_612_736,
+    recycleReference: reference,
   });
   vi.mocked(api.recycleFolder).mockImplementation(async () => { moved = true; return parent; });
 });
@@ -92,11 +93,14 @@ it.each([
   expect(await dialog.findByText("7")).toBeVisible();
   expect(dialog.getByText("2")).toBeVisible();
   expect(dialog.getByText(path)).toBeVisible();
-  expect(api.getFolderInfo).toHaveBeenCalledWith(path);
+  expect(dialog.getByText("Size")).toBeVisible();
+  expect(dialog.getByText("1.50 GB")).toBeVisible();
+  expect(api.getFolderInfo).toHaveBeenCalledWith(path, true);
   fireEvent.click(dialog.getByRole("button", { name: "Close", exact: true }));
   expect(card).toHaveFocus();
   fireEvent.contextMenu(card);
   choose("Delete…");
+  expect(api.getFolderInfo).toHaveBeenLastCalledWith(path, false);
   expect(screen.getByRole("dialog")).toHaveTextContent("all files and subfolders");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(api.recycleFolder).not.toHaveBeenCalled();
@@ -114,6 +118,11 @@ it.each([folderRoute(path), folderVideosRoute(path)])("leaves the open folder af
   await screen.findByRole("button", { name: /^episode\.mp4,/ });
   fireEvent.click(screen.getByRole("button", { name: "Folder actions for Lucky" }));
   expect(screen.queryByRole("menuitem", { name: "Open folder" })).toBeNull();
+  choose("Info");
+  const info = within(screen.getByRole("dialog", { name: "Folder info" }));
+  expect(await info.findByText("1.50 GB")).toBeVisible();
+  fireEvent.click(info.getByRole("button", { name: "Close", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Folder actions for Lucky" }));
   choose("Delete…");
   await confirmMove();
   expect(await screen.findByRole("button", { name: "Folder actions for Videos" })).toBeVisible();

@@ -64,7 +64,7 @@ export function PlayerControls({
         onSeek={onSeek}
         renderControls={(timestamp) => (
           <div className="lp-player-control-row">
-            <div className="lp-player-control-start" role="group" aria-label="Playback and volume">
+            <div className="lp-player-control-start lp-player-control-group" role="group" aria-label="Playback and volume">
               <PlaybackToggleButton isPlaying={isPlaying} disabled={disabled} onTogglePlayback={onTogglePlayback} />
               {volumeControl}
               {timestamp}
@@ -79,7 +79,7 @@ export function PlayerControls({
               onSkipForward={onSkipForward}
               onNext={onNext}
             />
-            <div className="lp-player-control-actions" role="group" aria-label="Playback options" data-player-overlay data-player-overlay-rounded>
+            <div className="lp-player-control-actions lp-player-control-group" role="group" aria-label="Playback options">
               {playbackOptions}
               <button type="button" className="lp-player-icon-button lp-player-sizing" disabled={disabled || sizingPending}
                 onClick={onCycleSizing} aria-label={`Video size: ${VIDEO_SIZING_LABELS[sizingMode]}`}

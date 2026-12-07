@@ -4,7 +4,6 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from
 import {
   clampPosition,
   formatDuration,
-  formatPercentage,
 } from "./playerFormatters";
 
 export interface SeekBarProps {
@@ -19,6 +18,7 @@ export interface SeekBarProps {
 
 const MAX_CLOCK_CORRECTION_MS = 2_500;
 const CLOCK_NUDGE_FACTOR = 0.2;
+const SEEK_STEP_MS = 100;
 
 function nowMs(): number {
   return typeof performance === "undefined" ? Date.now() : performance.now();
@@ -130,9 +130,17 @@ export function SeekBar({
   const displayedPosition = draftPositionMs === null
     ? isPlaying ? visualPositionMs : safePosition
     : clampPosition(draftPositionMs, durationMs);
-  const percentage = formatPercentage(displayedPosition, durationMs);
-  const max = Math.max(durationMs, 1);
-  const style = { "--player-progress": `${percentage}%` } as CSSProperties;
+  const max = Math.max(Number.isFinite(durationMs) ? durationMs : 0, 1);
+  const sliderPosition = Math.min(
+    Math.round(displayedPosition / SEEK_STEP_MS),
+    Math.floor(max / SEEK_STEP_MS),
+  ) * SEEK_STEP_MS;
+  const progress = sliderPosition / max;
+  // The thumb's center travels between the two edges minus half its width.
+  const fillEnd = progress > 0 && progress < 1
+    ? `calc(${progress * 100}% + ${0.5 - progress} * var(--player-seek-thumb-width))`
+    : `${progress * 100}%`;
+  const style = { "--player-progress": fillEnd } as CSSProperties;
   const currentTime = formatDuration(displayedPosition, "0:00");
   const totalTime = formatDuration(durationMs);
 
@@ -181,13 +189,11 @@ export function SeekBar({
       <div className="lp-player-seek-control">
         <input
           className="lp-player-seek-input"
-          data-player-overlay
-          data-player-overlay-rounded
           type="range"
           min={0}
           max={max}
-          step={100}
-          value={Math.min(displayedPosition, max)}
+          step={SEEK_STEP_MS}
+          value={sliderPosition}
           disabled={disabled || durationMs <= 0}
           aria-label="Seek through video"
           aria-valuemin={0}
@@ -231,7 +237,7 @@ export function SeekBar({
       <>
         {slider}
         {renderControls(
-          <span className="lp-player-time lp-player-timestamp" aria-label={`Current time ${currentTime} of ${totalTime}`} data-player-overlay data-player-overlay-rounded>
+          <span className="lp-player-time lp-player-timestamp" aria-label={`Current time ${currentTime} of ${totalTime}`}>
             {currentTime} <span>/ {totalTime}</span>
           </span>,
         )}

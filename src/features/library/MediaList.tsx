@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useStore } from "jotai";
-import { libraryMediaMeasurementsAtom } from "./libraryState";
+import { folderMediaMeasurementsAtom, libraryMediaMeasurementsAtom } from "./libraryState";
 import type { Density, MediaItem } from "../../types";
 import { MediaCard, type MediaCardInteractions } from "./MediaCard";
 import { LibraryIcon } from "./libraryIcons";
@@ -15,6 +15,8 @@ export interface MediaListProps extends MediaCardInteractions {
   density: Density;
   groups?: MediaGroup[];
   scrollRootRef?: RefObject<HTMLDivElement | null>;
+  mediaScrollRef?: RefObject<HTMLDivElement | null>;
+  measurementScope?: string;
   onOpenMedia: (media: MediaItem) => void;
   onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
@@ -37,6 +39,8 @@ export function MediaList({
   density,
   groups,
   scrollRootRef,
+  mediaScrollRef,
+  measurementScope,
   onOpenMedia,
   onRequestThumbnail,
   getThumbnailState,
@@ -52,10 +56,14 @@ export function MediaList({
 }: MediaListProps) {
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const scrollRef = scrollRootRef ?? localScrollRef;
+  const scrollRef = scrollRootRef ?? mediaScrollRef ?? localScrollRef;
   const store = useStore();
+  const measurementsAtom = measurementScope ? folderMediaMeasurementsAtom : libraryMediaMeasurementsAtom;
   const rememberScroll = initialScrollOffset !== undefined;
-  const [savedMeasurements] = useState(() => rememberScroll ? store.get(libraryMediaMeasurementsAtom) : null);
+  const [savedMeasurements] = useState(() => {
+    const cached = rememberScroll ? store.get(measurementsAtom) : null;
+    return cached?.scope === measurementScope ? cached : null;
+  });
   const layout = `list:${density}`;
   const previousLayout = useRef(layout);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
@@ -86,8 +94,8 @@ export function MediaList({
 
   useLayoutEffect(() => {
     if (!rememberScroll) return;
-    return () => store.set(libraryMediaMeasurementsAtom, { width: 0, layout, rows: virtualizer.takeSnapshot() });
-  }, [layout, rememberScroll, store, virtualizer]);
+    return () => store.set(measurementsAtom, { scope: measurementScope, width: 0, layout, rows: virtualizer.takeSnapshot() });
+  }, [layout, measurementScope, measurementsAtom, rememberScroll, store, virtualizer]);
 
   if (media.length === 0) return null;
 
@@ -109,9 +117,9 @@ export function MediaList({
         className={scrollRootRef
           ? "min-h-56"
           : (fillAvailableHeight ? "min-h-0 flex-1" : "h-[min(70vh,50rem)] min-h-56") +
-            " overflow-auto rounded-2xl border border-luna-border bg-luna-surface p-2" +
+            " overflow-auto rounded-2xl border border-luna-border bg-luna-surface p-2 [overflow-anchor:none]" +
             (lastPlayedMediaId ? " pb-20" : "")}
-        ref={scrollRootRef ? undefined : localScrollRef}
+        ref={scrollRootRef ? undefined : scrollRef}
         role="region"
       >
         <div ref={contentRef}>

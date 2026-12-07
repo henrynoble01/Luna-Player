@@ -15,10 +15,11 @@ pub struct NativeSurfaceTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum PointerActivity {
     Move,
     Press,
+    DoublePress,
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
@@ -49,6 +50,7 @@ pub struct SurfacePresentation {
     #[serde(default)]
     pub cursor_hidden: bool,
     pub overlays: Vec<OverlayRect>,
+    pub bottom_controls_bounds: Option<OverlayRect>,
     #[serde(default)]
     pub subtitle_bottom_inset: f64,
     #[serde(default)]
@@ -60,14 +62,18 @@ impl SurfacePresentation {
         if !self.subtitle_bottom_inset.is_finite()
             || !(0.0..=1.0).contains(&self.subtitle_bottom_inset)
             || self.overlays.len() > 32
-            || self.overlays.iter().any(|rect| {
-                ![rect.x, rect.y, rect.width, rect.height, rect.border_radius]
-                    .iter()
-                    .all(|v| v.is_finite() && v.abs() <= 100_000.0)
-                    || rect.width < 0.0
-                    || rect.height < 0.0
-                    || rect.border_radius < 0.0
-            })
+            || self
+                .overlays
+                .iter()
+                .chain(&self.bottom_controls_bounds)
+                .any(|rect| {
+                    ![rect.x, rect.y, rect.width, rect.height, rect.border_radius]
+                        .iter()
+                        .all(|v| v.is_finite() && v.abs() <= 100_000.0)
+                        || rect.width < 0.0
+                        || rect.height < 0.0
+                        || rect.border_radius < 0.0
+                })
         {
             return Err("Invalid native player overlay bounds.".into());
         }
@@ -100,16 +106,16 @@ mod presentation_tests {
 
 #[cfg(windows)]
 mod windows_surface {
-    use super::{NativeSurfaceTarget, PointerActivity, SurfacePresentation};
-    use std::collections::HashMap;
+    use super::{NativeSurfaceTarget, OverlayRect, PointerActivity, SurfacePresentation};
+    use std::collections::{HashMap, VecDeque};
     use std::ffi::c_void;
     use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
 
     type Hwnd = *mut c_void;
 
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
-    const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
     const WS_CLIPCHILDREN: u32 = 0x0200_0000;
     const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
     // STATIC controls otherwise return HTTRANSPARENT for WM_NCHITTEST,
@@ -117,7 +123,7 @@ mod windows_surface {
     const SS_NOTIFY: u32 = 0x0100;
     const SW_HIDE: i32 = 0;
     const SW_SHOWNA: i32 = 8;
-    const HWND_TOP: Hwnd = 0 as Hwnd;
+    const HWND_BOTTOM: Hwnd = 1 as Hwnd;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_SHOWWINDOW: u32 = 0x0040;
     const SWP_NOSENDCHANGING: u32 = 0x0400;
@@ -135,13 +141,42 @@ mod windows_surface {
     struct SurfaceInput {
         pressed: bool,
         double_pressed: bool,
-        clicks: usize,
+        pending_press: Option<Instant>,
+        presses: VecDeque<PointerActivity>,
         wheel_delta: i32,
         wheel_steps: Vec<i32>,
         wheel_at: Option<std::time::Instant>,
         activity: Option<PointerActivity>,
         last_pointer: Option<isize>,
         presentation: SurfacePresentation,
+        bottom_controls_hit_area: Option<Rect>,
+    }
+
+    impl SurfaceInput {
+        fn over_bottom_controls(&self, x: i32, y: i32) -> bool {
+            self.bottom_controls_hit_area
+                .as_ref()
+                .is_some_and(|area| area.contains(x, y))
+        }
+
+        fn take_activity(&mut self, now: Instant) -> Option<PointerActivity> {
+            if !self.double_pressed && self.pending_press.is_some_and(|deadline| now >= deadline) {
+                self.pending_press = None;
+                self.presses.push_back(PointerActivity::Press);
+            }
+            if let Some(press) = self.presses.pop_front() {
+                self.activity = None;
+                return Some(press);
+            }
+            self.activity.take()
+        }
+
+        fn clear_presses(&mut self) {
+            self.pressed = false;
+            self.double_pressed = false;
+            self.pending_press = None;
+            self.presses.clear();
+        }
     }
 
     static INPUT: LazyLock<Mutex<HashMap<usize, SurfaceInput>>> =
@@ -156,6 +191,12 @@ mod windows_surface {
         bottom: i32,
     }
 
+    impl Rect {
+        fn contains(&self, x: i32, y: i32) -> bool {
+            x >= self.left && x < self.right && y >= self.top && y < self.bottom
+        }
+    }
+
     #[repr(C)]
     #[derive(Default)]
     struct Point {
@@ -164,6 +205,10 @@ mod windows_surface {
     }
 
     type SubclassProc = unsafe extern "system" fn(Hwnd, u32, usize, isize, usize, usize) -> isize;
+
+    fn mouse_position(lparam: isize) -> (i32, i32) {
+        (i32::from(lparam as i16), i32::from((lparam >> 16) as i16))
+    }
 
     #[link(name = "comctl32")]
     extern "system" {
@@ -207,6 +252,7 @@ mod windows_surface {
         fn ClientToScreen(window: Hwnd, point: *mut Point) -> i32;
         fn SetCapture(window: Hwnd) -> Hwnd;
         fn ReleaseCapture() -> i32;
+        fn GetDoubleClickTime() -> u32;
         fn SetWindowRgn(window: Hwnd, region: *mut c_void, redraw: i32) -> i32;
         fn SetCursor(cursor: *mut c_void) -> *mut c_void;
         fn LoadCursorW(instance: *mut c_void, name: *const u16) -> *mut c_void;
@@ -312,14 +358,13 @@ mod windows_surface {
                 let reveal = if let Ok(mut input) = INPUT.lock() {
                     let state = input.entry(window as usize).or_default();
                     let changed = state.last_pointer.replace(lparam) != Some(lparam);
-                    if state.presentation.fullscreen && changed {
+                    if changed {
                         state.activity.get_or_insert(PointerActivity::Move);
-                        // Restore the cursor on the window thread while the
-                        // WebView restarts its cursor-only idle timer.
-                        std::mem::take(&mut state.presentation.cursor_hidden)
-                    } else {
-                        false
                     }
+                    // Restore the cursor while the WebView restarts its idle timer.
+                    changed
+                        && state.presentation.fullscreen
+                        && std::mem::take(&mut state.presentation.cursor_hidden)
                 } else {
                     false
                 };
@@ -328,37 +373,43 @@ mod windows_surface {
                 }
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                if let Ok(mut input) = INPUT.lock() {
+                let (x, y) = mouse_position(lparam);
+                let pressed = if let Ok(mut input) = INPUT.lock() {
                     let state = input.entry(window as usize).or_default();
-                    state.pressed = true;
-                    state.double_pressed = message == WM_LBUTTONDBLCLK;
+                    state.pressed = !state.over_bottom_controls(x, y);
+                    state.double_pressed = state.pressed
+                        && message == WM_LBUTTONDBLCLK
+                        && state.pending_press.is_some();
                     // Capture changes can send a synthetic move at this point.
                     state.last_pointer = Some(lparam);
+                    state.pressed
+                } else {
+                    false
+                };
+                if pressed {
+                    SetCapture(window);
                 }
-                SetCapture(window);
                 return 0;
             }
             WM_LBUTTONUP => {
-                let x = (lparam as u16 as i16) as i32;
-                let y = ((lparam >> 16) as u16 as i16) as i32;
+                let (x, y) = mouse_position(lparam);
                 let mut rect = Rect::default();
-                let inside = GetClientRect(window, &mut rect) != 0
-                    && x >= 0
-                    && y >= 0
-                    && x < rect.right
-                    && y < rect.bottom;
+                let inside = GetClientRect(window, &mut rect) != 0 && rect.contains(x, y);
                 let pressed = if let Ok(mut input) = INPUT.lock() {
                     let state = input.entry(window as usize).or_default();
                     let pressed = std::mem::take(&mut state.pressed);
                     let double_pressed = std::mem::take(&mut state.double_pressed);
-                    if pressed && inside {
-                        // In fullscreen the first click toggles controls and
-                        // the OS-recognized second click toggles playback.
-                        if !state.presentation.fullscreen || !double_pressed {
-                            state.activity = Some(PointerActivity::Press);
-                        }
-                        if !state.presentation.fullscreen || double_pressed {
-                            state.clicks = state.clicks.saturating_add(1);
+                    if pressed && inside && !state.over_bottom_controls(x, y) {
+                        if double_pressed {
+                            state.pending_press = None;
+                            state.presses.push_back(PointerActivity::DoublePress);
+                        } else {
+                            // Leave time for Windows to recognize a second click.
+                            let deadline = Instant::now()
+                                + Duration::from_millis(u64::from(GetDoubleClickTime()));
+                            if state.pending_press.replace(deadline).is_some() {
+                                state.presses.push_back(PointerActivity::Press);
+                            }
                         }
                     }
                     pressed
@@ -391,16 +442,12 @@ mod windows_surface {
         DefSubclassProc(window, message, wparam, lparam)
     }
 
-    pub fn take_clicks(child: usize) -> usize {
-        INPUT
-            .lock()
-            .ok()
-            .and_then(|mut input| {
-                input
-                    .get_mut(&child)
-                    .map(|state| std::mem::take(&mut state.clicks))
-            })
-            .unwrap_or(0)
+    pub fn clear_pointer_presses(child: usize) {
+        if let Ok(mut input) = INPUT.lock() {
+            if let Some(state) = input.get_mut(&child) {
+                state.clear_presses();
+            }
+        }
     }
 
     pub fn take_wheel_steps(child: usize) -> Vec<i32> {
@@ -429,7 +476,7 @@ mod windows_surface {
         INPUT.lock().ok().and_then(|mut input| {
             input
                 .get_mut(&child)
-                .and_then(|state| state.activity.take())
+                .and_then(|state| state.take_activity(Instant::now()))
         })
     }
 
@@ -445,9 +492,7 @@ mod windows_surface {
         if let Ok(mut input) = INPUT.lock() {
             let state = input.entry(target.child).or_default();
             if state.presentation.fullscreen != presentation.fullscreen {
-                state.clicks = 0;
-                state.pressed = false;
-                state.double_pressed = false;
+                state.clear_presses();
                 state.activity = None;
                 state.last_pointer = None;
             }
@@ -471,16 +516,30 @@ mod windows_surface {
         Ok(())
     }
 
-    // Keep the renderer's full dimensions. Cut out only the opaque WebView
-    // controls, so changing chrome visibility never rescales the picture.
+    fn child_bounds(rect: OverlayRect, target: NativeSurfaceTarget, scale: f64) -> Rect {
+        Rect {
+            left: (rect.x * scale).floor() as i32 - target.x,
+            top: (rect.y * scale).floor() as i32 - target.y,
+            right: ((rect.x + rect.width) * scale).ceil() as i32 - target.x,
+            bottom: ((rect.y + rect.height) * scale).ceil() as i32 - target.y,
+        }
+    }
+
+    // Keep the renderer's full dimensions when a WebView panel requests a cutout.
     fn apply_region(target: NativeSurfaceTarget) -> Result<(), String> {
+        let scale = f64::from(unsafe { GetDpiForWindow(target.parent as Hwnd) }.max(96)) / 96.0;
         let presentation = INPUT
             .lock()
             .ok()
-            .and_then(|input| {
-                input
-                    .get(&target.child)
-                    .map(|state| state.presentation.clone())
+            .and_then(|mut input| {
+                let state = input.get_mut(&target.child)?;
+                // The bottom controls blend over the video and still reserve their click area.
+                state.bottom_controls_hit_area = state
+                    .presentation
+                    .bottom_controls_bounds
+                    .filter(|_| !state.presentation.controls_hidden)
+                    .map(|rect| child_bounds(rect, target, scale));
+                Some(state.presentation.clone())
             })
             .unwrap_or_default();
         unsafe {
@@ -494,12 +553,13 @@ mod windows_surface {
             if region.is_null() {
                 return Err("Windows could not create the video region.".into());
             }
-            let scale = f64::from(GetDpiForWindow(target.parent as Hwnd).max(96)) / 96.0;
             for rect in presentation.overlays {
-                let left = (rect.x * scale).floor() as i32 - target.x;
-                let top = (rect.y * scale).floor() as i32 - target.y;
-                let right = ((rect.x + rect.width) * scale).ceil() as i32 - target.x;
-                let bottom = ((rect.y + rect.height) * scale).ceil() as i32 - target.y;
+                let Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                } = child_bounds(rect, target, scale);
                 // Match the CSS panel rather than exposing its transparent
                 // square corners to the black WebView behind the native video.
                 let diameter = (rect.border_radius * scale * 2.0)
@@ -544,7 +604,8 @@ mod windows_surface {
                 WS_EX_NOACTIVATE,
                 class_name.as_ptr(),
                 title.as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | SS_NOTIFY,
+                // The transparent WebView sibling must not clip video beneath it.
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | SS_NOTIFY,
                 0,
                 0,
                 1,
@@ -588,7 +649,7 @@ mod windows_surface {
         let ok = unsafe {
             SetWindowPos(
                 target.child as Hwnd,
-                HWND_TOP,
+                HWND_BOTTOM,
                 target.x,
                 target.y,
                 width,
@@ -608,6 +669,7 @@ mod windows_surface {
 
     pub fn hide(child: usize) {
         if is_valid(child) {
+            clear_pointer_presses(child);
             unsafe {
                 let _ = ShowWindow(child as Hwnd, SW_HIDE);
             }
@@ -644,6 +706,7 @@ mod windows_surface {
         #[link(name = "user32")]
         extern "system" {
             fn SendMessageW(window: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize;
+            fn GetWindow(window: Hwnd, command: u32) -> Hwnd;
             fn GetWindowRgn(window: Hwnd, region: *mut c_void) -> i32;
             fn GetClassLongPtrW(window: Hwnd, index: i32) -> usize;
         }
@@ -703,6 +766,26 @@ mod windows_surface {
         fn send_mouse(host: &TestHost, message: u32, x: i16, y: i16) {
             let point = ((u32::from(y as u16) << 16) | u32::from(x as u16)) as isize;
             unsafe { SendMessageW(host.child as Hwnd, message, 0, point) };
+        }
+
+        #[test]
+        fn video_stays_behind_the_webview_on_resize() {
+            const GW_HWNDNEXT: u32 = 2;
+            let host = test_host();
+            let webview_sibling = create(host.parent).unwrap() as Hwnd;
+            let child = host.child as Hwnd;
+            let target = NativeSurfaceTarget {
+                parent: host.parent,
+                child: host.child,
+                width: 80,
+                height: 60,
+                ..Default::default()
+            };
+
+            apply(target).unwrap();
+            assert_eq!(unsafe { GetWindow(webview_sibling, GW_HWNDNEXT) }, child);
+            apply(NativeSurfaceTarget { width: 90, ..target }).unwrap();
+            assert_eq!(unsafe { GetWindow(webview_sibling, GW_HWNDNEXT) }, child);
         }
 
         fn send_wheel(host: &TestHost, delta: i16, control: bool, x: i32, y: i32) {
@@ -776,19 +859,41 @@ mod windows_surface {
         }
 
         #[test]
-        fn completed_left_clicks_are_delivered_once() {
+        fn single_and_double_clicks_emit_distinct_gestures_in_both_modes() {
             let host = test_host();
-            send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
-            assert_eq!(take_clicks(host.child), 0, "wait for release");
-            send_mouse(&host, WM_LBUTTONUP, 25, 25);
-            assert_eq!(take_clicks(host.child), 1);
-            assert_eq!(take_clicks(host.child), 0, "do not replay a click");
+            let target = NativeSurfaceTarget {
+                parent: host.parent,
+                child: host.child,
+                width: 100,
+                height: 100,
+                ..Default::default()
+            };
+            for fullscreen in [false, true] {
+                set_presentation(target, SurfacePresentation { fullscreen, ..Default::default() }).unwrap();
+                send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
+                assert_eq!(take_activity(host.child), None, "wait for release");
+                send_mouse(&host, WM_LBUTTONUP, 25, 25);
+                assert_eq!(take_activity(host.child), None, "wait for the second click");
+                assert_eq!(
+                    take_activity_after_double_click_interval(host.child),
+                    Some(PointerActivity::Press)
+                );
+                assert_eq!(take_activity(host.child), None);
 
-            send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
-            send_mouse(&host, WM_LBUTTONUP, 25, 25);
-            send_mouse(&host, WM_LBUTTONDBLCLK, 25, 25);
-            send_mouse(&host, WM_LBUTTONUP, 25, 25);
-            assert_eq!(take_clicks(host.child), 2, "preserve rapid clicks");
+                send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
+                send_mouse(&host, WM_LBUTTONUP, 25, 25);
+                send_mouse(&host, WM_LBUTTONDBLCLK, 25, 25);
+                assert_eq!(take_activity(host.child), None, "wait for the second release");
+                send_mouse(&host, WM_LBUTTONUP, 25, 25);
+                assert_eq!(take_activity(host.child), Some(PointerActivity::DoublePress));
+                assert_eq!(take_activity_after_double_click_interval(host.child), None);
+            }
+        }
+
+        fn take_activity_after_double_click_interval(child: usize) -> Option<PointerActivity> {
+            let now = Instant::now()
+                + Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+            INPUT.lock().unwrap().get_mut(&child).and_then(|state| state.take_activity(now))
         }
 
         #[test]
@@ -804,7 +909,59 @@ mod windows_surface {
             send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
             unsafe { ReleaseCapture() };
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
-            assert_eq!(take_clicks(host.child), 0);
+            assert_eq!(take_activity_after_double_click_interval(host.child), None);
+        }
+
+        #[test]
+        fn visible_toolbar_gaps_ignore_clicks_without_clipping_video() {
+            let host = test_host();
+            let target = NativeSurfaceTarget {
+                parent: host.parent,
+                child: host.child,
+                x: 10,
+                y: 14,
+                width: 100,
+                height: 100,
+            };
+            apply(target).unwrap();
+            let scale = f64::from(unsafe { GetDpiForWindow(host.parent as Hwnd) }.max(96)) / 96.0;
+            let bottom_controls_bounds = Some(OverlayRect {
+                x: 10.0 / scale,
+                y: 74.0 / scale,
+                width: 100.0 / scale,
+                height: 40.0 / scale,
+                border_radius: 0.0,
+            });
+            for fullscreen in [false, true] {
+                let mut presentation = SurfacePresentation {
+                    fullscreen,
+                    bottom_controls_bounds,
+                    ..Default::default()
+                };
+                set_presentation(target, presentation.clone()).unwrap();
+                unsafe {
+                    let region = CreateRectRgn(0, 0, 0, 0);
+                    assert_eq!(GetWindowRgn(host.child as Hwnd, region), 0);
+                    DeleteObject(region);
+                }
+                for down in [WM_LBUTTONDOWN, WM_LBUTTONDBLCLK] {
+                    for (start, end) in [(70, 70), (70, 55), (55, 70)] {
+                        send_mouse(&host, down, 25, start);
+                        send_mouse(&host, WM_LBUTTONUP, 25, end);
+                    }
+                }
+                assert_eq!(take_activity_after_double_click_interval(host.child), None);
+
+                send_mouse(&host, WM_LBUTTONDOWN, 25, 55);
+                send_mouse(&host, WM_LBUTTONUP, 25, 55);
+                assert_eq!(take_activity_after_double_click_interval(host.child), Some(PointerActivity::Press), "video above the toolbar");
+
+                presentation.controls_hidden = true;
+                set_presentation(target, presentation).unwrap();
+                send_mouse(&host, WM_LBUTTONDOWN, 25, 70);
+                send_mouse(&host, WM_LBUTTONUP, 25, 70);
+                assert_eq!(take_activity_after_double_click_interval(host.child), Some(PointerActivity::Press), "video under the hidden toolbar");
+            }
         }
 
         #[test]
@@ -814,7 +971,7 @@ mod windows_surface {
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
             let child = host.child;
             drop(host);
-            assert_eq!(take_clicks(child), 0);
+            assert_eq!(take_activity_after_double_click_interval(child), None);
             assert!(!INPUT.lock().unwrap().contains_key(&child));
         }
 
@@ -840,8 +997,7 @@ mod windows_surface {
             .unwrap();
             send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
-            assert_eq!(take_activity(host.child), Some(PointerActivity::Press));
-            assert_eq!(take_clicks(host.child), 0);
+            assert_eq!(take_activity_after_double_click_interval(host.child), Some(PointerActivity::Press));
             assert_eq!(take_activity(host.child), None);
             send_mouse(&host, WM_MOUSEMOVE, 25, 25);
             assert_eq!(
@@ -849,19 +1005,11 @@ mod windows_surface {
                 None,
                 "capture changes must not wake controls"
             );
-            send_mouse(&host, WM_LBUTTONDBLCLK, 25, 25);
-            assert_eq!(take_clicks(host.child), 0, "wait for the second release");
+            send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
-            assert_eq!(take_clicks(host.child), 1, "toggle once per double-click");
-            assert_eq!(take_clicks(host.child), 0);
-            assert_eq!(
-                take_activity(host.child),
-                None,
-                "only the first click toggles controls"
-            );
             send_mouse(&host, WM_LBUTTONDBLCLK, 25, 25);
             send_mouse(&host, WM_LBUTTONUP, -1, 25);
-            assert_eq!(take_clicks(host.child), 0, "ignore cancelled double-clicks");
+            assert_eq!(take_activity_after_double_click_interval(host.child), Some(PointerActivity::Press), "keep the first click when the second is cancelled");
             send_mouse(&host, WM_MOUSEMOVE, 30, 30);
             assert_eq!(take_activity(host.child), Some(PointerActivity::Move));
             let presentation = INPUT.lock().unwrap()[&host.child].presentation.clone();
@@ -870,9 +1018,13 @@ mod windows_surface {
             send_mouse(&host, WM_MOUSEMOVE, 30, 30);
             assert_eq!(take_activity(host.child), None);
             set_presentation(target, SurfacePresentation::default()).unwrap();
+            send_mouse(&host, WM_MOUSEMOVE, 30, 30);
+            assert_eq!(take_activity(host.child), Some(PointerActivity::Move));
+            send_mouse(&host, WM_MOUSEMOVE, 30, 30);
+            assert_eq!(take_activity(host.child), None);
             send_mouse(&host, WM_LBUTTONDOWN, 25, 25);
             send_mouse(&host, WM_LBUTTONUP, 25, 25);
-            assert_eq!(take_clicks(host.child), 1);
+            assert_eq!(take_activity_after_double_click_interval(host.child), Some(PointerActivity::Press));
         }
 
         #[test]
@@ -1008,8 +1160,8 @@ mod windows_surface {
 
 #[cfg(windows)]
 pub use windows_surface::{
-    apply, clear_wheel, create, destroy, hide, is_valid, scale_css_bounds, set_presentation,
-    take_activity, take_clicks, take_wheel_steps,
+    apply, clear_pointer_presses, clear_wheel, create, destroy, hide, is_valid, scale_css_bounds,
+    set_presentation, take_activity, take_wheel_steps,
 };
 
 #[cfg(not(windows))]

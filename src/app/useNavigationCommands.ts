@@ -222,8 +222,10 @@ export function useNavigationCommands({
 
   const closePlayer = useCallback(() => {
     const destination = playerReturnTo(location.state);
+    // Commit the browsing route before clearing the selection so the outgoing
+    // player cannot paint its empty loading state during the navigation.
+    void navigate(destination, { flushSync: true });
     clearPlayer();
-    navigate(destination);
   }, [clearPlayer, location.state, navigate]);
 
   const selectPlayerMedia = useCallback((media: PlayerMedia) => {

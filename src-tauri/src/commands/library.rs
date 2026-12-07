@@ -317,11 +317,16 @@ fn emit_metadata_updated(app: &AppHandle, payload: MetadataUpdatedEvent) {
     let _ = app.emit("metadata_updated", payload);
 }
 
-#[tauri::command]
-pub async fn get_folder_info(path: String) -> Result<crate::contracts::FolderInfo, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || library::folder_info(&path))
-        .await
-        .map_err(|error| CommandError::new(CommandErrorCode::Internal, error.to_string()))?
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_folder_info(
+    path: String,
+    include_size: Option<bool>,
+) -> Result<crate::contracts::FolderInfo, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        library::folder_info(&path, include_size.unwrap_or(true))
+    })
+    .await
+    .map_err(|error| CommandError::new(CommandErrorCode::Internal, error.to_string()))?
 }
 
 #[tauri::command(rename_all = "camelCase")]

@@ -42,7 +42,9 @@ pub(super) fn open(
     app_data: &Path,
 ) -> Result<(Connection, Option<DatabaseRecovery>), CommandError> {
     let live = app_data.join(DATABASE_FILE_NAME);
-    let pending = app_data.join(RECOVERY_FOLDER).join(PENDING_FOLDER);
+    let recovery_dir = app_data.join(RECOVERY_FOLDER);
+    let pending = recovery_dir.join(PENDING_FOLDER);
+    prune_recovery_files(&recovery_dir, None);
     let recovery = if file_operation(pending.try_exists())? {
         finish_recovery(app_data, &pending)?
     } else {
@@ -240,12 +242,71 @@ fn finish_recovery(app_data: &Path, pending: &Path) -> Result<DatabaseRecovery, 
     let archive = app_data
         .join(RECOVERY_FOLDER)
         .join(format!("damaged-{}", Uuid::new_v4()));
-    file_operation(fs::rename(pending, archive))?;
+    file_operation(fs::rename(pending, &archive))?;
+    prune_recovery_files(&app_data.join(RECOVERY_FOLDER), Some(&archive));
     Ok(if restored_backup {
         DatabaseRecovery::RestoredBackup
     } else {
         DatabaseRecovery::StartedFresh
     })
+}
+
+fn prune_recovery_files(directory: &Path, latest: Option<&Path>) {
+    let result = (|| -> io::Result<()> {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let recovery_root = fs::canonicalize(directory)?;
+        let mut archives = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((kind, id)) = name.to_str().and_then(|name| name.split_once('-')) else {
+                continue;
+            };
+            // Only remove directories created by recovery. A pending
+            // replacement and manually saved copies are outside retention.
+            if !matches!(kind, "damaged" | "staging")
+                || !Uuid::parse_str(id).is_ok_and(|id| id.get_version_num() == 4)
+                || !entry.file_type()?.is_dir()
+            {
+                continue;
+            }
+            let path = entry.path();
+            if fs::canonicalize(&path)?.parent() != Some(recovery_root.as_path()) {
+                continue;
+            }
+            if kind == "staging" {
+                discard_recovery_directory(&path);
+            } else {
+                let metadata = entry.metadata()?;
+                // Creation time stays stable if deleting an old archive is
+                // interrupted after only some of its files were removed.
+                let created = metadata.created().or_else(|_| metadata.modified())?;
+                archives.push((created, path));
+            }
+        }
+        let latest = latest.or_else(|| archives.iter().max().map(|(_, path)| path.as_path()));
+        for (_, archive) in &archives {
+            if Some(archive.as_path()) != latest {
+                discard_recovery_directory(archive);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("Could not clean up database recovery files. {error}");
+    }
+}
+
+fn discard_recovery_directory(directory: &Path) {
+    if let Err(error) = fs::remove_dir_all(directory) {
+        if error.kind() != io::ErrorKind::NotFound {
+            eprintln!("Could not remove an old database recovery folder. {error}");
+        }
+    }
 }
 
 fn copy_and_sync(source: &Path, destination: &Path) -> Result<(), CommandError> {
@@ -388,6 +449,54 @@ mod tests {
     }
 
     #[test]
+    fn a_second_recovery_keeps_only_the_latest_damaged_database() {
+        let root = TestDirectory::new();
+        let live = root.0.join(DATABASE_FILE_NAME);
+        fs::write(&live, DAMAGED).unwrap();
+        let first = DatabaseState::initialize(&root.0).unwrap();
+        let first_archive = root.archive();
+        save_backup(&root.0, false).unwrap();
+        drop(first);
+
+        fs::write(&live, b"second damaged database").unwrap();
+        let second = DatabaseState::initialize(&root.0).unwrap();
+        assert!(matches!(
+            second.take_recovery(),
+            Some(DatabaseRecovery::RestoredBackup)
+        ));
+        assert!(!first_archive.exists());
+        assert_eq!(
+            fs::read(root.archive().join(DATABASE_FILE_NAME)).unwrap(),
+            b"second damaged database"
+        );
+        assert!(root.0.join(BACKUP_FILE).is_file());
+    }
+
+    #[test]
+    fn healthy_startup_cleans_up_old_recoveries_and_abandoned_staging() {
+        let root = TestDirectory::new();
+        drop(DatabaseState::initialize(&root.0).unwrap());
+        let folder = root.0.join(RECOVERY_FOLDER);
+        for _ in 0..3 {
+            let archive = folder.join(format!("damaged-{}", Uuid::new_v4()));
+            fs::create_dir_all(&archive).unwrap();
+            fs::write(archive.join(DATABASE_FILE_NAME), DAMAGED).unwrap();
+        }
+        let staging = folder.join(format!("staging-{}", Uuid::new_v4()));
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join(REPLACEMENT_FILE), DAMAGED).unwrap();
+        let unrelated = folder.join("damaged-manual-copy");
+        fs::create_dir(&unrelated).unwrap();
+        fs::write(unrelated.join(DATABASE_FILE_NAME), DAMAGED).unwrap();
+
+        let next = DatabaseState::initialize(&root.0).unwrap();
+        assert!(next.take_recovery().is_none());
+        assert!(!staging.exists());
+        assert!(unrelated.is_dir());
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[test]
     fn restores_a_truncated_database_instead_of_treating_it_as_a_new_install() {
         let root = TestDirectory::new();
         let database = DatabaseState::initialize(&root.0).unwrap();
@@ -421,9 +530,16 @@ mod tests {
         let wal_name = format!("{DATABASE_FILE_NAME}-wal");
         let wal = root.0.join(&wal_name);
         let pending = root.0.join(RECOVERY_FOLDER).join(PENDING_FOLDER);
+        let old_archive = root
+            .0
+            .join(RECOVERY_FOLDER)
+            .join(format!("damaged-{}", Uuid::new_v4()));
+        fs::create_dir_all(&old_archive).unwrap();
+        fs::write(old_archive.join(DATABASE_FILE_NAME), b"previous recovery").unwrap();
         fs::write(&live, DAMAGED).unwrap();
         fs::write(&wal, b"original WAL").unwrap();
         prepare_recovery(&root.0, &pending).unwrap();
+        assert!(old_archive.is_dir());
         // Simulate an interruption after the first stale sidecar was removed.
         fs::remove_file(wal).unwrap();
         let recovered = DatabaseState::initialize(&root.0).unwrap();
@@ -432,6 +548,7 @@ mod tests {
             Some(DatabaseRecovery::StartedFresh)
         ));
         assert!(!pending.exists());
+        assert!(!old_archive.exists());
         let archive = root.archive();
         assert_eq!(fs::read(archive.join(wal_name)).unwrap(), b"original WAL");
         assert_eq!(fs::read(archive.join(DATABASE_FILE_NAME)).unwrap(), DAMAGED);

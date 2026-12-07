@@ -460,7 +460,7 @@ impl PlaybackEngine for MpvBackend {
             self.upscale_session_latched = false;
             self.upscale_reconfigured_pending = false;
             // Ignore clicks from a previous file or while this file loaded.
-            super::surface::take_clicks(self.surface.child);
+            super::surface::clear_pointer_presses(self.surface.child);
             super::surface::clear_wheel(self.surface.child);
             self.refresh_state()?;
             self.refresh_tracks();
@@ -856,11 +856,7 @@ impl PlaybackEngine for MpvBackend {
 
     fn poll_interval(&self) -> Duration {
         #[cfg(windows)]
-        if self
-            .feedback_overlay
-            .as_ref()
-            .is_some_and(|overlay| overlay.animate)
-        {
+        if self.feedback_overlay.as_ref().is_some_and(|overlay| overlay.animate) {
             return FEEDBACK_FRAME_INTERVAL;
         }
         if self.subtitle_transition.is_some() {
@@ -870,11 +866,9 @@ impl PlaybackEngine for MpvBackend {
         }
     }
 
-    fn set_fullscreen(&mut self, enabled: bool) -> Result<(), PlaybackError> {
-        #[cfg(windows)]
-        if self.snapshot.media_id.is_some() && enabled && self.surface.child != 0 {
-            super::surface::apply(self.surface).map_err(|message| self.error(message))?;
-        }
+    fn set_fullscreen(&mut self, _enabled: bool) -> Result<(), PlaybackError> {
+        // The measured viewport drives the HWND resize. Reapplying the cached
+        // rectangle here can move the video back to its windowed bounds.
         if self.snapshot.media_id.is_some() {
             self.snapshot.error = None;
             #[cfg(windows)]
@@ -937,28 +931,6 @@ impl PlaybackEngine for MpvBackend {
 
         #[cfg(windows)]
         {
-            // The embedded mpv HWND is disabled for input on Windows. Its
-            // parent host queues clicks for this serialized playback worker.
-            let clicks = super::surface::take_clicks(self.surface.child);
-            if clicks > 0 {
-                if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
-                    for _ in 0..clicks {
-                        if runtime.property_string(handle, "eof-reached").as_deref() == Some("yes")
-                        {
-                            runtime
-                                .run_command(handle, &["seek", "0", "absolute+exact"])
-                                .map_err(|message| self.error(message))?;
-                            runtime
-                                .set_property(handle, "pause", "no")
-                                .map_err(|message| self.error(message))?;
-                        } else {
-                            runtime
-                                .run_command(handle, &["cycle", "pause"])
-                                .map_err(|message| self.error(message))?;
-                        }
-                    }
-                }
-            }
             let mut ended = false;
             let mut loaded = false;
             let mut video_reconfigured = false;

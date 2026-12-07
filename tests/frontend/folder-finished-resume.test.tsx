@@ -2,7 +2,8 @@ import { StrictMode } from "react";
 import { transferableAbortController } from "node:util";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
-import { createMemoryRouter, RouterProvider } from "react-router";
+import { createMemoryRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
@@ -26,6 +27,7 @@ vi.mock("@tanstack/react-virtual", () => ({
     measure: () => undefined,
     measureElement: () => undefined,
     resizeItem: () => undefined,
+    takeSnapshot: () => [],
     getTotalSize: () => options.count * 100,
     getVirtualItems: () => Array.from({ length: options.count }, (_, index) => ({
       index, key: options.getItemKey?.(index) ?? index, start: index * 100, size: 100,
