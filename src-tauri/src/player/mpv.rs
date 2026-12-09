@@ -18,6 +18,7 @@ use super::types::{
     VideoUpscalePreset,
 };
 use super::upscale::{self, AutoMonitor, TargetUpscaleProfile, UpscaleProfileConfig};
+use crate::diagnostics::PlaybackStartupTrace;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -30,6 +31,14 @@ const SKIP_DURATION: Duration = Duration::from_millis(650);
 const SIZING_FEEDBACK_DURATION: Duration = Duration::from_millis(900);
 #[cfg(windows)]
 const FEEDBACK_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+#[cfg(windows)]
+const FILE_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(windows)]
+enum ResumeSubtitleSelection {
+    Pending,
+    Waiting(u64),
+}
 
 #[cfg(windows)]
 #[derive(Clone, Copy)]
@@ -110,7 +119,11 @@ pub struct MpvBackend {
     #[cfg(windows)]
     feedback_overlay: Option<FeedbackOverlay>,
     external_subtitles: HashMap<PathBuf, SubtitleFile>,
-    logger: Option<crate::diagnostics::DiagnosticLogger>,
+    #[cfg(windows)]
+    resume_subtitle_selection: Option<ResumeSubtitleSelection>,
+    #[cfg(windows)]
+    subtitle_reply_id: u64,
+    startup_trace: PlaybackStartupTrace,
     open_started: Option<Instant>,
     requested_upscale: VideoUpscalePreset,
     baseline_upscale: Option<UpscaleProfileConfig>,
@@ -160,7 +173,11 @@ impl MpvBackend {
             #[cfg(windows)]
             feedback_overlay: None,
             external_subtitles: HashMap::new(),
-            logger: None,
+            #[cfg(windows)]
+            resume_subtitle_selection: None,
+            #[cfg(windows)]
+            subtitle_reply_id: 0,
+            startup_trace: PlaybackStartupTrace::default(),
             open_started: None,
             requested_upscale: VideoUpscalePreset::Off,
             baseline_upscale: None,
@@ -236,7 +253,7 @@ impl MpvBackend {
     }
 
     fn log_timing(&self, stage: &str, started: Instant) {
-        if let Some(logger) = &self.logger {
+        if let Some(logger) = &self.startup_trace.logger {
             logger.record(
                 "playback.timing",
                 &format!("{stage}={}", started.elapsed().as_millis()),
@@ -245,7 +262,7 @@ impl MpvBackend {
     }
 
     fn log_upscale(&self, message: &str) {
-        if let Some(logger) = &self.logger {
+        if let Some(logger) = &self.startup_trace.logger {
             logger.record("playback.upscale", message);
         }
     }
@@ -295,13 +312,9 @@ impl PlaybackEngine for MpvBackend {
         Ok(())
     }
 
-    fn begin_open(
-        &mut self,
-        started: Instant,
-        logger: Option<crate::diagnostics::DiagnosticLogger>,
-    ) {
+    fn begin_open(&mut self, started: Instant, trace: PlaybackStartupTrace) {
         self.open_started = Some(started);
-        self.logger = logger;
+        self.startup_trace = trace;
     }
 
     fn reusable(&self) -> bool {
@@ -408,7 +421,8 @@ impl PlaybackEngine for MpvBackend {
     }
 
     fn open_at(&mut self, media: &MediaReference, position_ms: u64) -> Result<(), PlaybackError> {
-        let _ = validate_media_file(media)?;
+        let trace = self.startup_trace.clone();
+        let _ = trace.step("validate_file", || validate_media_file(media))?;
         self.external_subtitles.clear();
         self.subtitle_preference = "auto".into();
         self.path = Some(media.canonical_path.clone());
@@ -420,37 +434,83 @@ impl PlaybackEngine for MpvBackend {
         }
         #[cfg(windows)]
         {
-            self.prepare()?;
+            trace.step("prepare_native", || self.prepare())?;
             if self.surface.width > 0 && self.surface.height > 0 {
-                super::surface::apply(self.surface).map_err(|message| self.error(message))?;
+                trace
+                    .step("apply_surface", || super::surface::apply(self.surface))
+                    .map_err(|message| self.error(message))?;
             }
             let load_started = Instant::now();
+            let resuming = position_ms > 0;
+            self.resume_subtitle_selection = None;
             let runtime = self.runtime.as_ref().unwrap();
             let handle = self.handle.unwrap();
-            runtime
-                .set_property(handle, "sid", "auto")
+            trace
+                .step("reset_subtitle_selection", || {
+                    // Discover tracks as usual, but keep subtitle decoding
+                    // out of the initial seek to saved progress.
+                    runtime.set_property(handle, "sid", if resuming { "no" } else { "auto" })
+                })
                 .map_err(|message| self.error(message))?;
-            runtime
-                .set_property(handle, "pause", "yes")
+            trace
+                .step("pause_before_load", || {
+                    runtime.set_property(handle, "pause", "yes")
+                })
                 .map_err(|message| self.error(message))?;
             // Set before loadfile, and reset for every file. This avoids a
             // decode at zero followed by a separate seek to saved progress.
-            runtime
-                .set_property(handle, "start", &(position_ms as f64 / 1000.0).to_string())
+            trace
+                .step("set_start_position", || {
+                    runtime.set_property(
+                        handle,
+                        "start",
+                        &(position_ms as f64 / 1000.0).to_string(),
+                    )
+                })
                 .map_err(|message| self.error(message))?;
-            runtime
-                .load_file(handle, &media.canonical_path)
+            trace
+                .step("loadfile", || {
+                    runtime.load_file(handle, &media.canonical_path)
+                })
                 .map_err(|message| self.error(message))?;
-            Self::wait_for_file_loaded(runtime, handle).map_err(|message| self.error(message))?;
-            let actual_path = runtime
-                .property_string(handle, "path")
-                .ok_or_else(|| self.error("libmpv did not report the opened file."))?;
-            let requested_file = std::fs::canonicalize(&media.canonical_path)
-                .map_err(|_| self.error("The requested video is no longer available."))?;
-            if std::fs::canonicalize(&actual_path).ok().as_ref() != Some(&requested_file) {
-                return Err(self.error("libmpv opened a different video than the selected file."));
-            }
+            trace
+                .step("wait_file_loaded", || {
+                    Self::wait_for_file_loaded(runtime, handle, load_started + FILE_OPEN_TIMEOUT)
+                })
+                .map_err(|message| self.error(message))?;
             self.log_timing("file_load_ms", load_started);
+            let video_reconfigured = if resuming {
+                trace
+                    .step("wait_resume_frame", || {
+                        Self::wait_for_resume_frame(
+                            runtime,
+                            handle,
+                            load_started + FILE_OPEN_TIMEOUT,
+                        )
+                    })
+                    .map_err(|message| self.error(message))?
+            } else {
+                false
+            };
+            let actual_path = trace
+                .step("read_opened_path", || {
+                    runtime.property_string(handle, "path")
+                })
+                .ok_or_else(|| self.error("libmpv did not report the opened file."))?;
+            trace.step("verify_opened_path", || {
+                let requested_file = std::fs::canonicalize(&media.canonical_path)
+                    .map_err(|_| self.error("The requested video is no longer available."))?;
+                if std::fs::canonicalize(&actual_path).ok().as_ref() != Some(&requested_file) {
+                    return Err(
+                        self.error("libmpv opened a different video than the selected file.")
+                    );
+                }
+                Ok(())
+            })?;
+            if resuming {
+                self.record_first_frame();
+                self.resume_subtitle_selection = Some(ResumeSubtitleSelection::Pending);
+            }
             self.snapshot = loaded_snapshot(media);
             self.snapshot.position_ms = position_ms;
             self.snapshot.status = PlaybackStatus::Paused;
@@ -460,20 +520,20 @@ impl PlaybackEngine for MpvBackend {
             self.upscale_session_latched = false;
             self.upscale_reconfigured_pending = false;
             // Ignore clicks from a previous file or while this file loaded.
-            super::surface::clear_pointer_presses(self.surface.child);
-            super::surface::clear_wheel(self.surface.child);
-            self.refresh_state()?;
-            self.refresh_tracks();
-            self.evaluate_upscale(true);
-            for path in self
-                .external_subtitle_paths()
-                .into_iter()
-                .map(|(_, path)| path)
+            trace.step("clear_surface_input", || {
+                super::surface::clear_pointer_presses(self.surface.child);
+                super::surface::clear_wheel(self.surface.child);
+            });
+            trace.step("read_initial_state", || self.refresh_state(&trace))?;
+            if video_reconfigured
+                && self.surface.child != 0
+                && self.snapshot.duration_ms > 0
+                && !self.gpu_validated
             {
-                if let Ok(file) = subtitles::validate(&path) {
-                    self.external_subtitles.insert(path, file);
-                }
+                return Err(self.invalid_video_output());
             }
+            trace.step("read_tracks", || self.refresh_tracks());
+            trace.step("evaluate_upscaling", || self.evaluate_upscale(true));
             Ok(())
         }
     }
@@ -481,7 +541,12 @@ impl PlaybackEngine for MpvBackend {
     fn play(&mut self) -> Result<(), PlaybackError> {
         self.require_media()?;
         #[cfg(windows)]
-        self.set_property("pause", "no")?;
+        {
+            self.startup_trace
+                .clone()
+                .step("unpause", || self.set_property("pause", "no"))?;
+            self.queue_resume_subtitle_selection();
+        }
         self.snapshot.status = PlaybackStatus::Playing;
         self.snapshot.error = None;
         Ok(())
@@ -490,7 +555,12 @@ impl PlaybackEngine for MpvBackend {
     fn pause(&mut self) -> Result<(), PlaybackError> {
         self.require_media()?;
         #[cfg(windows)]
-        self.set_property("pause", "yes")?;
+        {
+            self.startup_trace
+                .clone()
+                .step("pause", || self.set_property("pause", "yes"))?;
+            self.queue_resume_subtitle_selection();
+        }
         self.snapshot.status = PlaybackStatus::Paused;
         self.snapshot.error = None;
         Ok(())
@@ -832,7 +902,7 @@ impl PlaybackEngine for MpvBackend {
     fn update_subtitle_animation(&mut self) {
         if let Err(error) = self.advance_subtitle_animation(Instant::now()) {
             self.subtitle_transition = None;
-            if let Some(logger) = &self.logger {
+            if let Some(logger) = &self.startup_trace.logger {
                 logger.record("playback.subtitle_layout", &error.message);
             }
         }
@@ -934,6 +1004,8 @@ impl PlaybackEngine for MpvBackend {
             let mut ended = false;
             let mut loaded = false;
             let mut video_reconfigured = false;
+            let mut playback_restarted = false;
+            let mut subtitles_restored = false;
             // Property notifications often arrive in a burst. Reading one per
             // 50 ms worker tick makes readiness and end events visibly late.
             if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
@@ -941,26 +1013,48 @@ impl PlaybackEngine for MpvBackend {
                     let Some(event) = runtime.poll(handle) else {
                         break;
                     };
-                    match event {
+                    match event.event_id {
                         MPV_EVENT_END_FILE => ended = true,
                         MPV_EVENT_FILE_LOADED => loaded = true,
                         MPV_EVENT_VIDEO_RECONFIG => video_reconfigured = true,
-                        MPV_EVENT_PLAYBACK_RESTART => {
-                            if let Some(started) = self.open_started.take() {
-                                self.log_timing("first_frame_ready_ms", started);
-                            }
+                        MPV_EVENT_PLAYBACK_RESTART => playback_restarted = true,
+                        MPV_EVENT_SET_PROPERTY_REPLY
+                            if matches!(
+                                self.resume_subtitle_selection,
+                                Some(ResumeSubtitleSelection::Waiting(id)) if id == event.reply_userdata
+                            ) =>
+                        {
+                            self.resume_subtitle_selection = None;
+                            self.startup_trace.record(
+                                "restore_resume_subtitles",
+                                format_args!("phase=replied mpv_code={}", event.error),
+                            );
+                            subtitles_restored = true;
                         }
                         _ => {}
                     }
                 }
             }
-            let previous_status = self.snapshot.status;
-            let previous_position = self.snapshot.position_ms;
-            self.refresh_state()?;
-
+            if playback_restarted {
+                self.record_first_frame();
+            }
             if video_reconfigured {
                 self.upscale_reconfigured_pending = true;
             }
+            if ended {
+                self.resume_subtitle_selection = None;
+            } else if matches!(
+                self.resume_subtitle_selection,
+                Some(ResumeSubtitleSelection::Waiting(_))
+            ) {
+                // A subtitle decoder opening on a slow drive must not block
+                // worker polling with a synchronous property request.
+                return Ok(None);
+            }
+            let previous_status = self.snapshot.status;
+            let previous_position = self.snapshot.position_ms;
+            self.refresh_state(&PlaybackStartupTrace::default())?;
+
             if !ended {
                 let should_evaluate_upscale = self.upscale_reconfigured_pending
                     || (self.requested_upscale == VideoUpscalePreset::Auto
@@ -986,10 +1080,16 @@ impl PlaybackEngine for MpvBackend {
                 self.refresh_tracks();
                 return Ok(Some(PlaybackEventType::Loaded));
             }
-            if video_reconfigured && self.snapshot.duration_ms > 0 && !self.gpu_validated {
-                return Err(self.error(
-                    "libmpv opened the file without a validated D3D11 GPU output surface.",
-                ));
+            if video_reconfigured
+                && self.surface.child != 0
+                && self.snapshot.duration_ms > 0
+                && !self.gpu_validated
+            {
+                return Err(self.invalid_video_output());
+            }
+            if subtitles_restored {
+                self.refresh_tracks();
+                return Ok(Some(PlaybackEventType::TracksChanged));
             }
             if self.snapshot.status != previous_status {
                 return Ok(Some(match self.snapshot.status {
@@ -1012,6 +1112,10 @@ impl PlaybackEngine for MpvBackend {
         self.subtitle_frame_at = None;
         #[cfg(windows)]
         self.clear_playback_feedback();
+        #[cfg(windows)]
+        {
+            self.resume_subtitle_selection = None;
+        }
         #[cfg(windows)]
         if self.snapshot.media_id.is_some() {
             let _ = self.apply_upscale_profile(TargetUpscaleProfile::Off);
@@ -1068,7 +1172,10 @@ impl PlaybackEngine for MpvBackend {
         self.subtitle_transition = None;
         self.subtitle_frame_at = None;
         #[cfg(windows)]
-        self.feedback_overlay.take();
+        {
+            self.feedback_overlay.take();
+            self.resume_subtitle_selection = None;
+        }
         #[cfg(windows)]
         if let (Some(runtime), Some(handle)) = (self.runtime.take(), self.handle.take()) {
             runtime.terminate(handle);
@@ -1096,6 +1203,53 @@ impl PlaybackEngine for MpvBackend {
 
 #[cfg(windows)]
 impl MpvBackend {
+    fn record_first_frame(&mut self) {
+        if let Some(started) = self.open_started.take() {
+            self.startup_trace.record(
+                "first_frame",
+                format_args!(
+                    "phase=observed elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ),
+            );
+            self.log_timing("first_frame_ready_ms", started);
+        }
+    }
+
+    fn invalid_video_output(&self) -> PlaybackError {
+        self.error("libmpv opened the file without a validated D3D11 GPU output surface.")
+    }
+
+    fn queue_resume_subtitle_selection(&mut self) {
+        // A subtitle read should never delay the initial play or pause command.
+        if !matches!(
+            self.resume_subtitle_selection,
+            Some(ResumeSubtitleSelection::Pending)
+        ) {
+            return;
+        }
+        self.resume_subtitle_selection = None;
+        if self.subtitle_preference != "auto" {
+            return;
+        }
+        let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) else {
+            return;
+        };
+        self.subtitle_reply_id = self.subtitle_reply_id.wrapping_add(1);
+        let id = self.subtitle_reply_id;
+        match runtime.set_property_async(handle, id, "sid", "auto") {
+            Ok(()) => {
+                self.resume_subtitle_selection = Some(ResumeSubtitleSelection::Waiting(id));
+                self.startup_trace
+                    .record("restore_resume_subtitles", format_args!("phase=queued"));
+            }
+            Err(error) => self.startup_trace.record(
+                "restore_resume_subtitles",
+                format_args!("phase=queue_failed error={error}"),
+            ),
+        }
+    }
+
     fn advance_playback_feedback(&mut self, now: Instant) {
         let Some(overlay) = self.feedback_overlay.as_mut() else {
             return;
@@ -1148,7 +1302,7 @@ impl MpvBackend {
             ],
         ) {
             self.clear_playback_feedback();
-            if let Some(logger) = &self.logger {
+            if let Some(logger) = &self.startup_trace.logger {
                 logger.record("playback.feedback", &error);
             }
         }
@@ -1192,9 +1346,11 @@ impl MpvBackend {
             .collect()
     }
 
-    fn wait_for_file_loaded(runtime: &MpvRuntime, handle: MpvHandle) -> Result<(), String> {
-        const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
-        let deadline = Instant::now() + OPEN_TIMEOUT;
+    fn wait_for_file_loaded(
+        runtime: &MpvRuntime,
+        handle: MpvHandle,
+        deadline: Instant,
+    ) -> Result<(), String> {
         let mut started = false;
 
         loop {
@@ -1218,6 +1374,25 @@ impl MpvBackend {
         }
     }
 
+    fn wait_for_resume_frame(
+        runtime: &MpvRuntime,
+        handle: MpvHandle,
+        deadline: Instant,
+    ) -> Result<bool, String> {
+        let mut video_reconfigured = false;
+        while Instant::now() < deadline {
+            match runtime.wait_event(handle, 0.1) {
+                Some(MPV_EVENT_VIDEO_RECONFIG) => video_reconfigured = true,
+                Some(MPV_EVENT_PLAYBACK_RESTART) => return Ok(video_reconfigured),
+                Some(MPV_EVENT_END_FILE) => {
+                    return Err("libmpv ended the media before decoding the saved position.".into())
+                }
+                _ => {}
+            }
+        }
+        Err("libmpv did not finish seeking to the saved position in time.".into())
+    }
+
     fn set_property(&mut self, name: &str, value: &str) -> Result<(), PlaybackError> {
         let runtime = self
             .runtime
@@ -1231,37 +1406,44 @@ impl MpvBackend {
             .map_err(|message| self.error(message))
     }
 
-    fn refresh_state(&mut self) -> Result<(), PlaybackError> {
+    fn refresh_state(&mut self, trace: &PlaybackStartupTrace) -> Result<(), PlaybackError> {
         let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) else {
             return Ok(());
         };
-        if let Some(value) = runtime.property_f64(handle, "duration") {
+        let property = |name: &str| trace.step(name, || runtime.property_string(handle, name));
+        let number = |name: &str| property(name)?.parse::<f64>().ok();
+        if let Some(value) = number("duration") {
             if value.is_finite() && value >= 0.0 {
                 self.snapshot.duration_ms = (value * 1000.0).round() as u64;
             }
         }
-        if let Some(value) = runtime.property_f64(handle, "time-pos") {
-            if value.is_finite() && value >= 0.0 {
-                self.snapshot.position_ms = (value * 1000.0).round() as u64;
-            }
+        let actual_ms = number("time-pos")
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| (value * 1000.0).round() as u64);
+        if let Some(position_ms) = actual_ms {
+            self.snapshot.position_ms = position_ms;
         }
-        if let Some(value) = runtime.property_f64(handle, "volume") {
+        trace.record(
+            "initial_position",
+            format_args!(
+                "actual_ms={actual_ms:?} duration_ms={}",
+                self.snapshot.duration_ms
+            ),
+        );
+        if let Some(value) = number("volume") {
             if value.is_finite() {
                 self.snapshot.volume =
                     value.clamp(0.0, f64::from(super::engine::MAX_VOLUME)) as f32;
             }
         }
-        if let Some(value) = runtime.property_f64(handle, "speed") {
+        if let Some(value) = number("speed") {
             if value.is_finite() {
                 self.snapshot.speed = value.clamp(0.25, 4.0) as f32;
             }
         }
-        let paused = runtime.property_string(handle, "pause").as_deref() == Some("yes");
-        let paused_for_cache = runtime
-            .property_string(handle, "paused-for-cache")
-            .as_deref()
-            == Some("yes");
-        let ended = runtime.property_string(handle, "eof-reached").as_deref() == Some("yes");
+        let paused = property("pause").as_deref() == Some("yes");
+        let paused_for_cache = property("paused-for-cache").as_deref() == Some("yes");
+        let ended = property("eof-reached").as_deref() == Some("yes");
         if ended {
             self.snapshot.status = PlaybackStatus::Ended;
         } else if paused_for_cache {
@@ -1272,7 +1454,7 @@ impl MpvBackend {
             self.snapshot.status = PlaybackStatus::Playing;
         }
 
-        let current_vo = runtime.property_string(handle, "current-vo");
+        let current_vo = property("current-vo");
         self.gpu_validated = current_vo
             .as_deref()
             .is_some_and(|value| value == "gpu" || value == "gpu-next");
@@ -1684,11 +1866,15 @@ fn sizing_overlay_text(
 }
 
 #[cfg(windows)]
+const MPV_FORMAT_STRING: i32 = 1;
+#[cfg(windows)]
 const MPV_FORMAT_FLAG: i32 = 3;
 #[cfg(windows)]
 const MPV_FORMAT_DOUBLE: i32 = 5;
 #[cfg(windows)]
 const MPV_EVENT_FILE_LOADED: i32 = 8;
+#[cfg(windows)]
+const MPV_EVENT_SET_PROPERTY_REPLY: i32 = 4;
 #[cfg(windows)]
 const MPV_EVENT_START_FILE: i32 = 6;
 #[cfg(windows)]
@@ -1702,6 +1888,7 @@ const MPV_EVENT_VIDEO_RECONFIG: i32 = 17;
 type MpvHandle = *mut std::ffi::c_void;
 
 #[cfg(windows)]
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct MpvEvent {
     event_id: i32,
@@ -1721,6 +1908,9 @@ type MpvCommand = unsafe extern "C" fn(MpvHandle, *const *const i8) -> i32;
 #[cfg(windows)]
 type MpvSetPropertyString = unsafe extern "C" fn(MpvHandle, *const i8, *const i8) -> i32;
 #[cfg(windows)]
+type MpvSetPropertyAsync =
+    unsafe extern "C" fn(MpvHandle, u64, *const i8, i32, *mut std::ffi::c_void) -> i32;
+#[cfg(windows)]
 type MpvGetPropertyString = unsafe extern "C" fn(MpvHandle, *const i8) -> *mut i8;
 #[cfg(windows)]
 type MpvObserveProperty = unsafe extern "C" fn(MpvHandle, u64, *const i8, i32) -> i32;
@@ -1739,6 +1929,7 @@ struct MpvRuntime {
     initialize: MpvInitialize,
     command: MpvCommand,
     set_property_string: MpvSetPropertyString,
+    set_property_async: MpvSetPropertyAsync,
     get_property_string: MpvGetPropertyString,
     observe_property: MpvObserveProperty,
     wait_event: MpvWaitEvent,
@@ -1799,6 +1990,7 @@ impl MpvRuntime {
             initialize: symbol!("mpv_initialize", MpvInitialize),
             command: symbol!("mpv_command", MpvCommand),
             set_property_string: symbol!("mpv_set_property_string", MpvSetPropertyString),
+            set_property_async: symbol!("mpv_set_property_async", MpvSetPropertyAsync),
             get_property_string: symbol!("mpv_get_property_string", MpvGetPropertyString),
             observe_property: symbol!("mpv_observe_property", MpvObserveProperty),
             wait_event: symbol!("mpv_wait_event", MpvWaitEvent),
@@ -1915,11 +2107,47 @@ impl MpvRuntime {
         Some(text)
     }
 
+    fn set_property_async(
+        &self,
+        handle: MpvHandle,
+        reply_id: u64,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let name = std::ffi::CString::new(name).map_err(|_| "Invalid property name.".to_owned())?;
+        let value =
+            std::ffi::CString::new(value).map_err(|_| "Invalid property value.".to_owned())?;
+        let mut value_ptr = value.as_ptr();
+        // For MPV_FORMAT_STRING, data points to the string pointer. libmpv
+        // copies the value before returning from the async API.
+        let code = unsafe {
+            (self.set_property_async)(
+                handle,
+                reply_id,
+                name.as_ptr(),
+                MPV_FORMAT_STRING,
+                (&mut value_ptr as *mut *const i8).cast(),
+            )
+        };
+        if code < 0 {
+            Err(format!(
+                "mpv could not queue the property update (code {code})."
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     fn property_f64(&self, handle: MpvHandle, name: &str) -> Option<f64> {
         self.property_string(handle, name)?.parse().ok()
     }
 
     fn wait_event(&self, handle: MpvHandle, timeout_seconds: f64) -> Option<i32> {
+        self.next_event(handle, timeout_seconds)
+            .map(|event| event.event_id)
+    }
+
+    fn next_event(&self, handle: MpvHandle, timeout_seconds: f64) -> Option<MpvEvent> {
         let event = unsafe { (self.wait_event)(handle, timeout_seconds) };
         if event.is_null() {
             return None;
@@ -1928,12 +2156,12 @@ impl MpvRuntime {
         if event.event_id == 0 {
             None
         } else {
-            Some(event.event_id)
+            Some(*event)
         }
     }
 
-    fn poll(&self, handle: MpvHandle) -> Option<i32> {
-        self.wait_event(handle, 0.0)
+    fn poll(&self, handle: MpvHandle) -> Option<MpvEvent> {
+        self.next_event(handle, 0.0)
     }
 
     fn terminate(self, handle: MpvHandle) {
@@ -2090,18 +2318,29 @@ mod startup_tests {
             1,
             "Exact discovery must exclude Movie 2.srt"
         );
+        backend.poll().unwrap();
+        assert!(backend.state().subtitle_track.is_none());
+        let resumed_ms = backend.state().position_ms;
         assert!(
-            backend.state().subtitle_track.is_some(),
-            "Automatic must select the matched file"
+            resumed_ms.abs_diff(1_000) < 100,
+            "Unexpected resume position {resumed_ms}"
         );
+        backend.play().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while backend.runtime.as_ref().unwrap().wait_event(handle, 0.05)
-            != Some(MPV_EVENT_PLAYBACK_RESTART)
-        {
-            assert!(Instant::now() < deadline, "No initial decoded frame");
+        while backend.state().subtitle_track.is_none() || backend.state().position_ms <= resumed_ms {
+            backend.poll().unwrap();
+            assert!(
+                Instant::now() < deadline,
+                "The saved position did not advance with the matched subtitle selected"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
-        let evidence =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../artifacts/subtitle-validation");
+        backend.pause().unwrap();
+        let evidence = std::env::var_os("LUNA_SUBTITLE_TEST_EVIDENCE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../artifacts/subtitle-validation")
+            });
         std::fs::create_dir_all(&evidence).unwrap();
         let capture = |backend: &MpvBackend, name: &str| {
             let path = evidence.join(format!("{name}.png"));
@@ -2259,6 +2498,16 @@ mod startup_tests {
             backend.state().subtitle_track.is_some(),
             "Reopen must reset Off to Automatic"
         );
+        backend.open_at(&reference, 1_000).unwrap();
+        backend.pause().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while backend.state().subtitle_track.is_none() {
+            backend.poll().unwrap();
+            assert!(Instant::now() < deadline, "Missing subtitle on paused resume");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(backend.state().status, PlaybackStatus::Paused);
+        assert!(backend.state().position_ms.abs_diff(1_000) < 100);
         backend.close().unwrap();
         std::fs::remove_dir_all(root).unwrap();
         eprintln!("subtitle evidence: {}", evidence.display());
@@ -2317,7 +2566,11 @@ mod startup_tests {
                 runtime.set_option(handle, "ao-pcm-file", &output.to_string_lossy())?;
                 runtime.initialize(handle)?;
                 runtime.load_file(handle, &input.to_string_lossy())?;
-                MpvBackend::wait_for_file_loaded(&runtime, handle)?;
+                MpvBackend::wait_for_file_loaded(
+                    &runtime,
+                    handle,
+                    Instant::now() + FILE_OPEN_TIMEOUT,
+                )?;
                 runtime.set_property(handle, "volume", &volume.to_string())?;
                 assert_eq!(runtime.property_f64(handle, "volume"), Some(volume as f64));
                 runtime.set_property(handle, "pause", "no")?;
@@ -2398,7 +2651,11 @@ mod startup_tests {
                 runtime.set_property(handle, "pause", "yes")?;
                 runtime.set_property(handle, "start", &target.to_string())?;
                 runtime.load_file(handle, &path.to_string_lossy())?;
-                MpvBackend::wait_for_file_loaded(&runtime, handle)?;
+                MpvBackend::wait_for_file_loaded(
+                    &runtime,
+                    handle,
+                    Instant::now() + FILE_OPEN_TIMEOUT,
+                )?;
                 let actual_path = runtime
                     .property_string(handle, "path")
                     .ok_or("No decoder path")?;

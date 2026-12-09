@@ -16,6 +16,7 @@ use crate::contracts::{
     VideoUpscalePreset,
 };
 use crate::database::{audio_preferences_repository, DatabaseState};
+use crate::diagnostics::PlaybackStartupTrace;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -43,12 +44,7 @@ pub trait PlaybackEngine: Send {
     fn prepare(&mut self) -> Result<(), PlaybackError> {
         Ok(())
     }
-    fn begin_open(
-        &mut self,
-        _started: Instant,
-        _logger: Option<crate::diagnostics::DiagnosticLogger>,
-    ) {
-    }
+    fn begin_open(&mut self, _started: Instant, _trace: PlaybackStartupTrace) {}
     fn reusable(&self) -> bool {
         false
     }
@@ -232,6 +228,31 @@ enum WorkerCommand {
     Shutdown,
 }
 
+impl WorkerCommand {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Prepare(_) => "prepare",
+            Self::Open { .. } => "open",
+            Self::Play(_) => "play",
+            Self::Pause(_) => "pause",
+            Self::Seek { .. } => "seek",
+            Self::UpdateVolume { .. } => "volume",
+            Self::SetSpeed { .. } => "speed",
+            Self::SetVideoSizing { .. } => "video_sizing",
+            Self::SetEqualizer { .. } => "equalizer",
+            Self::SetAudioCleanup { .. } => "audio_cleanup",
+            Self::SelectAudioTrack { .. } => "audio_track",
+            Self::Subtitle { .. } => "subtitle",
+            Self::Resize { .. } => "resize",
+            Self::SetFullscreen { .. } => "fullscreen",
+            Self::UpdateSubtitleLayout => "subtitle_layout",
+            Self::SetUpscalePreset { .. } => "upscale",
+            Self::Close(_) => "close",
+            Self::Shutdown => "shutdown",
+        }
+    }
+}
+
 struct WorkerHandle {
     sender: Sender<WorkerCommand>,
     join: Option<JoinHandle<()>>,
@@ -256,6 +277,13 @@ struct SharedPlaybackState {
 }
 
 impl SharedPlaybackState {
+    fn startup_trace(&self, session: Option<u64>) -> PlaybackStartupTrace {
+        PlaybackStartupTrace {
+            logger: self.logger.lock().ok().and_then(|logger| logger.clone()),
+            session,
+        }
+    }
+
     fn audio_state(&self) -> PlaybackAudioState {
         self.audio.lock().expect("audio state poisoned").clone()
     }
@@ -551,6 +579,10 @@ impl PlaybackManager {
 
         let sender = self.ensure_worker()?;
         let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.startup_trace(Some(generation)).record(
+            "open",
+            format_args!("phase=queued requested_ms={position_ms}"),
+        );
         let mut opening = self.shared.with_audio(loading_snapshot(&media));
         opening.subtitle_session_id = Some(generation.to_string());
         opening.position_ms = position_ms;
@@ -805,7 +837,7 @@ impl PlaybackManager {
             return Ok(snapshot);
         };
 
-        self.shared.generation.fetch_add(1, Ordering::SeqCst);
+        let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst);
         let (response_sender, response_receiver) = mpsc::channel();
         if sender.send(WorkerCommand::Close(response_sender)).is_err() {
             self.join_worker();
@@ -814,7 +846,7 @@ impl PlaybackManager {
             return Err(error);
         }
 
-        let result = receive_response(response_receiver);
+        let result = receive_response(response_receiver, &self.shared, "close", generation);
         // The child surface is deliberately NOT destroyed here. `DestroyWindow`
         // only succeeds on the thread that created the window, and tearing the
         // window down between media also forces libmpv to rebuild its D3D11
@@ -857,10 +889,13 @@ impl PlaybackManager {
         self.ensure_not_shutdown()?;
         let sender = self.worker_sender().ok_or_else(no_media_error)?;
         let (response_sender, response_receiver) = mpsc::channel();
+        let command = command(response_sender);
+        let name = command.name();
+        let generation = self.shared.generation.load(Ordering::SeqCst);
         sender
-            .send(command(response_sender))
+            .send(command)
             .map_err(|_| worker_error("The playback worker is unavailable."))?;
-        receive_response(response_receiver)
+        receive_response(response_receiver, &self.shared, name, generation)
     }
 
     fn ensure_not_shutdown(&self) -> Result<(), PlaybackError> {
@@ -947,14 +982,24 @@ impl Drop for PlaybackManager {
 
 fn receive_response(
     receiver: Receiver<Result<PlaybackSnapshot, PlaybackError>>,
+    shared: &SharedPlaybackState,
+    command: &str,
+    generation: u64,
 ) -> Result<PlaybackSnapshot, PlaybackError> {
     receiver
         .recv_timeout(Duration::from_secs(30))
-        .map_err(|error| match error {
-            RecvTimeoutError::Timeout => {
-                worker_error("The playback engine did not respond in time.")
+        .map_err(|error| {
+            let active = shared.active_generation.load(Ordering::SeqCst);
+            shared.startup_trace(Some(generation)).record(
+                command,
+                format_args!("phase=wait_failed reason={error:?} active_session={active}"),
+            );
+            match error {
+                RecvTimeoutError::Timeout => {
+                    worker_error("The playback engine did not respond in time.")
+                }
+                RecvTimeoutError::Disconnected => worker_error("The playback engine disconnected."),
             }
-            RecvTimeoutError::Disconnected => worker_error("The playback engine disconnected."),
         })?
 }
 
@@ -985,20 +1030,19 @@ fn run_worker(
                 WorkerCommand::Prepare(started) => {
                     prepared_at = Some(started);
                     if engine.is_none() {
+                        let trace = shared.startup_trace(None);
                         let mut candidate = factory.create();
                         let surface = shared
                             .surface
                             .lock()
                             .map(|target| *target)
                             .unwrap_or_default();
-                        candidate.begin_open(
-                            started,
-                            shared.logger.lock().ok().and_then(|logger| logger.clone()),
-                        );
-                        match candidate
-                            .set_surface_target(surface)
-                            .and_then(|_| candidate.prepare())
-                        {
+                        candidate.begin_open(started, trace.clone());
+                        match trace.step("prepare", || {
+                            candidate
+                                .set_surface_target(surface)
+                                .and_then(|_| candidate.prepare())
+                        }) {
                             Ok(()) => engine = Some(candidate),
                             Err(error) => {
                                 shared.log("playback.prepare", &error.message);
@@ -1175,7 +1219,9 @@ fn run_worker(
                 }
                 WorkerCommand::Close(response) => {
                     prepared_at = None;
-                    let result = stop_engine(&mut engine, &shared);
+                    let trace =
+                        shared.startup_trace(Some(shared.active_generation.load(Ordering::SeqCst)));
+                    let result = trace.step("close", || stop_engine(&mut engine, &shared));
                     let _ = response.send(result);
                 }
                 WorkerCommand::UpdateSubtitleLayout => {
@@ -1256,12 +1302,18 @@ fn handle_open(
     position_ms: u64,
     started: Instant,
 ) {
+    let trace = shared.startup_trace(Some(generation));
     if shared.generation.load(Ordering::SeqCst) != generation {
+        trace.record("open", format_args!("phase=superseded"));
         return;
     }
     shared.active_generation.store(generation, Ordering::SeqCst);
+    trace.record(
+        "open",
+        format_args!("phase=worker_started requested_ms={position_ms}"),
+    );
 
-    let mut candidate = match engine.take() {
+    let mut candidate = trace.step("select_backend", || match engine.take() {
         Some(mut previous) if previous.reusable() => {
             if let Err(error) = previous.stop() {
                 shared.log("playback.stop", &error.message);
@@ -1276,41 +1328,51 @@ fn handle_open(
             factory.create()
         }
         None => factory.create(),
-    };
+    });
 
     if shared.generation.load(Ordering::SeqCst) != generation {
+        trace.record("open", format_args!("phase=superseded"));
         let _ = candidate.close();
         return;
     }
 
-    candidate.begin_open(
-        started,
-        shared.logger.lock().ok().and_then(|logger| logger.clone()),
-    );
+    candidate.begin_open(started, trace.clone());
     let surface = shared
         .surface
         .lock()
         .map(|target| *target)
         .unwrap_or_default();
-    if let Err(error) = candidate.set_surface_target(surface) {
+    if let Err(error) = trace.step("set_surface_target", || {
+        candidate.set_surface_target(surface)
+    }) {
         let snapshot = failed_snapshot(&media, error);
         publish_snapshot(shared, snapshot, Some(PlaybackEventType::Error));
         let _ = candidate.close();
         return;
     }
-    match candidate
-        .open_at(&media, position_ms)
-        .and_then(|()| candidate.set_volume(f32::from(shared.audio_state().volume)))
-        .and_then(|()| candidate.set_upscale_preset(shared.upscale_preset_value()))
-    {
+    match trace
+        .step("native_open", || candidate.open_at(&media, position_ms))
+        .and_then(|()| {
+            trace.step("apply_volume", || {
+                candidate.set_volume(f32::from(shared.audio_state().volume))
+            })
+        })
+        .and_then(|()| {
+            trace.step("apply_upscale_preset", || {
+                candidate.set_upscale_preset(shared.upscale_preset_value())
+            })
+        }) {
         Ok(()) => {
             if shared.generation.load(Ordering::SeqCst) != generation {
+                trace.record("open", format_args!("phase=superseded"));
                 let _ = candidate.close();
                 return;
             }
             shared.log("playback.backend", "native libmpv backend opened the media");
             // Start a new video at its final position, rather than animate an unseen frame.
-            apply_subtitle_layout(candidate.as_mut(), shared, false);
+            trace.step("apply_subtitle_layout", || {
+                apply_subtitle_layout(candidate.as_mut(), shared, false)
+            });
             shared.log(
                 "playback.timing",
                 &format!(
@@ -1318,10 +1380,12 @@ fn handle_open(
                     started.elapsed().as_millis()
                 ),
             );
-            sync_upscale_state(candidate.as_ref(), shared);
-            let snapshot = candidate.state();
-            *engine = Some(candidate);
-            publish_snapshot(shared, snapshot, Some(PlaybackEventType::Loaded));
+            trace.step("publish_loaded", || {
+                sync_upscale_state(candidate.as_ref(), shared);
+                let snapshot = candidate.state();
+                *engine = Some(candidate);
+                publish_snapshot(shared, snapshot, Some(PlaybackEventType::Loaded));
+            });
         }
         Err(error) => {
             shared.log(
@@ -1740,6 +1804,54 @@ mod tests {
         assert_eq!(counts.closed.load(Ordering::SeqCst), 1);
         assert!(manager.play().is_err());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn resume_startup_trace_reports_request_steps_and_response_failures() {
+        let root =
+            std::env::temp_dir().join(format!("luna-playback-trace-{}", uuid::Uuid::new_v4()));
+        let logger = crate::diagnostics::DiagnosticLogger::initialize(&root).unwrap();
+        let counts = Arc::new(WarmCounts::default());
+        let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts)));
+        manager.set_logger(logger.clone());
+        let path = root.join("private-resume-video.mp4");
+        std::fs::write(&path, b"test").unwrap();
+        let reference = MediaReference {
+            id: "resume-diagnostics-fixture".into(),
+            canonical_path: path.to_string_lossy().into_owned(),
+            size_bytes: 4,
+            modified_at: "test".into(),
+        };
+
+        let opening = manager.open_at(reference, 12_417).unwrap();
+        let session = opening.subtitle_session_id.unwrap().parse().unwrap();
+        assert_eq!(manager.play().unwrap().position_ms, 12_417);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        drop(sender);
+        assert!(super::receive_response(receiver, &manager.shared, "play", session).is_err());
+        manager.close().unwrap();
+        manager.shutdown();
+
+        let log = std::fs::read_to_string(logger.path()).unwrap();
+        let mut previous = 0;
+        for record in [
+            "stage=open phase=queued requested_ms=12417",
+            "stage=open phase=worker_started requested_ms=12417",
+            "stage=native_open phase=begin",
+            "stage=native_open phase=end",
+            "stage=apply_volume phase=begin",
+            "stage=apply_upscale_preset phase=end",
+            "stage=publish_loaded phase=end",
+            "stage=play phase=wait_failed reason=Disconnected",
+            "stage=close phase=end",
+        ] {
+            let offset = log[previous..]
+                .find(&format!("[playback.startup] session={session} {record}"))
+                .unwrap_or_else(|| panic!("Missing ordered trace record {record}\n{log}"));
+            previous += offset + 1;
+        }
+        assert!(!log.contains("private-resume-video.mp4"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

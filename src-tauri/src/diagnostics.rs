@@ -2,10 +2,12 @@
 //! durable record even when the frontend cannot render a recovery surface.
 
 use chrono::Utc;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const MAX_LOG_BYTES: u64 = 512 * 1024;
 const MAX_RETAINED_FILES: usize = 3;
@@ -13,6 +15,40 @@ const MAX_RETAINED_FILES: usize = 3;
 #[derive(Clone)]
 pub struct DiagnosticLogger {
     inner: Arc<LoggerState>,
+}
+
+#[derive(Clone, Default)]
+pub struct PlaybackStartupTrace {
+    pub logger: Option<DiagnosticLogger>,
+    pub session: Option<u64>,
+}
+
+impl PlaybackStartupTrace {
+    pub fn record(&self, stage: &str, detail: fmt::Arguments<'_>) {
+        if let Some(logger) = &self.logger {
+            let session = self
+                .session
+                .map_or_else(|| "pending".to_owned(), |id| id.to_string());
+            logger.record(
+                "playback.startup",
+                &format!("session={session} stage={stage} {detail}"),
+            );
+        }
+    }
+
+    pub fn step<T>(&self, stage: &str, operation: impl FnOnce() -> T) -> T {
+        if self.logger.is_none() {
+            return operation();
+        }
+        self.record(stage, format_args!("phase=begin"));
+        let started = Instant::now();
+        let result = operation();
+        self.record(
+            stage,
+            format_args!("phase=end elapsed_ms={}", started.elapsed().as_millis()),
+        );
+        result
+    }
 }
 
 struct LoggerState {
