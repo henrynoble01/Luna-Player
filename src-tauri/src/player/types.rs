@@ -64,20 +64,27 @@ pub fn event_from_snapshot(
     event_type: PlaybackEventType,
     snapshot: &PlaybackSnapshot,
 ) -> PlaybackEvent {
+    let progress = event_type == PlaybackEventType::TimeUpdated;
     PlaybackEvent {
         event_type,
         media_id: snapshot.media_id.clone(),
         subtitle_session_id: snapshot.subtitle_session_id.clone(),
         position_ms: snapshot.position_ms,
+        sampled_at_ms: (progress && snapshot.status == PlaybackStatus::Playing)
+            .then(|| chrono::Utc::now().timestamp_millis()),
         duration_ms: snapshot.duration_ms,
         volume: snapshot.volume,
         speed: snapshot.speed,
-        audio_tracks: snapshot.audio_tracks.clone(),
-        subtitle_tracks: snapshot.subtitle_tracks.clone(),
+        audio_tracks: (!progress).then(|| snapshot.audio_tracks.clone()),
+        subtitle_tracks: (!progress).then(|| snapshot.subtitle_tracks.clone()),
         audio_track: snapshot.audio_track,
         subtitle_track: snapshot.subtitle_track,
         media_source: snapshot.media_source.clone(),
-        upscale_state: snapshot.upscale_state.clone(),
+        upscale_state: if progress {
+            None
+        } else {
+            snapshot.upscale_state.clone()
+        },
         error: snapshot.error.clone(),
     }
 }
@@ -169,9 +176,43 @@ fn map_io_error(error: io::Error, path: &Path) -> CommandError {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_supported_extension, validate_media_shape};
+    use super::{
+        event_from_snapshot, idle_snapshot, is_supported_extension, validate_media_shape,
+        PlaybackEventType, PlaybackStatus, PlaybackTrack, PlaybackTrackKind,
+    };
     use crate::contracts::MediaReference;
     use std::path::Path;
+
+    #[test]
+    fn progress_omits_track_lists_without_clearing_the_session_or_selected_track() {
+        let mut snapshot = idle_snapshot();
+        snapshot.media_id = Some("movie".into());
+        snapshot.status = PlaybackStatus::Playing;
+        snapshot.subtitle_session_id = Some("42".into());
+        snapshot.position_ms = 1_234;
+        snapshot.subtitle_track = Some(7);
+        snapshot.subtitle_tracks.push(PlaybackTrack {
+            id: 7,
+            kind: PlaybackTrackKind::Subtitle,
+            selected: true,
+            external: false,
+            label: "English".into(),
+            language: None,
+            codec: None,
+        });
+        let encode = |kind| serde_json::to_value(event_from_snapshot(kind, &snapshot)).unwrap();
+        let progress = encode(PlaybackEventType::TimeUpdated);
+        assert_eq!(progress["positionMs"], 1_234);
+        assert!(progress["sampledAtMs"].is_i64());
+        assert_eq!(progress["subtitleSessionId"], "42");
+        assert_eq!(progress["subtitleTrack"], 7);
+        assert!(progress.get("audioTracks").is_none());
+        assert!(progress.get("subtitleTracks").is_none());
+        let tracks = encode(PlaybackEventType::TracksChanged);
+        assert_eq!(tracks["subtitleTracks"][0]["label"], "English");
+        assert_eq!(tracks["audioTracks"], serde_json::json!([]));
+        assert!(tracks.get("sampledAtMs").is_none());
+    }
 
     #[test]
     fn extension_matching_is_case_insensitive() {

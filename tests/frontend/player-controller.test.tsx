@@ -1,5 +1,5 @@
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HtmlVideoFallback } from "../../src/features/player/HtmlVideoFallback";
@@ -82,6 +82,101 @@ describe("player controller behavior", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("updates only visible seek steps while the native clock advances", async () => {
+    const service = createService();
+    const commits = vi.fn();
+    let emit!: (event: PlaybackEvent) => void;
+    render(
+      <Profiler id="player" onRender={commits}>
+        <PlayerView media={media} queue={[media]} playbackService={service}
+          subscribeToPlaybackEvent={(listener) => { emit = listener; return () => {}; }}
+          onClose={vi.fn()} onSelectMedia={vi.fn()} />
+      </Profiler>,
+    );
+    await flushPlaybackEffects();
+    const tick = (positionMs: number) => emit({
+      type: "timeUpdated", mediaId: media.id, positionMs, durationMs: 60_000,
+      sampledAtMs: Date.now(), volume: 100, speed: 1, error: null,
+    });
+    const advance = (start: number) => {
+      commits.mockClear();
+      for (let frame = 1; frame <= 60; frame++) {
+        act(() => vi.advanceTimersByTime(16));
+        if (frame % 3 === 0) act(() => tick(start + frame * 16));
+      }
+      return commits.mock.calls.length;
+    };
+    const shown = advance(0);
+    act(() => vi.advanceTimersByTime(3_100));
+    const hidden = advance(4_060);
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThanOrEqual(11);
+    expect(hidden).toBe(0);
+    act(() => fireEvent.pointerMove(screen.getByLabelText("Video player")));
+    act(() => vi.advanceTimersByTime(16));
+    expect(screen.getByLabelText("Seek through video")).toHaveValue("5000");
+    await act(async () => fireEvent.keyDown(document, { key: "ArrowRight" }));
+    expect(service.playbackSeek).toHaveBeenCalledWith(15_020, expect.anything());
+  });
+
+  it("does not revisit the playback queue when pausing or seeking", async () => {
+    const service = createService();
+    const completed = new Set<string>();
+    const visited = vi.spyOn(completed, "has");
+    const next = { ...media, id: "next", fileName: "next.mp4" };
+    render(
+      <PlayerView media={media} queue={[media, next]} completedMediaIds={completed}
+        playbackService={service} onClose={vi.fn()} onSelectMedia={vi.fn()} />,
+    );
+    await flushPlaybackEffects();
+    expect(visited).toHaveBeenCalledWith(next.id);
+    visited.mockClear();
+    await act(async () => fireEvent.keyDown(document.body, { key: " " }));
+    await act(async () => fireEvent.keyDown(document.body, { key: "ArrowRight" }));
+    expect(service.playbackPause).toHaveBeenCalledOnce();
+    expect(service.playbackSeek).toHaveBeenCalledOnce();
+    expect(visited).not.toHaveBeenCalled();
+  });
+
+  it("accounts for IPC delay only on the display and saves the confirmed pause position", async () => {
+    const service = createService();
+    const clockRef = { current: null as { positionMs: number; timestampMs: number } | null };
+    const { result } = renderHook(() => usePlaybackController({ media, service, clockRef }));
+    await flushPlaybackEffects();
+    act(() => result.current.handlePlaybackEvent({
+      type: "timeUpdated", mediaId: media.id, positionMs: 2_500, durationMs: 60_000,
+      sampledAtMs: Date.now() - 45, volume: 100, speed: 1, error: null,
+    }));
+    expect(clockRef.current).toEqual({ positionMs: 2_500, timestampMs: performance.now() - 45 });
+    act(() => vi.advanceTimersByTime(3000));
+    await flushPlaybackEffects();
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(expect.objectContaining({ positionMs: 2_500 }));
+    vi.mocked(service.playbackPause).mockResolvedValue({
+      ...await service.playbackOpen(media), positionMs: 2_555, status: "paused",
+    });
+    await act(async () => result.current.pause());
+    expect(result.current.positionMs).toBe(2_555);
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(expect.objectContaining({
+      positionMs: 2_555, lifecycle: "paused",
+    }));
+  });
+
+  it("sends a seek immediately while an earlier history write is pending, then saves in order", async () => {
+    const service = createService();
+    let finish!: () => void;
+    vi.mocked(service.savePlaybackState).mockImplementationOnce(() =>
+      new Promise<void>((resolve) => { finish = resolve; }));
+    const { result } = renderHook(() => usePlaybackController({ media, service }));
+    await flushPlaybackEffects();
+    act(() => vi.advanceTimersByTime(3000));
+    await flushPlaybackEffects();
+    await act(async () => result.current.seek(18_000));
+    expect(service.playbackSeek).toHaveBeenCalledWith(18_000);
+    expect(service.savePlaybackState).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(service.savePlaybackState).toHaveBeenLastCalledWith(expect.objectContaining({ positionMs: 18_000 }));
   });
 
   it("toggles playback when the fallback video is clicked", () => {
@@ -950,7 +1045,7 @@ describe("player controller behavior", () => {
       emitPlaybackEvent?.({
         type: "timeUpdated",
         mediaId: media.id,
-        positionMs: 10_500,
+        positionMs: 10_032,
         durationMs: 60_000,
         volume: 100,
         speed: 1,

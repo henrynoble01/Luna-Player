@@ -1,4 +1,5 @@
 import { useAtomValue, useSetAtom } from "jotai";
+import { useLocation, useNavigate } from "react-router";
 
 import {
   acceptSettingsAtom,
@@ -7,7 +8,7 @@ import {
   refreshPlaybackHistoryAtom,
   settingsAtom,
 } from "../app/state/appAtoms";
-import { useNavigationCommands } from "../app/useNavigationCommands";
+import { ROUTE_PATHS } from "../app/navigationPaths";
 import { SettingsView } from "../features/settings";
 import { loadLibraryCatalogAtom } from "../features/library/libraryState";
 
@@ -18,7 +19,8 @@ export function SettingsPage() {
   const loadCatalog = useSetAtom(loadLibraryCatalogAtom);
   const bumpRefreshRevision = useSetAtom(bumpRefreshRevisionAtom);
   const refreshPlaybackHistory = useSetAtom(refreshPlaybackHistoryAtom);
-  const { navigateToRoute } = useNavigationCommands();
+  const location = useLocation();
+  const navigate = useNavigate();
 
   return (
     <SettingsView
@@ -34,7 +36,11 @@ export function SettingsPage() {
         }
       }}
       onThemeChange={(theme) => acceptSettings({ ...settings, theme })}
-      onNavigate={navigateToRoute}
+      onBack={() => {
+        // Only pop history when the app opened Settings from another page.
+        if (location.state?.fromAppMenu) void navigate(-1);
+        else void navigate(ROUTE_PATHS.library, { replace: true });
+      }}
       onHistoryCleared={() => {
         bumpRefreshRevision();
         void refreshPlaybackHistory();

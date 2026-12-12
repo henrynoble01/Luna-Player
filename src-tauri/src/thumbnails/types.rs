@@ -120,8 +120,6 @@ pub fn media_reference_from_path(
 pub(crate) struct ValidatedMedia {
     pub path: PathBuf,
     pub kind: MediaKind,
-    pub size_bytes: u64,
-    pub modified_at: SystemTime,
 }
 
 pub fn modified_at_string(timestamp: SystemTime) -> String {

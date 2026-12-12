@@ -4,7 +4,6 @@ import * as tauriApi from "../../services/tauriApi";
 import {
   onDirectoryInvalidated,
   onMetadataUpdated,
-  onThumbnailReady,
 } from "../../services/events";
 import type {
   AppSettings,
@@ -27,6 +26,7 @@ import {
   type LibraryPreferences,
   type LibraryRequestStatus,
   type LibraryRouteContext,
+  type ThumbnailRequestStatus,
   type ThumbnailState,
 } from "./libraryTypes";
 import {
@@ -77,13 +77,17 @@ export interface LibraryController {
   setThumbnailSize: (thumbnailSize: number) => void;
   navigateTo: (path: string | null) => void;
   retry: () => void;
-  requestThumbnail: (media: MediaItem) => Promise<ThumbnailPayload | null>;
+  requestThumbnail: (media: MediaItem, signal?: AbortSignal) => Promise<ThumbnailPayload | null>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
   cachedThumbnails: CachedThumbnails;
 }
 
 const THUMBNAIL_MIN = 96;
 const THUMBNAIL_MAX = 320;
+const THUMBNAIL_CACHE_ENTRIES = 128;
+const THUMBNAIL_CACHE_CHARS = 8 * 1024 * 1024;
+const THUMBNAIL_STATUS_ENTRIES = 256;
+const THUMBNAIL_RETRY_DELAYS = [250, 1_000, 3_000, 8_000];
 function clampThumbnailSize(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_LIBRARY_PREFERENCES.thumbnailSize;
   return Math.min(THUMBNAIL_MAX, Math.max(THUMBNAIL_MIN, Math.round(value)));
@@ -137,6 +141,17 @@ function thumbnailCacheKey(media: MediaItem, size: number): string {
   return `${media.id}:${size}`;
 }
 
+function rememberThumbnail(cache: Map<string, ThumbnailPayload>, key: string, payload: ThumbnailPayload) {
+  cache.delete(key);
+  cache.set(key, payload);
+  let chars = Array.from(cache.values()).reduce((total, entry) => total + entry.src.length, 0);
+  for (const [oldest, entry] of cache) {
+    if (cache.size <= THUMBNAIL_CACHE_ENTRIES && chars <= THUMBNAIL_CACHE_CHARS) break;
+    cache.delete(oldest);
+    chars -= entry.src.length;
+  }
+}
+
 function toMediaReference(media: MediaItem): MediaReference {
   return {
     id: media.id,
@@ -174,14 +189,8 @@ export function useLibraryController({
   const error = globalLibrary ? catalog.error : folderError;
   const query = globalLibrary ? libraryQuery : folderQuery;
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [thumbnailCache] = useState(() => {
-    const cache = new Map<string, ThumbnailPayload | null>();
-    for (const [key, payload] of initialThumbnails ?? []) {
-      if (payload) cache.set(key, payload);
-    }
-    return cache;
-  });
-  const [thumbnailStates, setThumbnailStates] = useState<Record<string, ThumbnailState>>({});
+  const [thumbnailCache] = useState(() => new Map(initialThumbnails));
+  const [thumbnailStatuses, setThumbnailStatuses] = useState(new Map<string, ThumbnailRequestStatus>());
 
   const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
@@ -190,7 +199,7 @@ export function useLibraryController({
     query: initialFolderQuery,
   });
   const thumbnailInflightRef = useRef(
-    new Map<string, Promise<ThumbnailPayload | null>>(),
+    new Map<string, { visibility: { signal?: AbortSignal }; promise: Promise<ThumbnailPayload | null> }>(),
   );
 
   useEffect(() => {
@@ -226,7 +235,6 @@ export function useLibraryController({
 
     let disposed = false;
     let unsubscribeMetadata: (() => void) | undefined;
-    let unsubscribeThumbnail: (() => void) | undefined;
     let unsubscribeDirectory: (() => void) | undefined;
 
     if (path) {
@@ -249,30 +257,12 @@ export function useLibraryController({
       else unsubscribeMetadata = unsubscribe;
     }).catch(() => undefined);
 
-    void onThumbnailReady((payload) => {
-      if (disposed || !payload.mediaId) return;
-      const localKeyPrefix = `${payload.mediaId}:`;
-      setThumbnailStates((current) => {
-        const matchingKey = Object.keys(current).find((key) => key.startsWith(localKeyPrefix));
-        const key = matchingKey ?? `${payload.mediaId}:${preferences.thumbnailSize}`;
-        thumbnailCache.set(key, payload);
-        return {
-          ...current,
-          [key]: { status: "ready", payload },
-        };
-      });
-    }).then((unsubscribe) => {
-      if (disposed) unsubscribe();
-      else unsubscribeThumbnail = unsubscribe;
-    }).catch(() => undefined);
-
     return () => {
       disposed = true;
       unsubscribeMetadata?.();
-      unsubscribeThumbnail?.();
       unsubscribeDirectory?.();
     };
-  }, [globalLibrary, path, preferences.thumbnailSize, thumbnailCache]);
+  }, [globalLibrary, path]);
 
   const setViewMode = useCallback(
     (nextViewMode: ViewMode) => {
@@ -387,74 +377,73 @@ export function useLibraryController({
     (media: MediaItem): ThumbnailState => {
       const key = thumbnailCacheKey(media, preferences.thumbnailSize);
       const cached = thumbnailCache.get(key);
-      if (cached !== undefined) return { status: cached ? "ready" : "missing", payload: cached };
-      return thumbnailStates[key] ?? EMPTY_THUMBNAIL_STATE;
+      if (cached) return { status: "ready", payload: cached };
+      const status = thumbnailStatuses.get(key);
+      return status ? { status, payload: null } : EMPTY_THUMBNAIL_STATE;
     },
-    [preferences.thumbnailSize, thumbnailCache, thumbnailStates],
+    [preferences.thumbnailSize, thumbnailCache, thumbnailStatuses],
   );
 
+  const setThumbnailStatus = useCallback((key: string, status: ThumbnailRequestStatus) => {
+    if (!mountedRef.current) return;
+    setThumbnailStatuses((current) => {
+      const next = new Map(current);
+      next.delete(key);
+      if (status !== "ready" && status !== "idle") next.set(key, status);
+      if (next.size > THUMBNAIL_STATUS_ENTRIES) next.delete(next.keys().next().value!);
+      return next;
+    });
+  }, []);
+
   const requestThumbnail = useCallback(
-    (media: MediaItem): Promise<ThumbnailPayload | null> => {
+    (media: MediaItem, signal?: AbortSignal): Promise<ThumbnailPayload | null> => {
       if (!media.available) return Promise.resolve(null);
 
       const size = preferences.thumbnailSize;
-      const cacheKey = thumbnailCacheKey(media, size);
-      const cached = thumbnailCache.get(cacheKey);
-      if (cached !== undefined) {
-        if (mountedRef.current) {
-          setThumbnailStates((current) => ({
-            ...current,
-            [cacheKey]: {
-              status: cached ? "ready" : "missing",
-              payload: cached,
-            },
-          }));
-        }
+      const key = thumbnailCacheKey(media, size);
+      const cached = thumbnailCache.get(key);
+      if (cached) {
+        thumbnailCache.delete(key);
+        thumbnailCache.set(key, cached);
         return Promise.resolve(cached);
       }
 
-      const inflight = thumbnailInflightRef.current.get(cacheKey);
-      if (inflight) return inflight;
-
-      if (mountedRef.current) {
-        setThumbnailStates((current) => ({
-          ...current,
-          [cacheKey]: { status: "loading", payload: null },
-        }));
+      const inflight = thumbnailInflightRef.current.get(key);
+      if (inflight) {
+        inflight.visibility.signal = signal;
+        return inflight.promise;
       }
 
-      const request = tauriApi
-        .getThumbnail(toMediaReference(media), size, true)
-        .then((payload) => {
-          thumbnailCache.set(cacheKey, payload);
-          if (mountedRef.current) {
-            setThumbnailStates((current) => ({
-              ...current,
-              [cacheKey]: {
-                status: payload ? "ready" : "missing",
-                payload,
-              },
-            }));
+      setThumbnailStatus(key, "loading");
+      const visibility = { signal };
+      const reference = toMediaReference(media);
+      const load = async () => {
+        let retriedTimeout = false;
+        for (let attempt = 0; mountedRef.current && !visibility.signal?.aborted; attempt++) {
+          try {
+            const payload = await tauriApi.getThumbnail(reference, size);
+            if (payload && mountedRef.current) rememberThumbnail(thumbnailCache, key, payload);
+            setThumbnailStatus(key, payload ? "ready" : "missing");
+            return payload;
+          } catch (error) {
+            const code = tauriApi.normalizeCommandError(error).code;
+            const delay = THUMBNAIL_RETRY_DELAYS[attempt];
+            if (!delay || (code !== "thumbnail_busy" && (code !== "thumbnail_timeout" || retriedTimeout))) {
+              setThumbnailStatus(key, "error");
+              return null;
+            }
+            if (code === "thumbnail_timeout") retriedTimeout = true;
+            await new Promise<void>((resolve) => setTimeout(resolve, delay));
           }
-          return payload;
-        })
-        .catch(() => {
-          if (mountedRef.current) {
-            setThumbnailStates((current) => ({
-              ...current,
-              [cacheKey]: { status: "error", payload: null },
-            }));
-          }
-          return null;
-        })
-        .finally(() => {
-          thumbnailInflightRef.current.delete(cacheKey);
-        });
-
-      thumbnailInflightRef.current.set(cacheKey, request);
-      return request;
+        }
+        setThumbnailStatus(key, "idle");
+        return null;
+      };
+      const promise = load().finally(() => thumbnailInflightRef.current.delete(key));
+      thumbnailInflightRef.current.set(key, { visibility, promise });
+      return promise;
     },
-    [preferences.thumbnailSize, thumbnailCache],
+    [preferences.thumbnailSize, setThumbnailStatus, thumbnailCache],
   );
 
   const visibleEntries = useMemo(

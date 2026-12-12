@@ -81,7 +81,6 @@ vi.mock("../src/services/events", () => ({
   onLibraryScanProgress: vi.fn().mockResolvedValue(() => undefined),
   onLibraryCatalogBatch: vi.fn(async () => () => undefined),
   onMetadataUpdated: vi.fn().mockResolvedValue(() => undefined),
-  onThumbnailReady: vi.fn().mockResolvedValue(() => undefined),
   onPlaybackEvent: vi.fn().mockResolvedValue(() => undefined),
   onPlaybackError: vi.fn().mockResolvedValue(() => undefined),
   onPlaybackPointerActivity: vi.fn().mockResolvedValue(() => undefined),

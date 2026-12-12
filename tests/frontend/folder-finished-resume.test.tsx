@@ -53,7 +53,7 @@ beforeEach(() => {
   // the same AbortSignal implementation for navigation/cancellation to work.
   vi.stubGlobal("AbortController", function () { return transferableAbortController(); });
   for (const subscribe of [events.onDirectoryInvalidated, events.onMetadataUpdated,
-    events.onThumbnailReady, events.onPlaybackEvent, events.onPlaybackError,
+    events.onPlaybackEvent, events.onPlaybackError,
     events.onPlaybackPointerActivity]) {
     vi.mocked(subscribe).mockResolvedValue(() => undefined);
   }

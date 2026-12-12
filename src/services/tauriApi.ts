@@ -36,7 +36,6 @@ export {
   onPlaybackError,
   onPlaybackEvent,
   onScanProgress,
-  onThumbnailReady,
 } from "./events";
 
 export function watchDirectory(path: string): Promise<void> {
@@ -54,6 +53,8 @@ const commandErrorCodes: readonly CommandErrorCode[] = [
   "internal",
   "invalid_settings",
   "thumbnail_unavailable",
+  "thumbnail_busy",
+  "thumbnail_timeout",
   "browser_playback",
 ];
 
@@ -200,12 +201,10 @@ export function recycleFolder(folderReference: FolderReference): Promise<string 
 export function getThumbnail(
   mediaReference: MediaReference,
   size: number,
-  lazy = false,
 ): Promise<ThumbnailPayload | null> {
   return invokeCommand<ThumbnailPayload | null>("get_thumbnail", {
     mediaReference,
     size,
-    ...(lazy ? { lazy: true } : {}),
   });
 }
 

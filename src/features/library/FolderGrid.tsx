@@ -72,7 +72,7 @@ export function FolderGrid({
   const [savedMeasurements] = useState(() =>
     rememberScroll ? store.get(libraryGridMeasurementsAtom) : null,
   );
-  const width = useElementWidth(scrollRef, savedMeasurements?.width);
+  const width = useElementWidth(contentRef, savedMeasurements?.width);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
   const columns = gridColumnCount(width, density, thumbnailSize);
   const layout = `${viewMode}:${density}:${columns}:${thumbnailSize}`;
@@ -137,7 +137,7 @@ export function FolderGrid({
       <div
         aria-label="Folders in this directory"
         className={scrollRootRef
-          ? "min-h-40"
+          ? hideHeading ? "min-h-40" : "min-h-40 rounded-2xl border border-luna-border bg-luna-surface p-2"
           : "h-[min(52vh,34rem)] min-h-40 overflow-auto rounded-2xl border border-luna-border bg-luna-surface p-2"}
         ref={scrollRootRef ? undefined : localScrollRef}
         role="region"

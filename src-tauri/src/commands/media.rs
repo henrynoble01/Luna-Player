@@ -6,7 +6,7 @@ use crate::{
     diagnostics::{DiagnosticLogger, PlaybackStartupTrace},
 };
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn get_resume_state(
     state: State<'_, DatabaseState>,
     logger: State<'_, DiagnosticLogger>,
@@ -36,7 +36,7 @@ pub fn get_resume_state(
     result
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command(rename_all = "camelCase", async)]
 pub fn save_playback_state(
     state: State<'_, DatabaseState>,
     input: SavePlaybackStateInput,

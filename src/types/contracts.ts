@@ -205,6 +205,8 @@ export type CommandErrorCode =
   | "internal"
   | "invalid_settings"
   | "thumbnail_unavailable"
+  | "thumbnail_busy"
+  | "thumbnail_timeout"
   | "browser_playback";
 
 export interface CommandError {
@@ -227,13 +229,16 @@ export interface PlaybackEvent {
   subtitleSessionId?: string | null;
   /** Current playback position in milliseconds. */
   positionMs: number;
+  /** Native clock sample time in Unix milliseconds, for display interpolation only. */
+  sampledAtMs?: number;
   /** Current media duration in milliseconds. */
   durationMs: number;
   /** Software volume as a percentage from 0 to 200. */
   volume: number;
   speed: number;
-  audioTracks: PlaybackTrack[];
-  subtitleTracks: PlaybackTrack[];
+  /** Omitted on progress updates. Empty arrays explicitly clear the tracks. */
+  audioTracks?: PlaybackTrack[];
+  subtitleTracks?: PlaybackTrack[];
   audioTrack: number | null;
   subtitleTrack: number | null;
   /** Opaque app-owned source used only by the bounded browser fallback. */
@@ -321,8 +326,6 @@ export interface DirectoryInvalidatedEvent {
 }
 
 export type MetadataUpdatedEvent = MediaItem;
-
-export type ThumbnailReadyEvent = ThumbnailPayload;
 
 export interface PlaybackErrorEvent {
   mediaId: string | null;

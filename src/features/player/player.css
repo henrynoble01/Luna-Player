@@ -60,6 +60,8 @@ body:has(.lp-player-shell),
   transition: inset-inline-start var(--player-layout-duration) var(--player-layout-easing);
 }
 .lp-shell-fullscreen .lp-shell-content { inset-inline-start: 0; }
+/* The fullscreen toolbar slides past the viewport when it hides. */
+.lp-shell-fullscreen .lp-shell-content > main { overflow: clip; }
 .lp-player-chrome {
   --player-controls-fade: 250ms;
   --player-controls-easing: cubic-bezier(0.2, 0.75, 0.25, 1);

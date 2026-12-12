@@ -127,7 +127,7 @@ describe("Tauri playback command boundary", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("playback_close", undefined);
   });
 
-  it("uses the external-open ready/drain/ack contract and lazy thumbnail flag", async () => {
+  it("uses the external-open ready/drain/ack contract and requests a sized thumbnail", async () => {
     await readyExternalFileOpen();
     expect(invokeMock).toHaveBeenLastCalledWith("ready_external_file_open", undefined);
 
@@ -142,7 +142,6 @@ describe("Tauri playback command boundary", () => {
         modifiedAt: "2026-08-08T00:00:00Z",
       },
       220,
-      true,
     );
     expect(invokeMock).toHaveBeenLastCalledWith("get_thumbnail", {
       mediaReference: {
@@ -152,7 +151,6 @@ describe("Tauri playback command boundary", () => {
         modifiedAt: "2026-08-08T00:00:00Z",
       },
       size: 220,
-      lazy: true,
     });
   });
 

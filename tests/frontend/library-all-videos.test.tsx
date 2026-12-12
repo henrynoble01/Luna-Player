@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
@@ -7,7 +7,7 @@ import { refreshPlaybackHistoryAtom } from "../../src/app/state/appAtoms";
 import { LibraryView } from "../../src/features/library/LibraryView";
 import { applyLibraryVideosAtom, libraryScanProgressAtom } from "../../src/features/library/libraryState";
 import * as api from "../../src/services/tauriApi";
-import type { MediaItem } from "../../src/types";
+import type { MediaItem, ThumbnailPayload } from "../../src/types";
 
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: (options: { count: number; scrollMargin?: number; getItemKey?: (i: number) => string | number }) => ({
@@ -24,6 +24,33 @@ const clips: MediaItem[] = ["Concert", "Music"].map((folder, index) => ({
   extension: "mp4", mediaType: "video", sizeBytes: (index + 1) * 100, modifiedAt: null, durationMs: 60_000,
   width: null, height: null, thumbnailKey: null, available: true, updatedAt: "2026-11-11T00:00:00Z",
 }));
+
+it("keeps a thumbnail pending and retries a busy worker while browsing stays available", async () => {
+  const media = clips[0];
+  vi.mocked(api.listLibraryVideos).mockResolvedValue({
+    canonicalPath: "luna://all-videos", parentPath: null, breadcrumbs: [],
+    entries: [{ kind: "media", media }], totalEntries: 1, scannedAt: media.updatedAt,
+  });
+  const busy = { code: "thumbnail_busy", message: "thumbnail queue is full" } as const;
+  vi.mocked(api.normalizeCommandError).mockReturnValueOnce(busy);
+  const src = "data:image/jpeg;base64,thumbnail";
+  let finishThumbnail!: (payload: ThumbnailPayload) => void;
+  const thumbnail = new Promise<ThumbnailPayload>((resolve) => {
+    finishThumbnail = resolve;
+  });
+  vi.mocked(api.getThumbnail).mockRejectedValueOnce(busy).mockReturnValueOnce(thumbnail);
+  render(<Provider store={createStore()}><LibraryView globalLibrary
+    settings={{ ...DEFAULT_SETTINGS, libraryBrowseMode: "all" }}
+    onSettingsChange={vi.fn()} onOpenMedia={vi.fn()} onSelectFolder={vi.fn()} /></Provider>);
+
+  const card = await screen.findByRole("button", { name: /^song\.mp4,/ });
+  await within(card).findByRole("img", { name: "Loading thumbnail" });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "song" } });
+  expect(card).toBeInTheDocument();
+  await waitFor(() => expect(api.getThumbnail).toHaveBeenCalledTimes(2));
+  finishThumbnail({ mediaId: media.id, cacheKey: "thumbnail", width: 128, height: 72, src });
+  await waitFor(() => expect(card.querySelector("img")).toHaveAttribute("src", src));
+});
 
 it.each(["grid", "list"] as const)("browses all videos in %s mode with folder context, search, scan updates and the visible queue", async (viewMode) => {
   vi.mocked(api.listLibraryVideos).mockResolvedValue({

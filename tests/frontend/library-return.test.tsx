@@ -98,7 +98,7 @@ function mockLayout(measuredRowHeight: number) {
     return this.hasAttribute("data-index") ? measuredRowHeight : 360;
   });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const scroller = this.closest<HTMLElement>('section[aria-label="Library"] > div');
+    const scroller = this.closest<HTMLElement>(".overflow-y-auto[role=region]");
     const top = scroller && this !== scroller ? 96 - scroller.scrollTop : 0;
     return new DOMRect(0, top, this.offsetWidth, this.offsetHeight);
   });
@@ -115,7 +115,7 @@ function mockLayout(measuredRowHeight: number) {
 
 function mockServices(viewMode: "grid" | "list", browseMode: "folders" | "all", items = media) {
   for (const subscribe of [events.onDirectoryInvalidated, events.onLibraryScanProgress,
-    events.onLibraryCatalogBatch, events.onMetadataUpdated, events.onThumbnailReady,
+    events.onLibraryCatalogBatch, events.onMetadataUpdated,
     api.onExternalFileOpened, api.onPlaybackEvent]) {
     vi.mocked(subscribe).mockResolvedValue(() => undefined);
   }
@@ -178,7 +178,9 @@ it.each((["grid", "list"] as const).flatMap((viewMode) =>
   fireEvent.change(search, { target: { value: "Scene" } });
   expect(screen.getByRole("heading", { name: `${browseMode === "all" ? "Videos" : "Folders"} (69)` })).toBeInTheDocument();
 
-  const scrollRoot = () => screen.getByRole("region", { name: "Library" }).firstElementChild as HTMLElement;
+  const scrollRoot = () => screen.getByRole("region", { name: "Library" });
+  expect(scrollRoot()).toHaveClass("overflow-y-auto");
+  expect(scrollRoot().querySelector(".overflow-auto, .overflow-y-auto")).toBeNull();
   const folderLabel = browseMode === "all" ? /^Clip 42\.mp4,/ : "Folder Scene 42, 1 video";
   expect(screen.queryByRole("button", { name: folderLabel })).toBeNull();
   await act(async () => {
@@ -240,8 +242,12 @@ it.each([
   await screen.findByRole("button", { name: /^Clip 00\.mp4,/ });
   fireEvent.change(search, { target: { value: "Clip" } });
   await waitFor(() => expect(api.listDirectory).toHaveBeenLastCalledWith(folderPath, expect.objectContaining({ query: "Clip" })));
-  const scroller = () => screen.getByRole("region", { name: "Media in this directory" });
+  const scroller = () => screen.getByRole("region", { name: exitWithEscape ? "Folders" : "Season 1" });
   const firstPage = scroller();
+  expect(firstPage).toHaveClass("overflow-y-auto");
+  expect(firstPage).toContainElement(search);
+  expect(firstPage).toContainElement(screen.getByRole("region", { name: "Media in this directory" }));
+  expect(firstPage.querySelector(".overflow-auto, .overflow-y-auto")).toBeNull();
   await act(async () => {
     fireEvent.scroll(firstPage, { target: { scrollTop: viewMode === "grid" ? 2600 : 2550 } });
   });
@@ -249,7 +255,6 @@ it.each([
   await waitFor(() => expect(target.querySelector("img")).toHaveAttribute("src", thumbnail.src));
   const offset = firstPage.scrollTop;
   expect(offset).toBeGreaterThan(0);
-  if (exitWithEscape) screen.getByRole("main").scrollTop = 120;
   fireEvent.click(target);
   await waitFor(() => {
     const surface = screen.getByRole("region", { name: "Clip 42.mp4 playback surface" });
@@ -268,7 +273,7 @@ it.each([
   const restored = await screen.findByRole("button", { name: /^Clip 42\.mp4,/ });
   expect(restored.querySelector("img")).toHaveAttribute("src", thumbnail.src);
   expect(screen.queryByText(/Scanning folder|Refreshing folder/)).not.toBeInTheDocument();
-  if (exitWithEscape) expect(screen.getByRole("main").scrollTop).toBe(120);
+  expect(screen.getByRole("main").scrollTop).toBe(0);
   await act(async () => refresh.resolve(snapshot(folderPath, [...items, {
     ...items[0], id: "new", fileName: "Clip Extra.mp4", canonicalPath: folderPath + "\\Clip Extra.mp4",
   }])));

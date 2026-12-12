@@ -34,7 +34,7 @@ export interface ThumbnailState {
   payload: ThumbnailPayload | null;
 }
 
-export type CachedThumbnails = ReadonlyMap<string, ThumbnailPayload | null>;
+export type CachedThumbnails = ReadonlyMap<string, ThumbnailPayload>;
 
 export interface LibraryPreferences {
   viewMode: ViewMode;

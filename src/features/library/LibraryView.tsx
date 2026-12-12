@@ -134,7 +134,6 @@ function LibraryContent({
 }: LibraryViewProps & { browseButtonRef: RefObject<HTMLButtonElement | null> }) {
   const topBarContent = useContext(TopBarContentContext);
   const libraryScrollRef = useRef<HTMLDivElement>(null);
-  const mediaScrollRef = useRef<HTMLDivElement>(null);
   const libraryOffsetAtOpen = useRef<number | null>(null);
   const store = useStore();
   const allVideos = globalLibrary && settings.libraryBrowseMode === "all";
@@ -166,7 +165,7 @@ function LibraryContent({
   const scope = globalLibrary ? "library" : folderScope;
   const savedView = pendingRestore.current?.scope === scope &&
     pendingRestore.current.query === controller.query ? pendingRestore.current : null;
-  const mediaOffset = allVideos ? initialScrollOffset : folderScope ? savedView?.mediaOffset ?? 0 : undefined;
+  const mediaOffset = allVideos ? initialScrollOffset : savedView?.pageOffset ?? 0;
   const measurementScope = folderScope ? `${folderScope}:${controller.query}` : undefined;
 
   const { latest, byFolder } = useAtomValue(lastPlayedTargetsAtom);
@@ -225,8 +224,7 @@ function LibraryContent({
       store.set(playbackBrowseViewAtom, {
         scope,
         query: controller.query,
-        mediaOffset: mediaScrollRef.current?.scrollTop ?? 0,
-        pageOffset: libraryScrollRef.current?.closest("main")?.scrollTop ?? 0,
+        pageOffset: libraryScrollRef.current?.scrollTop ?? 0,
         snapshot: globalLibrary ? null : controller.snapshot,
         thumbnails: controller.cachedThumbnails,
       });
@@ -278,9 +276,8 @@ function LibraryContent({
     (!globalLibrary && controller.status === "idle" && !controller.path);
   useLayoutEffect(() => {
     if (!savedView || !showEntries || !hasVisibleEntries) return;
-    if (!globalLibrary) {
-      const page = libraryScrollRef.current?.closest("main");
-      if (page) page.scrollTop = savedView.pageOffset;
+    if (!globalLibrary && libraryScrollRef.current) {
+      libraryScrollRef.current.scrollTop = savedView.pageOffset;
     }
     pendingRestore.current = null;
     if (store.get(playbackBrowseViewAtom) === savedView) store.set(playbackBrowseViewAtom, null);
@@ -298,7 +295,6 @@ function LibraryContent({
   const folderName = displayFolderName(controller.path) || displayFolderName(lastBreadcrumbName);
   const pageTitle = globalLibrary ? "Library" : folderName || "Choose a folder";
   const showPageHeader = globalLibrary || routeContext !== "videos";
-  const fillAvailableHeight = !globalLibrary && routeContext === "videos";
   const filtering = Boolean(controller.query.trim());
   const scanning = globalLibrary && controller.scanProgress && !controller.scanProgress.completed;
   const count = filtering ? controller.visibleEntries.length : controller.snapshot?.totalEntries;
@@ -332,22 +328,14 @@ function LibraryContent({
   );
 
   return (
-    <section
-      className={"flex flex-col text-luna-text " +
-        (globalLibrary || fillAvailableHeight ? "min-h-0 flex-1" : "min-h-full") + " px-4 py-4 sm:px-6 lg:px-8"}
+    <div
+      ref={libraryScrollRef}
+      role="region"
+      className="min-h-0 flex-1 overflow-y-auto text-luna-text [overflow-anchor:none] [scrollbar-gutter:stable]"
       aria-label={showPageHeader ? title : pageTitle}
     >
-      <div
-        className={
-          globalLibrary
-            ? "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto [overflow-anchor:none]" + (target ? " pb-20" : "")
-            : fillAvailableHeight
-            ? "flex min-h-0 flex-1 flex-col gap-4"
-            : "flex flex-col gap-4" + (target ? " pb-20" : "")
-        }
-        ref={libraryScrollRef}
-      >
-        {(globalLibrary || fillAvailableHeight) && topBarContent ? createPortal(pageHeader, topBarContent) : pageHeader}
+      <div className={"flex flex-col gap-4 px-4 pt-4 sm:px-6 lg:px-8 " + (target ? "pb-20" : "pb-4")}>
+        {topBarContent ? createPortal(pageHeader, topBarContent) : pageHeader}
 
         <LibraryToolbar
           globalLibrary={globalLibrary}
@@ -377,7 +365,7 @@ function LibraryContent({
             if (!folder.wasOpen) controller.retry();
           }} />
 
-        <div className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-4" : "min-h-0 flex-1 space-y-4"}>
+        <div className="space-y-4">
           {!globalLibrary && controller.status === "loading" && controller.snapshot ? (
             <LibraryLoadingState compact />
           ) : null}
@@ -413,7 +401,7 @@ function LibraryContent({
           ) : null}
 
           {showEntries && hasVisibleEntries ? (
-            <div className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-5" : "space-y-5"}>
+            <div className="space-y-5">
               {globalLibrary && !allVideos ? (
                 <FolderGrid
                   density={controller.density}
@@ -429,7 +417,7 @@ function LibraryContent({
                 />
               ) : (
                 <>
-                  {controller.viewMode === "list" ? (
+                  {folders.length > 0 && (
                     <FolderGrid
                       density={controller.density}
                       folders={folders}
@@ -437,67 +425,44 @@ function LibraryContent({
                       thumbnailSize={controller.thumbnailSize}
                       onOpenFolder={handleOpenFolder}
                       onContextMenu={mediaActions.openFolderMenu}
-                      scrollRootRef={
-                        globalLibrary ? libraryScrollRef : undefined
-                      }
-                      viewMode='list'
-                    />
-                  ) : (
-                    <FolderGrid
-                      density={controller.density}
-                      folders={folders}
-                      lastPlayedFolderKey={lastPlayedFolderKey}
-                      thumbnailSize={controller.thumbnailSize}
-                      onOpenFolder={handleOpenFolder}
-                      onContextMenu={mediaActions.openFolderMenu}
-                      scrollRootRef={
-                        globalLibrary ? libraryScrollRef : undefined
-                      }
-                      viewMode='grid'
+                      scrollRootRef={libraryScrollRef}
+                      viewMode={controller.viewMode}
                     />
                   )}
 
-                  {controller.viewMode === "list" ? (
+                  {media.length > 0 && (controller.viewMode === "list" ? (
                     <MediaList
                       lastPlayedMediaId={target?.media.id}
                       initialScrollOffset={mediaOffset}
-                      mediaScrollRef={mediaScrollRef}
                       measurementScope={measurementScope}
                       showFolderContext={allVideos}
-                      fillAvailableHeight={fillAvailableHeight}
                       {...mediaActions.cardInteractions}
                       density={controller.density}
                       getThumbnailState={controller.getThumbnailState}
                       media={media}
                       onOpenMedia={handleOpenMedia}
                       onRequestThumbnail={controller.requestThumbnail}
-                      scrollRootRef={
-                        globalLibrary ? libraryScrollRef : undefined
-                      }
+                      scrollRootRef={libraryScrollRef}
                       completedMediaIds={completedMediaIds}
                     />
                   ) : (
                     <MediaGrid
                       lastPlayedMediaId={target?.media.id}
                       initialScrollOffset={mediaOffset}
-                      mediaScrollRef={mediaScrollRef}
                       measurementScope={measurementScope}
                       showFolderContext={allVideos}
-                      fillAvailableHeight={fillAvailableHeight}
                       {...mediaActions.cardInteractions}
                       density={controller.density}
                       getThumbnailState={controller.getThumbnailState}
                       media={media}
                       onOpenMedia={handleOpenMedia}
                       onRequestThumbnail={controller.requestThumbnail}
-                      scrollRootRef={
-                        globalLibrary ? libraryScrollRef : undefined
-                      }
+                      scrollRootRef={libraryScrollRef}
                       thumbnailSize={controller.thumbnailSize}
                       completedMediaIds={completedMediaIds}
                       viewMode='grid'
                     />
-                  )}
+                  ))}
                 </>
               )}
             </div>
@@ -519,7 +484,7 @@ function LibraryContent({
           <LibraryIcon name="play" size={24} fill="currentColor" />
         </button>
       )}
-    </section>
+    </div>
   );
 }
 

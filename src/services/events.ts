@@ -11,7 +11,6 @@ import type {
   PlaybackAudioState,
   PlaybackUpscaleState,
   ScanProgressEvent,
-  ThumbnailReadyEvent,
 } from "../types";
 import { normalizeCommandError } from "./tauriApi";
 
@@ -51,10 +50,6 @@ export function onLibraryCatalogBatch(handler: EventHandler<MediaItem[]>): Promi
 
 export function onMetadataUpdated(handler: EventHandler<MetadataUpdatedEvent>): Promise<Unsubscribe> {
   return subscribe("metadata_updated", handler);
-}
-
-export function onThumbnailReady(handler: EventHandler<ThumbnailReadyEvent>): Promise<Unsubscribe> {
-  return subscribe("thumbnail_ready", handler);
 }
 
 export function onPlaybackEvent(handler: EventHandler<PlaybackEvent>): Promise<Unsubscribe> {

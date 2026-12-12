@@ -5,9 +5,9 @@
 //! developer machine's PATH. The backend uses mpv's native `wid` video output
 //! with D3D11 GPU output; React remains the command/event owner.
 
-use super::engine::{PlaybackBackendFactory, PlaybackEngine};
 #[cfg(windows)]
 use super::engine::PlaybackSkipFeedback;
+use super::engine::{PlaybackBackendFactory, PlaybackEngine};
 use super::runtime::NativeRuntimeLocator;
 use super::subtitles::{self, SubtitleFile};
 use super::surface::{NativeSurfaceTarget, VideoSizingMode};
@@ -33,6 +33,10 @@ const SIZING_FEEDBACK_DURATION: Duration = Duration::from_millis(900);
 const FEEDBACK_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 #[cfg(windows)]
 const FILE_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(16);
+// Drain status/input promptly, but send at most one clock sample per two ticks.
+#[cfg(windows)]
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(32);
 
 #[cfg(windows)]
 enum ResumeSubtitleSelection {
@@ -125,6 +129,8 @@ pub struct MpvBackend {
     subtitle_reply_id: u64,
     startup_trace: PlaybackStartupTrace,
     open_started: Option<Instant>,
+    #[cfg(windows)]
+    last_progress: Option<Instant>,
     requested_upscale: VideoUpscalePreset,
     baseline_upscale: Option<UpscaleProfileConfig>,
     applied_upscale: Option<UpscaleProfileConfig>,
@@ -179,6 +185,8 @@ impl MpvBackend {
             subtitle_reply_id: 0,
             startup_trace: PlaybackStartupTrace::default(),
             open_started: None,
+            #[cfg(windows)]
+            last_progress: None,
             requested_upscale: VideoUpscalePreset::Off,
             baseline_upscale: None,
             applied_upscale: None,
@@ -392,11 +400,7 @@ impl PlaybackEngine for MpvBackend {
                     }
                 }
                 runtime.initialize(handle)?;
-                runtime.observe(handle, "time-pos", MPV_FORMAT_DOUBLE)?;
-                runtime.observe(handle, "duration", MPV_FORMAT_DOUBLE)?;
-                runtime.observe(handle, "pause", MPV_FORMAT_FLAG)?;
-                runtime.observe(handle, "volume", MPV_FORMAT_DOUBLE)?;
-                runtime.observe(handle, "speed", MPV_FORMAT_DOUBLE)?;
+                runtime.observe_playback(handle)?;
                 Ok::<(), String>(())
             })();
 
@@ -512,6 +516,7 @@ impl PlaybackEngine for MpvBackend {
                 self.resume_subtitle_selection = Some(ResumeSubtitleSelection::Pending);
             }
             self.snapshot = loaded_snapshot(media);
+            self.last_progress = None;
             self.snapshot.position_ms = position_ms;
             self.snapshot.status = PlaybackStatus::Paused;
             self.snapshot.error = None;
@@ -542,9 +547,8 @@ impl PlaybackEngine for MpvBackend {
         self.require_media()?;
         #[cfg(windows)]
         {
-            self.startup_trace
-                .clone()
-                .step("unpause", || self.set_property("pause", "no"))?;
+            self.set_property("pause", "no")?;
+            self.last_progress = None;
             self.queue_resume_subtitle_selection();
         }
         self.snapshot.status = PlaybackStatus::Playing;
@@ -556,9 +560,17 @@ impl PlaybackEngine for MpvBackend {
         self.require_media()?;
         #[cfg(windows)]
         {
-            self.startup_trace
-                .clone()
-                .step("pause", || self.set_property("pause", "yes"))?;
+            self.set_property("pause", "yes")?;
+            // The pause response is also the resume point. Sample after the
+            // command instead of returning the preceding progress tick.
+            if let (Some(runtime), Some(handle)) = (&self.runtime, self.handle) {
+                if let Some(ms) = runtime
+                    .property_f64(handle, "time-pos")
+                    .and_then(seconds_to_ms)
+                {
+                    self.snapshot.position_ms = ms;
+                }
+            }
             self.queue_resume_subtitle_selection();
         }
         self.snapshot.status = PlaybackStatus::Paused;
@@ -926,11 +938,20 @@ impl PlaybackEngine for MpvBackend {
 
     fn poll_interval(&self) -> Duration {
         #[cfg(windows)]
-        if self.feedback_overlay.as_ref().is_some_and(|overlay| overlay.animate) {
+        if self
+            .feedback_overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.animate)
+        {
             return FEEDBACK_FRAME_INTERVAL;
         }
         if self.subtitle_transition.is_some() {
             subtitles::POSITION_FRAME_INTERVAL
+        } else if matches!(
+            self.snapshot.status,
+            PlaybackStatus::Playing | PlaybackStatus::Buffering
+        ) {
+            PLAYBACK_POLL_INTERVAL
         } else {
             Duration::from_millis(50)
         }
@@ -991,6 +1012,10 @@ impl PlaybackEngine for MpvBackend {
         self.snapshot.clone()
     }
 
+    fn has_media(&self) -> bool {
+        self.snapshot.media_id.is_some()
+    }
+
     fn poll(&mut self) -> Result<Option<PlaybackEventType>, PlaybackError> {
         self.require_media()?;
 
@@ -1006,14 +1031,26 @@ impl PlaybackEngine for MpvBackend {
             let mut video_reconfigured = false;
             let mut playback_restarted = false;
             let mut subtitles_restored = false;
-            // Property notifications often arrive in a burst. Reading one per
-            // 50 ms worker tick makes readiness and end events visibly late.
+            let mut state_changed = false;
+            let mut position = None;
+            // Collapse a burst of clock samples. Other property notifications
+            // invalidate the full state, including cache pauses and keep-open EOF.
             if let (Some(runtime), Some(handle)) = (self.runtime.as_ref(), self.handle) {
                 for _ in 0..256 {
                     let Some(event) = runtime.poll(handle) else {
                         break;
                     };
                     match event.event_id {
+                        MPV_EVENT_PROPERTY_CHANGE if event.reply_userdata == OBSERVE_POSITION => {
+                            // SAFETY: copy the double before the next mpv_wait_event.
+                            position = unsafe { event.position_ms() };
+                        }
+                        MPV_EVENT_PROPERTY_CHANGE => state_changed = true,
+                        MPV_EVENT_QUEUE_OVERFLOW => {
+                            state_changed = true;
+                            // A pending subtitle reply may have been dropped.
+                            subtitles_restored = self.resume_subtitle_selection.take().is_some();
+                        }
                         MPV_EVENT_END_FILE => ended = true,
                         MPV_EVENT_FILE_LOADED => loaded = true,
                         MPV_EVENT_VIDEO_RECONFIG => video_reconfigured = true,
@@ -1053,7 +1090,17 @@ impl PlaybackEngine for MpvBackend {
             }
             let previous_status = self.snapshot.status;
             let previous_position = self.snapshot.position_ms;
-            self.refresh_state(&PlaybackStartupTrace::default())?;
+            if state_changed
+                || loaded
+                || ended
+                || video_reconfigured
+                || playback_restarted
+                || subtitles_restored
+            {
+                self.refresh_state(&PlaybackStartupTrace::default())?;
+            } else if let Some(position) = position {
+                self.snapshot.position_ms = position;
+            }
 
             if !ended {
                 let should_evaluate_upscale = self.upscale_reconfigured_pending
@@ -1068,7 +1115,10 @@ impl PlaybackEngine for MpvBackend {
                 }
             }
 
-            if ended {
+            if ended
+                || (self.snapshot.status == PlaybackStatus::Ended
+                    && previous_status != PlaybackStatus::Ended)
+            {
                 self.snapshot.status = PlaybackStatus::Ended;
                 return Ok(Some(PlaybackEventType::Ended));
             }
@@ -1101,6 +1151,15 @@ impl PlaybackEngine for MpvBackend {
                 }));
             }
             if self.snapshot.position_ms != previous_position {
+                let now = Instant::now();
+                if self.snapshot.status == PlaybackStatus::Playing
+                    && self
+                        .last_progress
+                        .is_some_and(|last| now.duration_since(last) < PROGRESS_INTERVAL)
+                {
+                    return Ok(None);
+                }
+                self.last_progress = Some(now);
                 return Ok(Some(PlaybackEventType::TimeUpdated));
             }
             Ok(None)
@@ -1311,7 +1370,8 @@ impl MpvBackend {
     fn clear_playback_feedback(&mut self) {
         if self.feedback_overlay.take().is_some() {
             if let (Some(runtime), Some(handle)) = (&self.runtime, self.handle) {
-                let _ = runtime.run_command(handle, &["osd-overlay", FEEDBACK_OVERLAY_ID, "none", ""]);
+                let _ =
+                    runtime.run_command(handle, &["osd-overlay", FEEDBACK_OVERLAY_ID, "none", ""]);
             }
         }
     }
@@ -1417,9 +1477,7 @@ impl MpvBackend {
                 self.snapshot.duration_ms = (value * 1000.0).round() as u64;
             }
         }
-        let actual_ms = number("time-pos")
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .map(|value| (value * 1000.0).round() as u64);
+        let actual_ms = number("time-pos").and_then(seconds_to_ms);
         if let Some(position_ms) = actual_ms {
             self.snapshot.position_ms = position_ms;
         }
@@ -1821,7 +1879,12 @@ fn skip_overlay_text(
     };
     let backward = feedback.seconds < 0;
     let (alignment, inset, direction, label) = if backward {
-        (4, 0.13, -1.0, format!(r"‹\h−{}", feedback.seconds.unsigned_abs()))
+        (
+            4,
+            0.13,
+            -1.0,
+            format!(r"‹\h−{}", feedback.seconds.unsigned_abs()),
+        )
     } else {
         (6, 0.87, 1.0, format!(r"+{}\h›", feedback.seconds))
     };
@@ -1883,6 +1946,14 @@ const MPV_EVENT_PLAYBACK_RESTART: i32 = 21;
 const MPV_EVENT_END_FILE: i32 = 7;
 #[cfg(windows)]
 const MPV_EVENT_VIDEO_RECONFIG: i32 = 17;
+#[cfg(windows)]
+const MPV_EVENT_PROPERTY_CHANGE: i32 = 22;
+#[cfg(windows)]
+const MPV_EVENT_QUEUE_OVERFLOW: i32 = 24;
+#[cfg(windows)]
+const OBSERVE_POSITION: u64 = 1;
+#[cfg(windows)]
+const OBSERVE_STATE: u64 = 2;
 
 #[cfg(windows)]
 type MpvHandle = *mut std::ffi::c_void;
@@ -1895,6 +1966,32 @@ struct MpvEvent {
     error: i32,
     reply_userdata: u64,
     data: *mut std::ffi::c_void,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct MpvEventProperty {
+    name: *const i8,
+    format: i32,
+    data: *const std::ffi::c_void,
+}
+
+#[cfg(windows)]
+fn seconds_to_ms(seconds: f64) -> Option<u64> {
+    (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0).round() as u64)
+}
+
+#[cfg(windows)]
+impl MpvEvent {
+    /// Only valid on a live MPV_EVENT_PROPERTY_CHANGE before the next wait.
+    unsafe fn position_ms(&self) -> Option<u64> {
+        let property = unsafe { self.data.cast::<MpvEventProperty>().as_ref()? };
+        // Unavailable properties are delivered as MPV_FORMAT_NONE.
+        if property.format != MPV_FORMAT_DOUBLE {
+            return None;
+        }
+        seconds_to_ms(unsafe { *property.data.cast::<f64>().as_ref()? })
+    }
 }
 
 #[cfg(windows)]
@@ -2030,10 +2127,21 @@ impl MpvRuntime {
         }
     }
 
-    fn observe(&self, handle: MpvHandle, name: &str, format: i32) -> Result<(), String> {
+    fn observe_playback(&self, handle: MpvHandle) -> Result<(), String> {
+        self.observe(handle, OBSERVE_POSITION, "time-pos", MPV_FORMAT_DOUBLE)?;
+        for name in ["duration", "volume", "speed"] {
+            self.observe(handle, OBSERVE_STATE, name, MPV_FORMAT_DOUBLE)?;
+        }
+        for name in ["pause", "paused-for-cache", "eof-reached"] {
+            self.observe(handle, OBSERVE_STATE, name, MPV_FORMAT_FLAG)?;
+        }
+        Ok(())
+    }
+
+    fn observe(&self, handle: MpvHandle, id: u64, name: &str, format: i32) -> Result<(), String> {
         let name =
             std::ffi::CString::new(name).map_err(|_| "Invalid observed property.".to_owned())?;
-        let result = unsafe { (self.observe_property)(handle, 1, name.as_ptr(), format) };
+        let result = unsafe { (self.observe_property)(handle, id, name.as_ptr(), format) };
         if result < 0 {
             Err(format!(
                 "mpv_observe_property failed for {name:?} with code {result}."
@@ -2255,6 +2363,109 @@ mod startup_tests {
     }
 
     #[test]
+    #[ignore = "requires bundled Windows libmpv"]
+    fn real_runtime_progress_pause_seek_and_end() {
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let dll = NativeRuntimeLocator::new(Some(resources))
+            .libmpv_path()
+            .unwrap();
+        let runtime = MpvRuntime::load(&dll).unwrap();
+        let handle = runtime.create().unwrap();
+        for (key, value) in [
+            ("config", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("pause", "yes"),
+            ("idle", "yes"),
+            ("keep-open", "yes"),
+            ("terminal", "no"),
+        ] {
+            runtime.set_option(handle, key, value).unwrap();
+        }
+        runtime.initialize(handle).unwrap();
+        runtime.observe_playback(handle).unwrap();
+        let mut backend = MpvBackend::new();
+        backend.runtime = Some(runtime);
+        backend.handle = Some(handle);
+        let path = std::env::temp_dir().join(format!("luna-clock-{}.mkv", uuid::Uuid::new_v4()));
+        {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+            out.write_all(b"YUV4MPEG2 W160 H90 F60:1 Ip A1:1 C420jpeg\n")
+                .unwrap();
+            for _ in 0..300 {
+                out.write_all(b"FRAME\n").unwrap();
+                out.write_all(&[128; 160 * 90 * 3 / 2]).unwrap();
+            }
+        }
+        let reference = MediaReference {
+            id: "clock".into(),
+            canonical_path: path.to_string_lossy().into_owned(),
+            size_bytes: std::fs::metadata(&path).unwrap().len(),
+            modified_at: "test".into(),
+        };
+        backend.open(&reference).unwrap();
+        backend.play().unwrap();
+        let started = Instant::now();
+        let mut durations = Vec::new();
+        let mut gaps = Vec::new();
+        let mut last = started;
+        while started.elapsed() < Duration::from_millis(1200) {
+            std::thread::sleep(backend.poll_interval());
+            let before = Instant::now();
+            let event = backend.poll().unwrap();
+            durations.push(before.elapsed().as_micros());
+            if event == Some(PlaybackEventType::TimeUpdated) {
+                gaps.push(last.elapsed().as_millis());
+                last = Instant::now();
+            }
+        }
+        assert!(backend.snapshot.position_ms > 800);
+        assert!(gaps.len() > 5);
+        gaps.sort_unstable();
+        durations.sort_unstable();
+        eprintln!(
+            "progress_events={} median_gap_ms={} median_poll_us={} total_poll_us={}",
+            gaps.len(),
+            gaps[gaps.len() / 2],
+            durations[durations.len() / 2],
+            durations.iter().sum::<u128>()
+        );
+
+        backend.pause().unwrap();
+        backend.seek(4_000).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        backend.poll().unwrap();
+        assert_eq!(backend.snapshot.status, PlaybackStatus::Paused);
+        assert!(backend.snapshot.position_ms.abs_diff(4_000) < 50);
+        backend.set_speed(2.0).unwrap();
+        backend.play().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while backend.poll().unwrap() != Some(PlaybackEventType::Ended) {
+            assert!(
+                Instant::now() < deadline,
+                "missed EOF with keep-open enabled"
+            );
+            std::thread::sleep(backend.poll_interval());
+        }
+        assert_eq!(backend.snapshot.status, PlaybackStatus::Ended);
+        backend.seek(0).unwrap();
+        backend.play().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while backend.snapshot.position_ms < 100 {
+            std::thread::sleep(backend.poll_interval());
+            backend.poll().unwrap();
+            assert!(
+                Instant::now() < deadline,
+                "replay stayed on the final frame"
+            );
+        }
+        assert_eq!(backend.snapshot.status, PlaybackStatus::Playing);
+        assert!(backend.snapshot.position_ms < 2_000);
+        backend.close().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires approved Windows libmpv; writes subtitle screenshot evidence"]
     fn real_runtime_subtitle_loading_and_selection() {
         let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/release/resources");
@@ -2303,6 +2514,7 @@ mod startup_tests {
             runtime.set_option(handle, key, value).unwrap();
         }
         runtime.initialize(handle).unwrap();
+        runtime.observe_playback(handle).unwrap();
         let mut backend = MpvBackend::new();
         backend.runtime = Some(runtime);
         backend.handle = Some(handle);
@@ -2327,7 +2539,8 @@ mod startup_tests {
         );
         backend.play().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while backend.state().subtitle_track.is_none() || backend.state().position_ms <= resumed_ms {
+        while backend.state().subtitle_track.is_none() || backend.state().position_ms <= resumed_ms
+        {
             backend.poll().unwrap();
             assert!(
                 Instant::now() < deadline,
@@ -2503,7 +2716,10 @@ mod startup_tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while backend.state().subtitle_track.is_none() {
             backend.poll().unwrap();
-            assert!(Instant::now() < deadline, "Missing subtitle on paused resume");
+            assert!(
+                Instant::now() < deadline,
+                "Missing subtitle on paused resume"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(backend.state().status, PlaybackStatus::Paused);

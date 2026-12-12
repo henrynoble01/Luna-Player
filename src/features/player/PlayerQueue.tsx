@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { formatDuration } from "./playerFormatters";
 import type { PlayerMedia } from "./playerTypes";
 import type { QueueSortDirection, QueueSortField } from "./queueSorting";
@@ -13,7 +14,9 @@ export interface PlayerQueueProps {
   onSortDirectionChange?: () => void;
 }
 
-export function PlayerQueue({
+// Last played can supply the entire library. Transport and overlay changes
+// should not traverse every item in that queue.
+export const PlayerQueue = memo(function PlayerQueue({
   queue,
   currentMediaId,
   onSelectMedia,
@@ -103,4 +106,4 @@ export function PlayerQueue({
       </ol>
     </aside>
   );
-}
+});

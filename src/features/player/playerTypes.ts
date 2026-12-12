@@ -76,6 +76,12 @@ export type { PlaybackLifecycle };
 export type { PlaybackSurfaceBounds };
 export type PlaybackSnapshot = SharedPlaybackSnapshot;
 
+/** Last confirmed or explicitly requested position, on the WebView's monotonic clock. */
+export interface PlaybackClockSample {
+  positionMs: number;
+  timestampMs: number;
+}
+
 /**
  * This is the only service surface consumed by the player UI. The Tauri
  * adapter maps these methods to Agent 01's playback commands.

@@ -10,7 +10,7 @@ import { FolderVideosPage } from "../../src/routes/FolderVideosPage";
 import { FoldersPage } from "../../src/routes/FoldersPage";
 import { LibraryPage } from "../../src/routes/LibraryPage";
 import * as api from "../../src/services/tauriApi";
-import { onDirectoryInvalidated, onMetadataUpdated, onThumbnailReady } from "../../src/services/events";
+import { onDirectoryInvalidated, onMetadataUpdated } from "../../src/services/events";
 import type { DirectoryEntry, DirectorySnapshot, FolderItem, MediaItem, ViewMode } from "../../src/types";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -37,7 +37,7 @@ function snapshot(canonicalPath: string, entries: DirectoryEntry[]): DirectorySn
 }
 beforeEach(() => {
   vi.stubGlobal("AbortController", function () { return transferableAbortController(); });
-  for (const subscribe of [onDirectoryInvalidated, onMetadataUpdated, onThumbnailReady]) {
+  for (const subscribe of [onDirectoryInvalidated, onMetadataUpdated]) {
     vi.mocked(subscribe).mockResolvedValue(() => undefined);
   }
   vi.mocked(api.watchDirectory).mockResolvedValue(undefined);

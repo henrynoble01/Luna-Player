@@ -138,7 +138,7 @@ pub struct MediaItem {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaReference {
     pub id: String,
@@ -356,6 +356,8 @@ pub enum CommandErrorCode {
     Internal,
     InvalidSettings,
     ThumbnailUnavailable,
+    ThumbnailBusy,
+    ThumbnailTimeout,
     BrowserPlayback,
 }
 
@@ -372,6 +374,8 @@ impl PartialEq<&str> for CommandErrorCode {
             Self::Internal => "internal",
             Self::InvalidSettings => "invalid_settings",
             Self::ThumbnailUnavailable => "thumbnail_unavailable",
+            Self::ThumbnailBusy => "thumbnail_busy",
+            Self::ThumbnailTimeout => "thumbnail_timeout",
             Self::BrowserPlayback => "browser_playback",
         };
         expected == *other
@@ -431,11 +435,15 @@ pub struct PlaybackEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_session_id: Option<String>,
     pub position_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_at_ms: Option<i64>,
     pub duration_ms: u64,
     pub volume: f32,
     pub speed: f32,
-    pub audio_tracks: Vec<PlaybackTrack>,
-    pub subtitle_tracks: Vec<PlaybackTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_tracks: Option<Vec<PlaybackTrack>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_tracks: Option<Vec<PlaybackTrack>>,
     pub audio_track: Option<i32>,
     pub subtitle_track: Option<i32>,
     /// An app-owned media URI. This is present only for the bounded WebView2
@@ -521,7 +529,6 @@ pub struct DirectoryInvalidatedEvent {
 }
 
 pub type MetadataUpdatedEvent = MediaItem;
-pub type ThumbnailReadyEvent = ThumbnailPayload;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

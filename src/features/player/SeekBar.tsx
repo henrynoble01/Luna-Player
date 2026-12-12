@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
+import type { PlaybackClockSample } from "./playerTypes";
 
 import {
   clampPosition,
@@ -7,28 +8,26 @@ import {
 } from "./playerFormatters";
 
 export interface SeekBarProps {
+  clockRef?: RefObject<PlaybackClockSample | null>;
   positionMs: number;
   durationMs: number;
   isPlaying?: boolean;
   playbackRate?: number;
+  hidden?: boolean;
   disabled?: boolean;
   onSeek: (positionMs: number) => void;
   renderControls?: (timestamp: ReactNode) => ReactNode;
 }
 
-const MAX_CLOCK_CORRECTION_MS = 2_500;
-const CLOCK_NUDGE_FACTOR = 0.2;
 const SEEK_STEP_MS = 100;
 
-function nowMs(): number {
-  return typeof performance === "undefined" ? Date.now() : performance.now();
-}
-
 export function SeekBar({
+  clockRef,
   positionMs,
   durationMs,
   isPlaying = false,
   playbackRate = 1,
+  hidden = false,
   disabled = false,
   onSeek,
   renderControls,
@@ -42,90 +41,30 @@ export function SeekBar({
   const visualPositionRef = useRef(safePosition);
   const draftPositionRef = useRef<number | null>(null);
   const isDraggingRef = useRef(false);
-  const playbackClockRef = useRef({
-    positionMs: safePosition,
-    timestampMs: nowMs(),
-  });
-  const animationFrameRef = useRef<number | null>(null);
-
-  const updateVisualPosition = useCallback((nextPositionMs: number) => {
-    const next = clampPosition(nextPositionMs, durationMs);
-    if (Math.abs(next - visualPositionRef.current) < 1) {
-      return;
-    }
-    visualPositionRef.current = next;
-    setVisualPositionMs(next);
-  }, [durationMs]);
-
-  useEffect(() => {
-    // While the pointer owns the slider, playback events must not overwrite
-    // the draft value or move the clock underneath the user's finger.
-    if (isDraggingRef.current || draftPositionMs !== null) {
-      return;
-    }
-
-    const timestampMs = nowMs();
-    const clock = playbackClockRef.current;
-    const predictedPositionMs = clampPosition(
-      clock.positionMs + (timestampMs - clock.timestampMs) * safePlaybackRate,
-      durationMs,
-    );
-    const correctionMs = safePosition - predictedPositionMs;
-    const isDiscontinuity = !isPlaying ||
-      Math.abs(correctionMs) > MAX_CLOCK_CORRECTION_MS;
-
-    if (isDiscontinuity) {
-      playbackClockRef.current = {
-        positionMs: safePosition,
-        timestampMs,
-      };
-      visualPositionRef.current = safePosition;
-      setVisualPositionMs(safePosition);
-      return;
-    }
-
-    // Backend events are deliberately coarse. Nudge the local presentation
-    // clock toward them instead of snapping the thumb on every event.
-    playbackClockRef.current = {
-      positionMs: predictedPositionMs + correctionMs * CLOCK_NUDGE_FACTOR,
-      timestampMs,
-    };
-  }, [draftPositionMs, durationMs, isPlaying, safePlaybackRate, safePosition]);
-
-  useEffect(() => {
-    if (!isPlaying || durationMs <= 0 || draftPositionMs !== null) {
-      if (animationFrameRef.current !== null) {
-        cancelAnimationFrame(animationFrameRef.current);
-        animationFrameRef.current = null;
-      }
-      return undefined;
-    }
-
+  useLayoutEffect(() => {
+    if (hidden || !isPlaying || durationMs <= 0 || draftPositionMs !== null) return;
+    const initial = { positionMs: safePosition, timestampMs: performance.now() };
+    let frame: number;
     const animate = () => {
-      const timestampMs = nowMs();
-      const clock = playbackClockRef.current;
-      const nextPositionMs = clampPosition(
-        clock.positionMs + (timestampMs - clock.timestampMs) * safePlaybackRate,
-        durationMs,
-      );
-      updateVisualPosition(nextPositionMs);
-      animationFrameRef.current = requestAnimationFrame(animate);
-    };
-
-    animationFrameRef.current = requestAnimationFrame(animate);
-    return () => {
-      if (animationFrameRef.current !== null) {
-        cancelAnimationFrame(animationFrameRef.current);
-        animationFrameRef.current = null;
+      const sample = clockRef?.current ?? initial;
+      // Stop extrapolating if the native player or HTML video stalls without
+      // reporting buffering. A new sample immediately resumes the clock.
+      const elapsed = Math.min(500, Math.max(0, performance.now() - sample.timestampMs));
+      const next = clampPosition(sample.positionMs + elapsed * safePlaybackRate, durationMs);
+      const previous = visualPositionRef.current;
+      // The range moves in 100 ms steps. Only render when the thumb or a
+      // visible timestamp changes, including the standalone remaining time.
+      if (Math.round(next / SEEK_STEP_MS) !== Math.round(previous / SEEK_STEP_MS) ||
+        Math.floor(next / 1000) !== Math.floor(previous / 1000) ||
+        (!renderControls && Math.floor((durationMs - next) / 1000) !== Math.floor((durationMs - previous) / 1000))) {
+        visualPositionRef.current = next;
+        setVisualPositionMs(next);
       }
+      frame = requestAnimationFrame(animate);
     };
-  }, [draftPositionMs, durationMs, isPlaying, safePlaybackRate, updateVisualPosition]);
-
-  useEffect(() => () => {
-    if (animationFrameRef.current !== null) {
-      cancelAnimationFrame(animationFrameRef.current);
-    }
-  }, []);
+    animate();
+    return () => cancelAnimationFrame(frame);
+  }, [clockRef, draftPositionMs, durationMs, hidden, isPlaying, safePlaybackRate, safePosition, renderControls]);
 
   const displayedPosition = draftPositionMs === null
     ? isPlaying ? visualPositionMs : safePosition
@@ -143,6 +82,11 @@ export function SeekBar({
   const style = { "--player-progress": fillEnd } as CSSProperties;
   const currentTime = formatDuration(displayedPosition, "0:00");
   const totalTime = formatDuration(durationMs);
+  const controls = useMemo(() => renderControls?.(
+    <span className="lp-player-time lp-player-timestamp" aria-label={`Current time ${currentTime} of ${totalTime}`}>
+      {currentTime} <span>/ {totalTime}</span>
+    </span>,
+  ), [currentTime, totalTime, renderControls]);
 
   const setDraft = useCallback((nextPositionMs: number | null) => {
     draftPositionRef.current = nextPositionMs;
@@ -220,10 +164,6 @@ export function SeekBar({
             }
 
             // Keyboard changes outside a pointer drag remain immediate.
-            playbackClockRef.current = {
-              positionMs: nextPositionMs,
-              timestampMs: nowMs(),
-            };
             visualPositionRef.current = nextPositionMs;
             setVisualPositionMs(nextPositionMs);
             onSeek(nextPositionMs);
@@ -236,11 +176,7 @@ export function SeekBar({
     return (
       <>
         {slider}
-        {renderControls(
-          <span className="lp-player-time lp-player-timestamp" aria-label={`Current time ${currentTime} of ${totalTime}`}>
-            {currentTime} <span>/ {totalTime}</span>
-          </span>,
-        )}
+        {controls}
       </>
     );
   }

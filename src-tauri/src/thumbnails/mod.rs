@@ -5,9 +5,7 @@ mod extractor;
 mod key;
 pub(crate) mod types;
 
-pub use crate::contracts::{
-    CommandError, CommandErrorCode, MediaReference, ThumbnailPayload, ThumbnailReadyEvent,
-};
+pub use crate::contracts::{CommandError, CommandErrorCode, MediaReference, ThumbnailPayload};
 pub use types::ThumbnailSizeInput;
 
 use cache::{CacheBudget, ThumbnailCache as OwnedThumbnailCache};
@@ -18,16 +16,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use tauri::async_runtime::{channel, Receiver, Sender};
 use types::{modified_at_matches, MediaKind, ThumbnailSize, ValidatedMedia};
 
 const DEFAULT_WORKER_COUNT: usize = 2;
 const DEFAULT_QUEUE_CAPACITY: usize = 32;
-
-pub trait ThumbnailEventSink: Send + Sync {
-    fn thumbnail_ready(&self, payload: ThumbnailReadyEvent);
-}
+const MAX_WAITERS_PER_JOB: usize = 16;
 
 #[derive(Clone)]
 pub struct ThumbnailService {
@@ -38,19 +34,17 @@ struct ThumbnailServiceInner {
     cache: OwnedThumbnailCache,
     extractor: Arc<dyn FrameExtractor>,
     workers: WorkerPool,
-    in_flight: Mutex<HashMap<String, Arc<ThumbnailJob>>>,
+    in_flight: Mutex<HashMap<ThumbnailRequest, Vec<ThumbnailReply>>>,
 }
 
-struct ThumbnailJob {
-    state: Mutex<ThumbnailJobState>,
-    ready: Condvar,
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ThumbnailRequest {
+    media: MediaReference,
+    size: ThumbnailSize,
 }
 
-struct ThumbnailJobState {
-    result: Option<Result<ThumbnailPayload, CommandError>>,
-    sinks: Vec<Arc<dyn ThumbnailEventSink>>,
-}
-
+type ThumbnailResult = Result<ThumbnailPayload, CommandError>;
+type ThumbnailReply = Sender<ThumbnailResult>;
 type ThumbnailTask = Box<dyn FnOnce() + Send + 'static>;
 
 struct WorkerPool {
@@ -123,220 +117,97 @@ impl ThumbnailService {
         &self.inner.cache
     }
 
-    /// Request a thumbnail.
-    ///
-    /// `wait_for_result = false` is the lazy/background mode: a cache miss is
-    /// queued and returns `Ok(None)`, with a successful result delivered to the
-    /// optional event sink. `wait_for_result = true` waits on the bounded worker
-    /// pool and returns the generated payload. Simultaneous requests for the
-    /// same cache key share one job.
-    pub fn request(
+    pub async fn request(
         &self,
         media_reference: MediaReference,
         requested_size: ThumbnailSizeInput,
-        wait_for_result: bool,
-        event_sink: Option<Arc<dyn ThumbnailEventSink>>,
-    ) -> Result<Option<ThumbnailPayload>, CommandError> {
-        let size = requested_size.clamp();
-        let validated = validate_media_reference(&media_reference)?;
-        let key = cache_key(&media_reference.id, size);
+    ) -> ThumbnailResult {
+        self.enqueue(ThumbnailRequest {
+            media: media_reference,
+            size: requested_size.clamp(),
+        })?
+        .recv()
+        .await
+        .unwrap_or_else(|| Err(error::internal("thumbnail worker stopped")))
+    }
 
-        if let Some(cached) = self.inner.cache.get(&key) {
-            return Ok(Some(payload_from_bytes(
-                key,
-                media_reference.id.clone(),
-                cached.bytes,
-                cached.width,
-                cached.height,
-            )));
-        }
-
-        let (job, leader) = {
-            let mut in_flight = self
-                .inner
-                .in_flight
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(existing) = in_flight.get(&key) {
-                if let Some(sink) = event_sink.as_ref() {
-                    existing.add_sink(sink.clone());
-                }
-                (existing.clone(), false)
-            } else {
-                let job = Arc::new(ThumbnailJob::new(event_sink));
-                in_flight.insert(key.clone(), job.clone());
-                (job, true)
+    fn enqueue(
+        &self,
+        request: ThumbnailRequest,
+    ) -> Result<Receiver<ThumbnailResult>, CommandError> {
+        let (reply, receiver) = channel(1);
+        let mut jobs = self
+            .inner
+            .in_flight
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(waiters) = jobs.get_mut(&request) {
+            waiters.retain(|waiter| !waiter.is_closed());
+            if waiters.len() == MAX_WAITERS_PER_JOB {
+                return Err(error::new(
+                    CommandErrorCode::ThumbnailBusy,
+                    "thumbnail job is busy",
+                ));
             }
-        };
-
-        if !leader {
-            return if wait_for_result {
-                job.wait().map(Some)
-            } else {
-                Ok(None)
-            };
+            waiters.push(reply);
+            return Ok(receiver);
         }
 
         let service = self.clone();
-        let job_for_worker = job.clone();
-        let key_for_worker = key.clone();
-        let task: ThumbnailTask = Box::new(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                service.generate(&media_reference, size, &key_for_worker, validated)
-            }))
+        let worker_request = request.clone();
+        self.inner
+            .workers
+            .enqueue_now(Box::new(move || service.run_job(worker_request)))?;
+        jobs.insert(request, vec![reply]);
+        Ok(receiver)
+    }
+
+    fn run_job(&self, request: ThumbnailRequest) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.load(&request)))
             .unwrap_or_else(|_| Err(error::internal("thumbnail worker panicked")));
-
-            service.finish_job(&key_for_worker, &job_for_worker, result);
-        });
-
-        if wait_for_result {
-            if let Err(error) = self.inner.workers.enqueue_wait(task) {
-                self.finish_job(&key, &job, Err(error.clone()));
-                return Err(error);
-            }
-            job.wait().map(Some)
-        } else {
-            match self.inner.workers.enqueue_now(task) {
-                Ok(()) => Ok(None),
-                Err(error) => {
-                    self.finish_job(&key, &job, Err(error));
-                    Ok(None)
-                }
-            }
+        let waiters = self
+            .inner
+            .in_flight
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&request)
+            .unwrap_or_default();
+        for waiter in waiters {
+            let _ = waiter.try_send(result.clone());
         }
     }
 
-    fn generate(
-        &self,
-        media_reference: &MediaReference,
-        size: ThumbnailSize,
-        key: &str,
-        validated: ValidatedMedia,
-    ) -> Result<ThumbnailPayload, CommandError> {
-        // A queued lazy request may run much later than validation. Recheck
-        // size/timestamp/path before any decoder sees the source.
-        let current = validate_media_reference(media_reference)?;
-        if current.size_bytes != validated.size_bytes
-            || current.modified_at != validated.modified_at
-            || current.path != validated.path
-        {
-            return Err(error::with_path(
-                CommandErrorCode::InvalidPath,
-                "media changed after the thumbnail request was queued",
-                media_reference.canonical_path.clone(),
+    fn load(&self, request: &ThumbnailRequest) -> ThumbnailResult {
+        let ThumbnailRequest { media, size } = request;
+        let validated = validate_media_reference(media)?;
+        let key = cache_key(&media.id, *size);
+        if let Some(cached) = self.inner.cache.get(&key) {
+            return Ok(payload_from_bytes(
+                key,
+                media.id.clone(),
+                cached.bytes,
+                cached.width,
+                cached.height,
             ));
         }
 
         let frame = self
             .inner
             .extractor
-            .extract(&validated.path, validated.kind, size, None)?;
-        let frame = resize_frame(frame, size)?;
+            .extract(&validated.path, validated.kind, *size, None)?;
+        let frame = resize_frame(frame, *size)?;
         let bytes = encode_jpeg(&frame)?;
-
-        // `put` writes to a same-directory temporary file, fsyncs it, and
-        // renames it into place. No incomplete output is left on failure.
+        validate_media_reference(media)?;
         self.inner
             .cache
-            .put(key, &bytes, frame.width, frame.height)?;
+            .put(&key, &bytes, frame.width, frame.height)?;
         Ok(payload_from_bytes(
-            key.to_owned(),
-            media_reference.id.clone(),
+            key,
+            media.id.clone(),
             bytes,
             frame.width,
             frame.height,
         ))
-    }
-
-    fn finish_job(
-        &self,
-        key: &str,
-        job: &Arc<ThumbnailJob>,
-        result: Result<ThumbnailPayload, CommandError>,
-    ) {
-        {
-            let mut in_flight = self
-                .inner
-                .in_flight
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if in_flight
-                .get(key)
-                .is_some_and(|current| Arc::ptr_eq(current, job))
-            {
-                in_flight.remove(key);
-            }
-        }
-        job.complete(result);
-    }
-}
-
-impl ThumbnailJob {
-    fn new(sink: Option<Arc<dyn ThumbnailEventSink>>) -> Self {
-        Self {
-            state: Mutex::new(ThumbnailJobState {
-                result: None,
-                sinks: sink.into_iter().collect(),
-            }),
-            ready: Condvar::new(),
-        }
-    }
-
-    fn add_sink(&self, sink: Arc<dyn ThumbnailEventSink>) {
-        let payload = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match state.result.as_ref() {
-                Some(Ok(payload)) => Some(payload.clone()),
-                Some(Err(_)) => None,
-                None => {
-                    state.sinks.push(sink.clone());
-                    return;
-                }
-            }
-        };
-        if let Some(payload) = payload {
-            sink.thumbnail_ready(payload);
-        }
-    }
-
-    fn complete(&self, result: Result<ThumbnailPayload, CommandError>) {
-        let (payload, sinks) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.result = Some(result);
-            let payload = match state.result.as_ref() {
-                Some(Ok(payload)) => Some(payload.clone()),
-                Some(Err(_)) | None => None,
-            };
-            (payload, std::mem::take(&mut state.sinks))
-        };
-        self.ready.notify_all();
-        if let Some(payload) = payload {
-            for sink in sinks {
-                sink.thumbnail_ready(payload.clone());
-            }
-        }
-    }
-
-    fn wait(&self) -> Result<ThumbnailPayload, CommandError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        loop {
-            if let Some(result) = state.result.as_ref() {
-                return result.clone();
-            }
-            state = self
-                .ready
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
     }
 }
 
@@ -369,17 +240,11 @@ impl WorkerPool {
         Ok(Self { sender, workers })
     }
 
-    fn enqueue_wait(&self, task: ThumbnailTask) -> Result<(), CommandError> {
-        self.sender
-            .send(task)
-            .map_err(|_| error::internal("thumbnail worker queue is not available"))
-    }
-
     fn enqueue_now(&self, task: ThumbnailTask) -> Result<(), CommandError> {
         match self.sender.try_send(task) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(error::new(
-                CommandErrorCode::Internal,
+                CommandErrorCode::ThumbnailBusy,
                 "thumbnail queue is full",
             )),
             Err(TrySendError::Disconnected(_)) => {
@@ -482,12 +347,7 @@ fn validate_media_reference(reference: &MediaReference) -> Result<ValidatedMedia
         )
     })?;
 
-    Ok(ValidatedMedia {
-        path,
-        kind,
-        size_bytes: metadata.len(),
-        modified_at,
-    })
+    Ok(ValidatedMedia { path, kind })
 }
 
 fn io_error_code(error: &std::io::Error) -> CommandErrorCode {
@@ -579,14 +439,8 @@ mod tests {
         }
     }
 
-    struct CountingSink {
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl ThumbnailEventSink for CountingSink {
-        fn thumbnail_ready(&self, _payload: ThumbnailPayload) {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-        }
+    fn request(service: &ThumbnailService, media: MediaReference) -> ThumbnailResult {
+        tauri::async_runtime::block_on(service.request(media, ThumbnailSizeInput::Square(128)))
     }
 
     fn source_reference(root: &Path, extension: &str) -> MediaReference {
@@ -651,9 +505,7 @@ mod tests {
             size_bytes: 1,
             modified_at: "1970-01-01T00:00:00Z".to_owned(),
         };
-        let error = service
-            .request(reference, ThumbnailSizeInput::Square(128), true, None)
-            .unwrap_err();
+        let error = request(&service, reference).unwrap_err();
         assert_eq!(error.code, CommandErrorCode::NotFound);
         fs::remove_dir_all(root).unwrap();
     }
@@ -675,9 +527,7 @@ mod tests {
         .unwrap();
         let mut reference = source_reference(&root, "bmp");
         reference.id = "not-the-file-identity".to_owned();
-        let error = service
-            .request(reference, ThumbnailSizeInput::Square(128), true, None)
-            .unwrap_err();
+        let error = request(&service, reference).unwrap_err();
         assert_eq!(error.code, CommandErrorCode::InvalidPath);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         fs::remove_dir_all(root).unwrap();
@@ -699,19 +549,8 @@ mod tests {
         )
         .unwrap();
         let reference = source_reference(&root, "bmp");
-        let first = service
-            .request(
-                reference.clone(),
-                ThumbnailSizeInput::Square(128),
-                true,
-                None,
-            )
-            .unwrap()
-            .unwrap();
-        let second = service
-            .request(reference, ThumbnailSizeInput::Square(128), true, None)
-            .unwrap()
-            .unwrap();
+        let first = request(&service, reference.clone()).unwrap();
+        let second = request(&service, reference).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(first.cache_key, second.cache_key);
         assert!(first.src.starts_with("data:image/jpeg;base64,"));
@@ -742,25 +581,10 @@ mod tests {
         let reference = source_reference(&root, "bmp");
         let first_service = service.clone();
         let first_reference = reference.clone();
-        let first = thread::spawn(move || {
-            first_service
-                .request(first_reference, ThumbnailSizeInput::Square(128), true, None)
-                .unwrap()
-                .unwrap()
-        });
+        let first = thread::spawn(move || request(&first_service, first_reference).unwrap());
         let second_service = service.clone();
         let second_reference = reference;
-        let second = thread::spawn(move || {
-            second_service
-                .request(
-                    second_reference,
-                    ThumbnailSizeInput::Square(128),
-                    true,
-                    None,
-                )
-                .unwrap()
-                .unwrap()
-        });
+        let second = thread::spawn(move || request(&second_service, second_reference).unwrap());
         let first_payload = first.join().unwrap();
         let second_payload = second.join().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -769,58 +593,62 @@ mod tests {
     }
 
     #[test]
-    fn simultaneous_lazy_requests_each_receive_ready_event() {
-        let root = test_root("lazy-events");
-        let calls = Arc::new(AtomicUsize::new(0));
+    fn a_full_queue_rejects_work_and_a_retry_can_fill_the_cache() {
+        struct GatedExtractor {
+            started: mpsc::Sender<()>,
+            paused: Mutex<mpsc::Receiver<()>>,
+        }
+        impl FrameExtractor for GatedExtractor {
+            fn extract(
+                &self,
+                _: &Path,
+                _: MediaKind,
+                _: ThumbnailSize,
+                _: Option<u64>,
+            ) -> Result<DecodedFrame, CommandError> {
+                self.started.send(()).unwrap();
+                self.paused
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                DecodedFrame::new(1, 1, vec![255, 0, 0, 255])
+            }
+        }
+        let root = test_root("queue-full");
+        let (started, running) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
         let service = ThumbnailService::from_root_with_options(
             root.join("cache"),
             CacheBudget::default(),
-            Arc::new(CountingExtractor {
-                calls,
-                delay: Duration::from_millis(50),
+            Arc::new(GatedExtractor {
+                started,
+                paused: Mutex::new(paused),
             }),
-            2,
-            4,
+            1,
+            1,
         )
         .unwrap();
-        let reference = source_reference(&root, "bmp");
-        let first_events = Arc::new(AtomicUsize::new(0));
-        let second_events = Arc::new(AtomicUsize::new(0));
-        let first_sink: Arc<dyn ThumbnailEventSink> = Arc::new(CountingSink {
-            calls: first_events.clone(),
-        });
-        let second_sink: Arc<dyn ThumbnailEventSink> = Arc::new(CountingSink {
-            calls: second_events.clone(),
-        });
-
-        assert!(service
-            .request(
-                reference.clone(),
-                ThumbnailSizeInput::Square(128),
-                false,
-                Some(first_sink),
-            )
-            .unwrap()
-            .is_none());
-        assert!(service
-            .request(
-                reference,
-                ThumbnailSizeInput::Square(128),
-                false,
-                Some(second_sink),
-            )
-            .unwrap()
-            .is_none());
-
-        for _ in 0..100 {
-            if first_events.load(Ordering::SeqCst) == 1 && second_events.load(Ordering::SeqCst) == 1
-            {
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(first_events.load(Ordering::SeqCst), 1);
-        assert_eq!(second_events.load(Ordering::SeqCst), 1);
+        let make_job = |extension| ThumbnailRequest {
+            media: source_reference(&root, extension),
+            size: ThumbnailSize::new(128, 128),
+        };
+        let mut first = service.enqueue(make_job("bmp")).unwrap();
+        running.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut second = service.enqueue(make_job("png")).unwrap();
+        let third = make_job("mp4");
+        assert_eq!(
+            service.enqueue(third.clone()).unwrap_err().code,
+            CommandErrorCode::ThumbnailBusy
+        );
+        resume.send(()).unwrap();
+        running.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut retry = service.enqueue(third).unwrap();
+        resume.send(()).unwrap();
+        resume.send(()).unwrap();
+        assert!(first.blocking_recv().unwrap().is_ok());
+        assert!(second.blocking_recv().unwrap().is_ok());
+        assert!(retry.blocking_recv().unwrap().is_ok());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -838,9 +666,7 @@ mod tests {
             4,
         )
         .unwrap();
-        let error = service
-            .request(reference, ThumbnailSizeInput::Square(128), true, None)
-            .unwrap_err();
+        let error = request(&service, reference).unwrap_err();
         assert_eq!(error.code, CommandErrorCode::ThumbnailUnavailable);
         fs::remove_dir_all(root).unwrap();
     }

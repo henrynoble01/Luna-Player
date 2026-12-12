@@ -1,10 +1,56 @@
+import { transferableAbortController } from "node:util";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router";
-import { expect, it, vi } from "vitest";
+import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../src/app/appConstants";
 import { AppShell } from "../../src/components/layout/AppShell";
 import { SettingsView } from "../../src/features/settings/SettingsView";
+import { SettingsPage } from "../../src/routes/SettingsPage";
 import { clearHistory } from "../../src/services/tauriApi";
+
+describe("Settings navigation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function openRoute(path: string) {
+    vi.stubGlobal("AbortController", function () { return transferableAbortController(); });
+    const router = createMemoryRouter([{
+      element: <AppShell customHeader><Outlet /></AppShell>,
+      children: [
+        { path: "/settings", element: <SettingsPage /> },
+        { path: "*", element: <p>Previous page</p> },
+      ],
+    }], { initialEntries: [path] });
+    render(<RouterProvider router={router} />);
+    return router;
+  }
+
+  function selectSettings() {
+    fireEvent.click(screen.getByRole("button", { name: "Open app menu" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+  }
+
+  it.each(["/home", "/history", "/library/folder?path=Videos%2FTrips", "/player?path=movie.mp4"])(
+    "returns from the fixed header to %s", async (path) => {
+      const router = openRoute(path);
+      const previous = router.state.location;
+      selectSettings();
+      const title = await screen.findByRole("heading", { name: "Settings", level: 1 });
+      const back = within(screen.getByRole("banner")).getByRole("button", { name: "Go back" });
+      expect(title.previousElementSibling).toBe(back);
+      expect(screen.queryByRole("button", { name: "Back to library" })).not.toBeInTheDocument();
+      fireEvent.click(back);
+      await waitFor(() => expect(router.state.location).toEqual(previous));
+    },
+  );
+
+  it("falls back to Library on direct visits even after reselecting Settings", async () => {
+    const router = openRoute("/settings");
+    selectSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/library"));
+    expect(router.state.historyAction).toBe("REPLACE");
+  });
+});
 
 function renderSettings() {
   const onSave = vi.fn().mockResolvedValue(undefined);

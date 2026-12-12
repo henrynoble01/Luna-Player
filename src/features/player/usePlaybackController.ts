@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { usePlaybackAudio } from "./playbackAudioStore";
 import { chooseSubtitleFile } from "../../services/tauriApi";
 
@@ -13,6 +13,7 @@ import { isCommandErrorCode } from "./playerTypes";
 import type { PlaybackSkipFeedback, PlaybackUpscaleState, VideoUpscalePreset } from "../../types";
 import type {
   PlaybackCommandError,
+  PlaybackClockSample,
   PlaybackControllerState,
   PlaybackErrorEvent,
   PlaybackErrorSubscriber,
@@ -22,6 +23,7 @@ import type {
   PlaybackSnapshot,
   PlayerMedia,
   PlaybackSurfaceBounds,
+  SavePlaybackStateInput,
   Unsubscribe,
 } from "./playerTypes";
 import { toPlaybackReference } from "./playerTypes";
@@ -32,7 +34,6 @@ const DEFAULT_SPEED = 1;
 const SEEK_EVENT_GUARD_MS = 4_000;
 const SEEK_POSITION_TOLERANCE_MS = 2_000;
 const TIME_UPDATE_BACKWARD_TOLERANCE_MS = 750;
-const TIME_UPDATE_FORWARD_PROGRESS_MS = 50;
 const END_OF_FILE_TOLERANCE_MS = 100;
 
 // Routes can unmount and mount distinct controllers for the same native player.
@@ -47,6 +48,8 @@ export interface UsePlaybackControllerOptions {
   autoPlay?: boolean;
   saveDebounceMs?: number;
   onSessionSaved?: () => void;
+  /** When provided, the seek bar reads playing progress directly without rendering the whole player. */
+  clockRef?: RefObject<PlaybackClockSample | null>;
 }
 
 export interface PlaybackController extends PlaybackControllerState {
@@ -150,6 +153,16 @@ function eventNumber(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function isClockOnlyUpdate(previous: ControllerSnapshot, next: ControllerSnapshot) {
+  // Progress and the history completion flag live in stateRef. Render changes
+  // to any other field, including metadata arriving late from the decoder.
+  if (previous.status !== "playing" || next.status !== "playing") return false;
+  for (const field of Object.keys(next) as (keyof ControllerSnapshot)[]) {
+    if (field !== "positionMs" && field !== "completed" && previous[field] !== next[field]) return false;
+  }
+  return true;
+}
+
 export function usePlaybackController({
   media,
   service,
@@ -158,6 +171,7 @@ export function usePlaybackController({
   autoPlay = true,
   saveDebounceMs = DEFAULT_SAVE_DEBOUNCE_MS,
   onSessionSaved,
+  clockRef,
 }: UsePlaybackControllerOptions): PlaybackController {
   const { store: audioStore, audio } = usePlaybackAudio(service);
   const initialState = createInitialState(media);
@@ -168,6 +182,7 @@ export function usePlaybackController({
   const lifecycleRef = useRef(0);
   const closedLifecycleRef = useRef<number | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveQueueRef = useRef(Promise.resolve());
   const openOperationRef = useRef<Promise<void>>(Promise.resolve());
   const previousNonZeroVolumeRef = useRef(DEFAULT_VOLUME);
   const seekRequestRef = useRef(0);
@@ -183,7 +198,8 @@ export function usePlaybackController({
     finally { pendingCommandsRef.current.delete(command); }
   }, []);
 
-  const commitState = useCallback((nextState: ControllerSnapshot) => {
+  const commitState = useCallback((nextState: ControllerSnapshot, event?: PlaybackEvent) => {
+    const previous = stateRef.current;
     const snapshot = {
       ...nextState,
       completed: nextState.completed || (nextState.progressReady && (
@@ -192,8 +208,20 @@ export function usePlaybackController({
       )),
     };
     stateRef.current = snapshot;
+    if (clockRef) {
+      if (!clockRef.current || previous.positionMs !== snapshot.positionMs ||
+        previous.status !== snapshot.status || previous.speed !== snapshot.speed ||
+        previous.seekRevision !== snapshot.seekRevision || previous.mediaId !== snapshot.mediaId) {
+        // Correct only the display for time spent in IPC. Never save an
+        // extrapolated position or feed it back to a seek or the decoder.
+        const delay = event?.sampledAtMs != null && Number.isFinite(event.sampledAtMs)
+          ? clampNumber(Date.now() - event.sampledAtMs, 0, 250) : 0;
+        clockRef.current = { positionMs: snapshot.positionMs, timestampMs: performance.now() - delay };
+      }
+      if (event?.type === "timeUpdated" && isClockOnlyUpdate(previous, snapshot)) return;
+    }
     setState(snapshot);
-  }, []);
+  }, [clockRef]);
 
   const savePlaybackStateNow = useCallback(
     async (
@@ -214,7 +242,7 @@ export function usePlaybackController({
       );
 
       try {
-        await runPlaybackCommand(() => service.savePlaybackState({
+        const input: SavePlaybackStateInput = {
           media: mediaSnapshot,
           positionMs,
           durationMs,
@@ -232,7 +260,12 @@ export function usePlaybackController({
             : "closed",
           lastAudioTrack: stateSnapshot.lastAudioTrack,
           lastSubtitleTrack: stateSnapshot.lastSubtitleTrack,
-        }));
+        };
+        // Background database commands can finish out of order. Never let an
+        // earlier periodic write overwrite a newer pause, seek or final save.
+        const write = saveQueueRef.current.then(() => service.savePlaybackState(input));
+        saveQueueRef.current = write.catch(() => undefined);
+        await runPlaybackCommand(() => write);
         afterSave?.();
       } catch {
         // A persistence failure must not stop or interrupt playback. The next
@@ -331,9 +364,10 @@ export function usePlaybackController({
       if (eventType === "timeUpdated" && seekGuardActive && eventPositionMs === positionMs) {
         seekGuardRef.current = null;
       }
+      // A single native clock step can be shorter than 50 ms, particularly
+      // at half speed. Any confirmed forward step clears stale buffering.
       const playbackAdvanced = eventType === "timeUpdated" &&
-        current.isPlaying &&
-        eventPositionMs > current.positionMs + TIME_UPDATE_FORWARD_PROGRESS_MS;
+        current.isPlaying && eventPositionMs > current.positionMs;
       const volume = !volumeWriteRef.current && Number.isFinite(incomingEvent.volume)
         ? clampVolume(incomingEvent.volume)
         : current.volume;
@@ -431,7 +465,7 @@ export function usePlaybackController({
       } else if (isStaleSeekUpdate && ["loaded", "playing", "paused"].includes(eventType)) {
         nextState = { ...nextState, status: current.status, isPlaying: current.isPlaying };
       }
-      commitState(nextState);
+      commitState(nextState, incomingEvent);
 
       if (!current.progressReady) return;
       if (eventType === "ended") {
@@ -848,9 +882,59 @@ export function usePlaybackController({
     await service.playbackResize(bounds).catch(() => undefined);
   }, [service]);
 
+  const startOver = useCallback(async () => {
+    const lifecycle = lifecycleRef.current;
+    const restartingMedia = mediaRef.current;
+    if ((!stateRef.current.resumeNotice && stateRef.current.status !== "ended") ||
+      stateRef.current.mediaId !== restartingMedia.id ||
+      !stateRef.current.progressReady || closedLifecycleRef.current === lifecycle) {
+      return;
+    }
+
+    const requestId = seekRequestRef.current + 1;
+    seekRequestRef.current = requestId;
+    seekGuardRef.current = { targetMs: 0, startedAt: Date.now() };
+    clearSaveTimer();
+    const optimisticState = {
+      ...stateRef.current,
+      positionMs: 0,
+      seekRevision: stateRef.current.seekRevision + 1,
+      resumeNotice: null,
+      status: "playing" as const,
+      isPlaying: true,
+      error: null,
+    };
+    commitState(optimisticState);
+
+    try {
+      const snapshot = await runPlaybackCommand(() => service.playbackSeek(0));
+      if (requestId !== seekRequestRef.current) return;
+      if (snapshot.mediaId != null && snapshot.mediaId !== restartingMedia.id) {
+        throw new Error("The active video changed before it could restart.");
+      }
+      if (snapshot.error) throw snapshot.error;
+      const playingSnapshot = await runPlaybackCommand(() => service.playbackPlay());
+      if (requestId !== seekRequestRef.current) return;
+      if (playingSnapshot.mediaId != null && playingSnapshot.mediaId !== restartingMedia.id) {
+        throw new Error("The active video changed before it could restart.");
+      }
+      if (playingSnapshot.error) throw playingSnapshot.error;
+      // Seeking may emit a transient pause. Restore the confirmed play intent
+      // even when the backend does not emit another playing event afterward.
+      seekGuardRef.current = { targetMs: 0, startedAt: Date.now() };
+      commitState({ ...stateRef.current, positionMs: 0, status: "playing", isPlaying: true, error: null });
+      scheduleSave(restartingMedia);
+    } catch (error) {
+      if (requestId === seekRequestRef.current && lifecycle === lifecycleRef.current &&
+        closedLifecycleRef.current !== lifecycle) setPlaybackError(error);
+    }
+  }, [clearSaveTimer, commitState, runPlaybackCommand, scheduleSave, service, setPlaybackError]);
+
   const play = useCallback(async () => {
     const lifecycle = lifecycleRef.current;
     if (!stateRef.current.progressReady || closedLifecycleRef.current === lifecycle) return;
+    // With keep-open enabled, unpausing alone leaves mpv on the last frame.
+    if (stateRef.current.status === "ended") return startOver();
     const playingMedia = mediaRef.current;
     const previous = stateRef.current;
     const optimisticState = {
@@ -869,12 +953,12 @@ export function usePlaybackController({
       if (lifecycle !== lifecycleRef.current || closedLifecycleRef.current === lifecycle) return;
       commitState({
         ...stateRef.current,
-        status: previous.status === "ended" ? "paused" : previous.status,
+        status: previous.status,
         isPlaying: false,
         error: normalizeCommandError(error),
       });
     }
-  }, [commitState, runPlaybackCommand, scheduleSave, service]);
+  }, [commitState, runPlaybackCommand, scheduleSave, service, startOver]);
 
   const pause = useCallback(async () => {
     const lifecycle = lifecycleRef.current;
@@ -887,10 +971,18 @@ export function usePlaybackController({
     };
     commitState(optimisticState);
     clearSaveTimer();
-    void savePlaybackStateNow(mediaRef.current, optimisticState);
 
     try {
-      await runPlaybackCommand(() => service.playbackPause());
+      const paused = await runPlaybackCommand(() => service.playbackPause());
+      const current = stateRef.current;
+      if (lifecycle !== lifecycleRef.current || closedLifecycleRef.current === lifecycle ||
+        current.status !== "paused" || current.seekRevision !== previous.seekRevision) return;
+      // In compatibility mode the HTML video owns the position.
+      const positionMs = !current.mediaSource && paused.mediaId === current.mediaId
+        ? clampPosition(eventNumber(paused.positionMs, current.positionMs), current.durationMs)
+        : current.positionMs;
+      if (positionMs !== current.positionMs) commitState({ ...current, positionMs });
+      void savePlaybackStateNow(mediaRef.current, stateRef.current);
     } catch (error) {
       if (lifecycle !== lifecycleRef.current || closedLifecycleRef.current === lifecycle) return;
       commitState({
@@ -928,7 +1020,6 @@ export function usePlaybackController({
 
       commitState(optimisticState);
       clearSaveTimer();
-      void savePlaybackStateNow(mediaRef.current, optimisticState);
 
       try {
         const snapshot = await runPlaybackCommand(() => skipFeedback
@@ -954,6 +1045,7 @@ export function usePlaybackController({
           durationMs: snapshotDurationMs,
           error: snapshot.error ?? null,
         });
+        void savePlaybackStateNow(mediaRef.current, stateRef.current);
       } catch (error) {
         if (requestId !== seekRequestRef.current) return;
         setPlaybackError(error);
@@ -1161,53 +1253,6 @@ export function usePlaybackController({
   const dismissResumeNotice = useCallback(() => {
     commitState({ ...stateRef.current, resumeNotice: null });
   }, [commitState]);
-
-  const startOver = useCallback(async () => {
-    const lifecycle = lifecycleRef.current;
-    const restartingMedia = mediaRef.current;
-    if (!stateRef.current.resumeNotice || stateRef.current.mediaId !== restartingMedia.id ||
-      !stateRef.current.progressReady || closedLifecycleRef.current === lifecycle) {
-      return;
-    }
-
-    const requestId = seekRequestRef.current + 1;
-    seekRequestRef.current = requestId;
-    seekGuardRef.current = { targetMs: 0, startedAt: Date.now() };
-    clearSaveTimer();
-    const optimisticState = {
-      ...stateRef.current,
-      positionMs: 0,
-      seekRevision: stateRef.current.seekRevision + 1,
-      resumeNotice: null,
-      status: "playing" as const,
-      isPlaying: true,
-      error: null,
-    };
-    commitState(optimisticState);
-
-    try {
-      const snapshot = await runPlaybackCommand(() => service.playbackSeek(0));
-      if (requestId !== seekRequestRef.current) return;
-      if (snapshot.mediaId != null && snapshot.mediaId !== restartingMedia.id) {
-        throw new Error("The active video changed before it could restart.");
-      }
-      if (snapshot.error) throw snapshot.error;
-      const playingSnapshot = await runPlaybackCommand(() => service.playbackPlay());
-      if (requestId !== seekRequestRef.current) return;
-      if (playingSnapshot.mediaId != null && playingSnapshot.mediaId !== restartingMedia.id) {
-        throw new Error("The active video changed before it could restart.");
-      }
-      if (playingSnapshot.error) throw playingSnapshot.error;
-      // Seeking may emit a transient pause. Restore the confirmed play intent
-      // even when the backend does not emit another playing event afterward.
-      seekGuardRef.current = { targetMs: 0, startedAt: Date.now() };
-      commitState({ ...stateRef.current, positionMs: 0, status: "playing", isPlaying: true, error: null });
-      scheduleSave(restartingMedia);
-    } catch (error) {
-      if (requestId === seekRequestRef.current && lifecycle === lifecycleRef.current &&
-        closedLifecycleRef.current !== lifecycle) setPlaybackError(error);
-    }
-  }, [clearSaveTimer, commitState, runPlaybackCommand, scheduleSave, service, setPlaybackError]);
 
   return {
     ...state,

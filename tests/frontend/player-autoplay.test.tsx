@@ -107,6 +107,19 @@ it("plays each next item once, preserves completed history, and stops at the que
     .toHaveAttribute("data-playback-status", "ended");
 });
 
+it("replays the last clip from zero when Play is pressed after EOF", async () => {
+  const { service, emit } = renderQueue([first]);
+  await expectPlaying(first);
+  emit(first);
+  await act(async () => fireEvent.keyDown(document, { key: " " }));
+  expect(service.playbackSeek).toHaveBeenCalledTimes(1);
+  expect(service.playbackSeek).toHaveBeenCalledWith(0);
+  expect(service.playbackPlay).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(service.playbackSeek).mock.invocationCallOrder[0])
+    .toBeLessThan(vi.mocked(service.playbackPlay).mock.invocationCallOrder[1]);
+  await expectPlaying(first);
+});
+
 it("follows the displayed queue order and skips known unavailable files", async () => {
   const fourth = episode(4);
   const { onSelect, emit } = renderQueue([first, fourth, { ...second, available: false }, third]);

@@ -65,9 +65,14 @@ export function SidebarMenu({ collapsed, disabled, onBeforeRouteChange }: {
           <div className="px-3 py-2 text-xs text-luna-dim">Luna Player</div>
           {items.map((item) => (
             <NavLink key={item.route} to={ROUTE_PATHS[item.route]} role="menuitem" tabIndex={-1}
+              state={item.route === "settings" ? { fromAppMenu: true } : undefined}
               className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-normal text-luna-text hover:bg-luna-surface-hover focus:bg-luna-surface-hover focus:outline-none"
-              onClick={() => {
+              onClick={(event) => {
                 setOpen(false);
+                if (item.route === "settings" && location.pathname === ROUTE_PATHS.settings) {
+                  event.preventDefault();
+                  return;
+                }
                 onBeforeRouteChange?.(item.route);
               }}>
               <Icon name={item.icon} className="size-4 text-luna-muted" />

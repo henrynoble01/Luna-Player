@@ -37,7 +37,6 @@ export const folderMediaMeasurementsAtom = atom<MediaMeasurements | null>(null);
 export const playbackBrowseViewAtom = atom<{
   scope: string;
   query: string;
-  mediaOffset: number;
   pageOffset: number;
   snapshot: DirectorySnapshot | null;
   thumbnails: CachedThumbnails;

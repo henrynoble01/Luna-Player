@@ -92,7 +92,12 @@ export function useNativePresentation(rootRef: RefObject<HTMLElement | null>, se
     motion?.addEventListener("change", schedule);
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
     resize?.observe(root);
-    const mutations = new MutationObserver(schedule);
+    const mutations = new MutationObserver((records) => {
+      // The seek fill changes inside a fixed-size input. ResizeObserver still
+      // handles any actual change to the bar's geometry.
+      if (records.some(({ attributeName, target }) => attributeName !== "style" ||
+        !(target instanceof HTMLInputElement && target.classList.contains("lp-player-seek-input")))) schedule();
+    });
     mutations.observe(root, { subtree: true, childList: true, attributes: true,
       attributeFilter: ["class", "style", "hidden", "inert", "data-player-overlay", "data-player-overlay-rounded"] });
     root.addEventListener("transitionrun", startTransition);

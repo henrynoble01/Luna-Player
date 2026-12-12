@@ -5,7 +5,6 @@ import type {
   AppSettings,
   CommandError,
   Density,
-  NavigationRoute,
   SortDirection,
   SortField,
   Theme,
@@ -17,6 +16,7 @@ import {
 import {
   Button,
   ConfirmDialog,
+  IconButton,
   Select,
   Slider,
 } from "../../components/ui";
@@ -29,7 +29,7 @@ export interface SettingsViewProps {
   onSettingsChanged: (settings: AppSettings) => void;
   onSaveSettings: (settings: AppSettings) => Promise<void>;
   onThemeChange?: (theme: Theme) => void;
-  onNavigate?: (route: NavigationRoute) => void;
+  onBack?: () => void;
   onHistoryCleared?: () => void | Promise<void>;
 }
 
@@ -127,7 +127,7 @@ export function SettingsView({
   onSettingsChanged,
   onSaveSettings,
   onThemeChange,
-  onNavigate,
+  onBack,
   onHistoryCleared,
 }: SettingsViewProps) {
   const topBarContent = useContext(TopBarContentContext);
@@ -284,6 +284,11 @@ export function SettingsView({
   const pageHeader = (
     <div className="lp-settings-header">
       <div className="lp-settings-title">
+        {onBack && (
+          <IconButton label="Go back" size="sm" onClick={onBack}>
+            <ArrowLeft size={16} aria-hidden="true" />
+          </IconButton>
+        )}
         <h1>Settings</h1>
       </div>
       <div className="lp-settings-save">
@@ -511,17 +516,6 @@ export function SettingsView({
             </div>
           </SettingsSection>
         </div>
-
-      {onNavigate && (
-        <Button
-          type="button"
-          variant="ghost"
-          className="lp-settings-back"
-          onClick={() => onNavigate("library")}
-        >
-          <ArrowLeft size={15} aria-hidden="true" /> Back to library
-        </Button>
-      )}
 
       <ConfirmDialog
         open={isClearDialogOpen}

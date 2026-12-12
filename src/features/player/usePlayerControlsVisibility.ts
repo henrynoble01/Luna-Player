@@ -89,10 +89,13 @@ export function usePlayerControlsVisibility({ fullscreen, pinned, rootRef, servi
     const inside = (event: Event) => event.target instanceof Node && rootRef.current?.contains(event.target);
     const pointerActivity = () => {
       if (latest.current.fullscreen) showCursor();
-      else if (visibilityRef.current !== "tapped") show();
+      if (latest.current.fullscreen || visibilityRef.current !== "tapped") show();
     };
     const pointerMove = (event: PointerEvent) => {
       if (event.pointerType !== "touch" && inside(event)) pointerActivity();
+    };
+    const wheel = (event: WheelEvent) => {
+      if (latest.current.fullscreen && !event.ctrlKey && inside(event)) pointerActivity();
     };
     const pointerDown = (event: PointerEvent) => {
       if (!inside(event) || event.button > 0) return;
@@ -120,6 +123,8 @@ export function usePlayerControlsVisibility({ fullscreen, pinned, rootRef, servi
     };
     const focusChanged = () => { if (keyboard.current) restartHideTimer(); };
     document.addEventListener("pointermove", pointerMove);
+    // Observe the wheel before the volume control consumes it.
+    document.addEventListener("wheel", wheel, { capture: true, passive: true });
     document.addEventListener("pointerdown", pointerDown);
     document.addEventListener("pointerup", pointerUp);
     document.addEventListener("pointercancel", pointerUp);
@@ -139,6 +144,7 @@ export function usePlayerControlsVisibility({ fullscreen, pinned, rootRef, servi
       disposed = true;
       unsubscribe?.();
       document.removeEventListener("pointermove", pointerMove);
+      document.removeEventListener("wheel", wheel, true);
       document.removeEventListener("pointerdown", pointerDown);
       document.removeEventListener("pointerup", pointerUp);
       document.removeEventListener("pointercancel", pointerUp);

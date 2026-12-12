@@ -3,10 +3,13 @@ use super::types::{MediaKind, ThumbnailSize, MAX_DECODE_DIMENSION, MAX_SOURCE_BY
 use crate::media_tools::hidden_command;
 use serde::Deserialize;
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct DecodedFrame {
@@ -48,6 +51,10 @@ pub struct VideoFrameRequest {
 
 const DEFAULT_FFMPEG_PROGRAM: &str = "ffmpeg";
 const DEFAULT_FFPROBE_PROGRAM: &str = "ffprobe";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_HELPER_ALLOCATION: &str = "134217728";
+const MAX_SOURCE_PIXELS: u64 = 8192 * 4320;
 
 #[derive(Debug, Deserialize)]
 struct FfprobeDocument {
@@ -91,11 +98,13 @@ impl FfmpegFrameDecoder {
     }
 
     fn probe(&self, path: &Path) -> Result<ProbedMedia, CommandError> {
-        validate_source_size(path)?;
-        let output = hidden_command(&self.ffprobe_program)
+        let mut command = hidden_command(&self.ffprobe_program);
+        command
             .args([
                 "-v",
                 "error",
+                "-max_alloc",
+                MAX_HELPER_ALLOCATION,
                 "-select_streams",
                 "v:0",
                 "-show_entries",
@@ -103,10 +112,8 @@ impl FfmpegFrameDecoder {
                 "-of",
                 "json",
             ])
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| process_error("ffprobe could not start", path, error))?;
+            .arg(path);
+        let output = run_helper(&mut command, path, "ffprobe", PROBE_TIMEOUT, 16 * 1024)?;
 
         if !output.status.success() {
             return Err(process_output_error(
@@ -152,6 +159,12 @@ impl FfmpegFrameDecoder {
                 path.to_string_lossy(),
             ));
         }
+        if u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS {
+            return Err(error::thumbnail_unavailable(
+                "media dimensions exceed the thumbnail decode limit",
+                path.to_string_lossy(),
+            ));
+        }
 
         let duration_ms = stream
             .duration
@@ -193,30 +206,40 @@ impl FfmpegFrameDecoder {
             .map(|position| format!("{:.3}", position as f64 / 1000.0));
 
         let mut command = hidden_command(&self.ffmpeg_program);
-        command
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-            .stdin(Stdio::null());
+        let max_pixels = MAX_SOURCE_PIXELS.to_string();
+        command.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-max_alloc",
+            MAX_HELPER_ALLOCATION,
+            "-filter_threads",
+            "1",
+            "-threads",
+            "1",
+            "-max_pixels",
+            &max_pixels,
+        ]);
         if let Some(position) = position.as_deref() {
             command.args(["-ss", position]);
         }
-        let output = command
-            .args(["-i"])
-            .arg(path)
-            .args([
-                "-map",
-                "0:v:0",
-                "-frames:v",
-                "1",
-                "-vf",
-                &filter,
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "pipe:1",
-            ])
-            .output()
-            .map_err(|error| process_error("ffmpeg could not start", path, error))?;
+        command.args(["-i"]).arg(path).args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-threads:v",
+            "1",
+            "-vf",
+            &filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ]);
+        let output = run_helper(&mut command, path, "ffmpeg", FRAME_TIMEOUT, expected_bytes)?;
 
         if !output.status.success() {
             return Err(process_output_error(
@@ -268,14 +291,14 @@ impl Default for FfmpegImageDecoder {
 }
 
 impl StillImageDecoder for FfmpegImageDecoder {
-    fn decode(&self, path: &Path, max_dimension: u32) -> Result<DecodedFrame, CommandError> {
+    fn decode(
+        &self,
+        path: &Path,
+        target_size: ThumbnailSize,
+    ) -> Result<DecodedFrame, CommandError> {
+        validate_image_source_size(path)?;
         let media = self.backend.probe(path)?;
-        self.backend.decode_frame(
-            path,
-            media,
-            ThumbnailSize::new(max_dimension, max_dimension),
-            None,
-        )
+        self.backend.decode_frame(path, media, target_size, None)
     }
 }
 
@@ -315,14 +338,26 @@ impl VideoRepresentativeDecoder for FfmpegVideoDecoder {
         let target_position_ms = request
             .target_position_ms
             .or_else(|| media.duration_ms.map(|duration| duration / 10));
-        self.backend
+        match self
+            .backend
             .decode_frame(path, media, request.target_size, target_position_ms)
+        {
+            Err(error)
+                if error.code == CommandErrorCode::ThumbnailUnavailable
+                    && target_position_ms.is_some_and(|position| position > 0) =>
+            {
+                self.backend
+                    .decode_frame(path, media, request.target_size, None)
+            }
+            result => result,
+        }
     }
 }
 
 /// Adapter boundary for a Windows-compatible still-image decoder.
 pub trait StillImageDecoder: Send + Sync {
-    fn decode(&self, path: &Path, max_dimension: u32) -> Result<DecodedFrame, CommandError>;
+    fn decode(&self, path: &Path, target_size: ThumbnailSize)
+        -> Result<DecodedFrame, CommandError>;
 }
 
 /// Adapter boundary for the approved native/video extraction path. The
@@ -362,7 +397,7 @@ impl FrameExtractor for ImageFrameExtractor {
         &self,
         path: &Path,
         kind: MediaKind,
-        _target_size: ThumbnailSize,
+        target_size: ThumbnailSize,
         _duration_ms: Option<u64>,
     ) -> Result<DecodedFrame, CommandError> {
         if kind != MediaKind::Image {
@@ -371,7 +406,7 @@ impl FrameExtractor for ImageFrameExtractor {
                 "the image extractor received a non-image source",
             ));
         }
-        self.decoder.decode(path, MAX_DECODE_DIMENSION)
+        self.decoder.decode(path, target_size)
     }
 }
 
@@ -469,8 +504,12 @@ struct FallbackImageDecoder {
 }
 
 impl StillImageDecoder for FallbackImageDecoder {
-    fn decode(&self, path: &Path, max_dimension: u32) -> Result<DecodedFrame, CommandError> {
-        match self.primary.decode(path, max_dimension) {
+    fn decode(
+        &self,
+        path: &Path,
+        target_size: ThumbnailSize,
+    ) -> Result<DecodedFrame, CommandError> {
+        match self.primary.decode(path, target_size) {
             Ok(frame) => Ok(frame),
             Err(primary_error) if MediaKind::from_path(path) == Some(MediaKind::Image) => {
                 if path
@@ -478,7 +517,7 @@ impl StillImageDecoder for FallbackImageDecoder {
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("bmp"))
                 {
                     self.fallback
-                        .decode(path, max_dimension)
+                        .decode(path, target_size)
                         .or(Err(primary_error))
                 } else {
                     Err(primary_error)
@@ -492,20 +531,12 @@ impl StillImageDecoder for FallbackImageDecoder {
 pub struct BmpImageDecoder;
 
 impl StillImageDecoder for BmpImageDecoder {
-    fn decode(&self, path: &Path, max_dimension: u32) -> Result<DecodedFrame, CommandError> {
-        let metadata = fs::metadata(path).map_err(|error| {
-            error::with_path(
-                CommandErrorCode::NotFound,
-                format!("image metadata could not be read: {error}"),
-                path.to_string_lossy(),
-            )
-        })?;
-        if metadata.len() > MAX_SOURCE_BYTES {
-            return Err(error::thumbnail_unavailable(
-                "image source is too large to decode safely",
-                path.to_string_lossy(),
-            ));
-        }
+    fn decode(
+        &self,
+        path: &Path,
+        target_size: ThumbnailSize,
+    ) -> Result<DecodedFrame, CommandError> {
+        validate_image_source_size(path)?;
         let bytes = fs::read(path).map_err(|error| {
             error::with_path(
                 CommandErrorCode::AccessDenied,
@@ -513,17 +544,18 @@ impl StillImageDecoder for BmpImageDecoder {
                 path.to_string_lossy(),
             )
         })?;
-        decode_bmp(&bytes, max_dimension).map_err(|message| {
+        let frame = decode_bmp(&bytes, MAX_DECODE_DIMENSION).map_err(|message| {
             error::with_path(
                 CommandErrorCode::ThumbnailUnavailable,
                 message,
                 path.to_string_lossy(),
             )
-        })
+        })?;
+        resize_frame(frame, target_size)
     }
 }
 
-fn validate_source_size(path: &Path) -> Result<(), CommandError> {
+fn validate_image_source_size(path: &Path) -> Result<(), CommandError> {
     let metadata = fs::metadata(path).map_err(|error| {
         error::with_path(
             CommandErrorCode::NotFound,
@@ -540,7 +572,7 @@ fn validate_source_size(path: &Path) -> Result<(), CommandError> {
     }
     if metadata.len() > MAX_SOURCE_BYTES {
         return Err(error::thumbnail_unavailable(
-            "media source is too large to decode safely",
+            "image source is too large to decode safely",
             path.to_string_lossy(),
         ));
     }
@@ -558,6 +590,77 @@ fn parse_duration_ms(value: &str) -> Option<u64> {
     } else {
         Some(milliseconds as u64)
     }
+}
+
+fn run_helper(
+    command: &mut Command,
+    path: &Path,
+    name: &str,
+    timeout: Duration,
+    stdout_limit: usize,
+) -> Result<Output, CommandError> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| process_error(name, path, error))?;
+    let stdout = child.stdout.take().expect("helper stdout is piped");
+    let stderr = child.stderr.take().expect("helper stderr is piped");
+    let deadline = Instant::now() + timeout;
+
+    // A raw frame can exceed pipe capacity. Drain both pipes while the worker
+    // watches the deadline, keeping at most one frame and a small diagnostic.
+    let output = thread::scope(|scope| {
+        let stdout = scope.spawn(move || read_helper_pipe(stdout, stdout_limit + 1));
+        let stderr = scope.spawn(move || read_helper_pipe(stderr, 8 * 1024));
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    break Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "thumbnail helper timed out",
+                    ))
+                }
+                Err(error) => break Err(error),
+            }
+        };
+        if status.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        Ok::<_, io::Error>(Output {
+            status: status?,
+            stdout: stdout.join().expect("helper stdout reader panicked")?,
+            stderr: stderr.join().expect("helper stderr reader panicked")?,
+        })
+    })
+    .map_err(|error| {
+        if error.kind() == io::ErrorKind::TimedOut {
+            error::with_path(
+                CommandErrorCode::ThumbnailTimeout,
+                format!("{name} timed out"),
+                path.to_string_lossy(),
+            )
+        } else {
+            process_error(name, path, error)
+        }
+    })?;
+    if output.stdout.len() > stdout_limit {
+        return Err(error::thumbnail_unavailable(
+            format!("{name} exceeded the thumbnail output limit"),
+            path.to_string_lossy(),
+        ));
+    }
+    Ok(output)
+}
+
+fn read_helper_pipe(pipe: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(limit);
+    pipe.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn process_error(prefix: &str, path: &Path, error: std::io::Error) -> CommandError {
@@ -721,6 +824,27 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    #[cfg(windows)]
+    fn a_stalled_thumbnail_helper_times_out() {
+        let mut command = hidden_command("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 10",
+        ]);
+        let error = run_helper(
+            &mut command,
+            Path::new("fixture.mp4"),
+            "test helper",
+            Duration::from_millis(100),
+            64,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, CommandErrorCode::ThumbnailTimeout);
+    }
+
+    #[test]
     fn fit_inside_preserves_aspect_ratio_without_upscaling() {
         assert_eq!(
             fit_inside(1920, 1080, ThumbnailSize::new(320, 320)),
@@ -793,14 +917,18 @@ mod tests {
         let path = root.join("fixture.bmp");
         fs::write(&path, tiny_red_bmp()).unwrap();
 
-        let frame = FfmpegImageDecoder::default().decode(&path, 64).unwrap();
+        let frame = FfmpegImageDecoder::default()
+            .decode(&path, ThumbnailSize::new(64, 64))
+            .unwrap();
         assert_eq!((frame.width, frame.height), (1, 1));
         assert_eq!(frame.rgba, vec![255, 0, 0, 255]);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn ffmpeg_video_decoder_extracts_a_representative_frame_when_available() {
+    fn ffmpeg_video_decoder_extracts_from_a_large_file_and_recovers_from_a_bad_seek() {
+        use std::io::{Seek, SeekFrom, Write};
+
         let ffmpeg_available = hidden_command(DEFAULT_FFMPEG_PROGRAM)
             .args(["-hide_banner", "-version"])
             .output()
@@ -838,6 +966,18 @@ mod tests {
             .unwrap();
         assert!(status.success(), "could not create the video fixture");
 
+        // Pad the MP4 with a valid free-space box. Its size exceeds the still
+        // image limit without the decoder having to read that padding.
+        let mut fixture = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let original_length = fixture.seek(SeekFrom::End(0)).unwrap();
+        let box_length = MAX_SOURCE_BYTES as u32;
+        fixture.write_all(&box_length.to_be_bytes()).unwrap();
+        fixture.write_all(b"free").unwrap();
+        fixture
+            .set_len(original_length + u64::from(box_length))
+            .unwrap();
+        drop(fixture);
+
         let frame = FfmpegVideoDecoder::default()
             .decode_representative(
                 &path,
@@ -849,6 +989,16 @@ mod tests {
             .unwrap();
         assert_eq!((frame.width, frame.height), (128, 72));
         assert_eq!(frame.rgba.len(), 128 * 72 * 4);
+        let recovered = FfmpegVideoDecoder::default()
+            .decode_representative(
+                &path,
+                &VideoFrameRequest {
+                    target_size: ThumbnailSize::new(128, 128),
+                    target_position_ms: Some(10_000),
+                },
+            )
+            .unwrap();
+        assert_eq!(frame.rgba, recovered.rgba);
         fs::remove_dir_all(root).unwrap();
     }
 

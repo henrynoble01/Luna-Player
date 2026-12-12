@@ -35,7 +35,7 @@ export interface MediaCardProps extends MediaCardInteractions {
   density?: Density;
   thumbnailState: ThumbnailState;
   scrollRootRef?: RefObject<HTMLDivElement | null>;
-  onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
+  onRequestThumbnail: (media: MediaItem, signal?: AbortSignal) => Promise<unknown>;
   onOpen: (media: MediaItem) => void;
   resume?: MediaResumeState | null;
   completed?: boolean;
@@ -118,7 +118,7 @@ export function MediaCard({
   };
   const selectionIndicator = selectionMode ? (
     <span aria-hidden="true" className={"absolute left-2 top-2 z-10 flex size-5 items-center justify-center rounded-md border shadow-sm " +
-      (selected ? "border-luna-accent bg-luna-accent text-black" : "border-white/70 bg-black/60")}>
+      (selected ? "border-luna-accent bg-luna-accent text-luna-on-accent" : "border-white/70 bg-black/60")}>
       {selected && <Check size={14} strokeWidth={3} />}
     </span>
   ) : null;
@@ -127,17 +127,14 @@ export function MediaCard({
   useEffect(() => {
     const element = cardRef.current;
     if (!element || !media.available) return;
-    if (
-      ["loading", "ready", "missing", "error"].includes(thumbnailState.status)
-    ) return;
-
+    const controller = new AbortController();
     const request = () => {
-      void onRequestThumbnail(media);
+      void onRequestThumbnail(media, controller.signal);
     };
 
     if (typeof IntersectionObserver === "undefined") {
       request();
-      return;
+      return () => controller.abort();
     }
 
     const observer = new IntersectionObserver(
@@ -154,8 +151,11 @@ export function MediaCard({
     );
     observer.observe(element);
 
-    return () => observer.disconnect();
-  }, [media, onRequestThumbnail, scrollRootRef, thumbnailState.status]);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+    };
+  }, [media, onRequestThumbnail, scrollRootRef]);
 
   const hasResume = resume !== null &&
     resume.durationMs > 0 &&
@@ -196,6 +196,7 @@ export function MediaCard({
               <img
                 alt=""
                 className="h-full w-full object-cover"
+                decoding="async"
                 draggable={false}
                 src={thumbnailState.payload?.src}
               />
@@ -270,6 +271,7 @@ export function MediaCard({
             <img
               alt=""
               className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+              decoding="async"
               draggable={false}
               src={thumbnailState.payload?.src}
             />

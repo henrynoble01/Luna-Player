@@ -99,8 +99,7 @@ export function AppShell({
             onBack={onBack}
             backLabel={backLabel}
           />}
-          <main className={cn("min-h-0 flex-1 overflow-y-auto", playerMode ? "bg-black" : "bg-transparent",
-            !playerMode && currentNavigation.route === "folders" && "[scrollbar-gutter:stable] [overflow-anchor:none]")}>
+          <main className={cn("min-h-0 flex-1 overflow-y-auto", playerMode ? "bg-black" : "bg-transparent")}>
             <ContentFrame width="full" flush className={cn(playerMode ? "h-full" : null, contentClassName)}>
               {children}
             </ContentFrame>

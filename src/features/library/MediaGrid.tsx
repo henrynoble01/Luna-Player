@@ -18,15 +18,13 @@ export interface MediaGridProps extends MediaCardInteractions {
   thumbnailSize?: number;
   groups?: MediaGroup[];
   scrollRootRef?: RefObject<HTMLDivElement | null>;
-  mediaScrollRef?: RefObject<HTMLDivElement | null>;
   measurementScope?: string;
   onOpenMedia: (media: MediaItem) => void;
-  onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
+  onRequestThumbnail: (media: MediaItem, signal?: AbortSignal) => Promise<unknown>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
   completedMediaIds?: ReadonlySet<string>;
   lastPlayedMediaId?: string;
   selectedMediaIds?: ReadonlySet<string>;
-  fillAvailableHeight?: boolean;
   initialScrollOffset?: number;
   showFolderContext?: boolean;
 }
@@ -99,7 +97,6 @@ export function MediaGrid({
   thumbnailSize = 176,
   groups,
   scrollRootRef,
-  mediaScrollRef,
   measurementScope,
   onOpenMedia,
   onRequestThumbnail,
@@ -107,7 +104,6 @@ export function MediaGrid({
   completedMediaIds,
   lastPlayedMediaId,
   selectedMediaIds,
-  fillAvailableHeight = false,
   initialScrollOffset,
   showFolderContext = false,
   selectionMode,
@@ -116,7 +112,7 @@ export function MediaGrid({
 }: MediaGridProps) {
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const scrollRef = scrollRootRef ?? mediaScrollRef ?? localScrollRef;
+  const scrollRef = scrollRootRef ?? localScrollRef;
   const store = useStore();
   const measurementsAtom = measurementScope ? folderMediaMeasurementsAtom : libraryMediaMeasurementsAtom;
   const rememberScroll = initialScrollOffset !== undefined;
@@ -124,7 +120,7 @@ export function MediaGrid({
     const cached = rememberScroll ? store.get(measurementsAtom) : null;
     return cached?.scope === measurementScope ? cached : null;
   });
-  const width = useElementWidth(scrollRef, savedMeasurements?.width);
+  const width = useElementWidth(contentRef, savedMeasurements?.width);
   const scrollMargin = useScrollMargin(scrollRootRef, contentRef);
   const columns = gridColumnCount(width, density, thumbnailSize);
   const layout = `grid:${density}:${columns}:${thumbnailSize}`;
@@ -170,9 +166,7 @@ export function MediaGrid({
   return (
     <section
       aria-labelledby='library-media-heading'
-      className={
-        fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"
-      }
+      className="space-y-2"
     >
       <div className='flex shrink-0 items-center justify-between gap-3'>
         <h2
@@ -189,11 +183,8 @@ export function MediaGrid({
         aria-label={showFolderContext ? "All videos" : "Media in this directory"}
         className={
           scrollRootRef
-            ? "min-h-56"
-            : (fillAvailableHeight
-                ? "min-h-0 flex-1"
-                : "h-[min(64vh,46rem)] min-h-56") +
-              " overflow-auto rounded-2xl border border-luna-border bg-luna-canvas p-2 [overflow-anchor:none]" +
+            ? showFolderContext ? "min-h-56" : "min-h-56 p-2"
+            : "h-[min(64vh,46rem)] min-h-56 overflow-auto p-2 [overflow-anchor:none]" +
               (lastPlayedMediaId ? " pb-20" : "")
         }
         ref={scrollRootRef ? undefined : scrollRef}

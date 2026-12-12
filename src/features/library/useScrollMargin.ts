@@ -29,6 +29,9 @@ export function useScrollMargin(
       ? null
       : new ResizeObserver(update);
     observer?.observe(root);
+    // The toolbar or a preceding folder grid can move the media list without
+    // resizing the viewport or the list itself.
+    if (root.firstElementChild) observer?.observe(root.firstElementChild);
     observer?.observe(content);
     window.addEventListener("resize", update);
     return () => {

@@ -1,9 +1,34 @@
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { SeekBar } from "../../src/features/player/SeekBar";
 
 describe("player seek bar", () => {
+  it("uses the latest sample at playback speed, bounds drift and stops while buffering", () => {
+    vi.useFakeTimers();
+    try {
+      const clockRef = { current: { positionMs: 2_000, timestampMs: performance.now() - 100 } };
+      const props = { clockRef, playbackRate: 2, durationMs: 20_000, onSeek: vi.fn() };
+      const { getByRole, rerender, unmount } = render(
+        <SeekBar {...props} isPlaying positionMs={2_000} />,
+      );
+      const input = getByRole("slider") as HTMLInputElement;
+      expect(input.value).toBe("2200");
+      act(() => vi.advanceTimersByTime(2_000));
+      expect(input.value).toBe("3000");
+      rerender(<SeekBar {...props} isPlaying={false} positionMs={2_500} />);
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(input.value).toBe("2500");
+      clockRef.current = { positionMs: 4_000, timestampMs: performance.now() };
+      rerender(<SeekBar {...props} isPlaying positionMs={4_000} />);
+      expect(input.value).toBe("4000");
+      expect(props.onSeek).not.toHaveBeenCalled();
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("aligns the fill with the stepped thumb while playing back and dragging", () => {
     const onSeek = vi.fn();
     const { getByRole, rerender } = render(

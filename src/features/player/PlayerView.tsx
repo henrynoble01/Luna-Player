@@ -31,6 +31,7 @@ import { ResumeBanner } from "./ResumeBanner";
 import {
   ensureCurrentMediaInQueue,
   getQueueIndex,
+  type PlaybackClockSample,
   type PlaybackErrorSubscriber,
   type PlaybackEventSubscriber,
   type PlaybackService,
@@ -142,8 +143,10 @@ export function PlayerView({
   const [queueSortField, setQueueSortField] = useState<QueueSortField>("playlist");
   const [queueSortDirection, setQueueSortDirection] = useState<QueueSortDirection>("asc");
   const reportedCompletedMediaIdRef = useRef<string | null>(null);
+  const clockRef = useRef<PlaybackClockSample | null>(null);
   const controller = usePlaybackController({
     media,
+    clockRef,
     service: playbackService,
     subscribeToPlaybackEvent,
     subscribeToPlaybackError,
@@ -155,11 +158,15 @@ export function PlayerView({
     setVolumeWheelActivity((revision) => revision + 1);
     void controller.adjustVolume(delta);
   });
+  const paused = controller.status === "paused";
   const chrome = usePlayerControlsVisibility({ fullscreen: isFullscreen,
-    pinned: controller.subtitleBusy || volumeOpen || speedOpen || equalizerOpen || upscaleOpen || !!trackMenu || !!controller.error || !!controller.resumeNotice ||
+    pinned: paused || controller.subtitleBusy || volumeOpen || speedOpen || equalizerOpen || upscaleOpen || !!trackMenu || !!controller.error || !!controller.resumeNotice ||
       (isFullscreen && !!shell && !shell.sidebarCollapsed), rootRef, service: playbackService,
     onVideoPress: () => { if (controller.subtitlePicking) return; setVolumeOpen(false); setSpeedOpen(false); setTrackMenu(null); setEqualizerOpen(false); setUpscaleOpen(false); },
     onVideoDoublePress: toggleFullscreen });
+  useEffect(() => {
+    if (paused) chrome.show();
+  }, [paused, chrome.show]);
   const fullscreenControlsHidden = isFullscreen && chrome.hidden;
   useNativePresentation(rootRef, playbackService, {
     fullscreen: isFullscreen, controlsHidden: chrome.hidden, cursorHidden: chrome.cursorHidden,
@@ -201,7 +208,8 @@ export function PlayerView({
   }, [media.id, skipAnimation, skipFeedback]);
 
   const handleSkip = (seconds: number) => {
-    const canMove = seconds < 0 ? controller.positionMs > 0 : controller.positionMs < controller.durationMs;
+    const position = clockRef.current?.positionMs ?? controller.positionMs;
+    const canMove = seconds < 0 ? position > 0 : position < controller.durationMs;
     const showFeedback = skipAnimation && sizingReady && canMove;
     if (showFeedback && browserVideoSource) {
       setSkipFeedback((previous) => ({ mediaId: media.id, seconds, revision: (previous?.revision ?? 0) + 1 }));
@@ -243,14 +251,14 @@ export function PlayerView({
     ),
     [media, queue, queueSortDirection, queueSortField],
   );
-  const currentQueueIndex = getQueueIndex(queueItems, media.id);
+  const currentQueueIndex = useMemo(() => getQueueIndex(queueItems, media.id), [queueItems, media.id]);
+  const endedMediaId = controller.mediaId === media.id && controller.status === "ended" ? media.id : null;
   const completedQueueMediaIds = useMemo(() => {
-    const next = new Set(completedMediaIds ?? []);
-    if (controller.mediaId === media.id && controller.status === "ended") {
-      next.add(media.id);
-    }
+    if (!endedMediaId || completedMediaIds?.has(endedMediaId)) return completedMediaIds;
+    const next = new Set(completedMediaIds);
+    next.add(endedMediaId);
     return next;
-  }, [completedMediaIds, controller.mediaId, controller.status, media.id]);
+  }, [completedMediaIds, endedMediaId]);
   const hasPrevious = currentQueueIndex > 0;
   const hasNext = currentQueueIndex >= 0 &&
     currentQueueIndex < queueItems.length - 1;
@@ -272,16 +280,14 @@ export function PlayerView({
       (repeatMode === "all" ? queueItems.find(playable) : undefined);
     if (autoPlay && (repeatMode === "one" || next?.id === media.id)) {
       repeatRestartPending.current = true;
-      void controller.seek(0).then(() => {
-        if (activeMediaId.current === media.id) return controller.play();
-      }).finally(() => { repeatRestartPending.current = false; });
+      void controller.startOver().finally(() => { repeatRestartPending.current = false; });
       return;
     }
     if (autoPlay && currentQueueIndex >= 0 && next) {
       onSelectMedia(next);
     }
   }, [autoPlay, controller.mediaId, controller.status, currentQueueIndex,
-    media.id, onMediaCompleted, onSelectMedia, queueItems, repeatMode, controller.seek, controller.play]);
+    media.id, onMediaCompleted, onSelectMedia, queueItems, repeatMode, controller.startOver]);
 
   const selectMedia = useCallback((next: PlayerMedia) => {
     onSelectMedia(next);
@@ -481,6 +487,9 @@ export function PlayerView({
 
           <div className="lp-player-bottom lp-player-chrome" inert={chrome.hidden}>
           <PlayerControls
+            clockRef={clockRef}
+            clockRunning={controller.status === "playing"}
+            hidden={chrome.hidden}
             positionMs={controller.positionMs}
             durationMs={controller.durationMs}
             isPlaying={controller.isPlaying}

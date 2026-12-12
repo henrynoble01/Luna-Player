@@ -15,15 +15,13 @@ export interface MediaListProps extends MediaCardInteractions {
   density: Density;
   groups?: MediaGroup[];
   scrollRootRef?: RefObject<HTMLDivElement | null>;
-  mediaScrollRef?: RefObject<HTMLDivElement | null>;
   measurementScope?: string;
   onOpenMedia: (media: MediaItem) => void;
-  onRequestThumbnail: (media: MediaItem) => Promise<unknown>;
+  onRequestThumbnail: (media: MediaItem, signal?: AbortSignal) => Promise<unknown>;
   getThumbnailState: (media: MediaItem) => ThumbnailState;
   completedMediaIds?: ReadonlySet<string>;
   lastPlayedMediaId?: string;
   selectedMediaIds?: ReadonlySet<string>;
-  fillAvailableHeight?: boolean;
   initialScrollOffset?: number;
   showFolderContext?: boolean;
 }
@@ -39,7 +37,6 @@ export function MediaList({
   density,
   groups,
   scrollRootRef,
-  mediaScrollRef,
   measurementScope,
   onOpenMedia,
   onRequestThumbnail,
@@ -47,7 +44,6 @@ export function MediaList({
   completedMediaIds,
   lastPlayedMediaId,
   selectedMediaIds,
-  fillAvailableHeight = false,
   initialScrollOffset,
   showFolderContext = false,
   selectionMode,
@@ -56,7 +52,7 @@ export function MediaList({
 }: MediaListProps) {
   const localScrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const scrollRef = scrollRootRef ?? mediaScrollRef ?? localScrollRef;
+  const scrollRef = scrollRootRef ?? localScrollRef;
   const store = useStore();
   const measurementsAtom = measurementScope ? folderMediaMeasurementsAtom : libraryMediaMeasurementsAtom;
   const rememberScroll = initialScrollOffset !== undefined;
@@ -100,7 +96,7 @@ export function MediaList({
   if (media.length === 0) return null;
 
   return (
-    <section aria-labelledby="library-media-heading" className={fillAvailableHeight ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}>
+    <section aria-labelledby="library-media-heading" className="space-y-2">
       <div className="flex shrink-0 items-center justify-between gap-3">
         <h2
           className="text-xs font-semibold uppercase tracking-[0.14em] text-luna-muted"
@@ -115,9 +111,8 @@ export function MediaList({
       <div
         aria-label={showFolderContext ? "All videos" : "Media in this directory"}
         className={scrollRootRef
-          ? "min-h-56"
-          : (fillAvailableHeight ? "min-h-0 flex-1" : "h-[min(70vh,50rem)] min-h-56") +
-            " overflow-auto rounded-2xl border border-luna-border bg-luna-surface p-2 [overflow-anchor:none]" +
+          ? showFolderContext ? "min-h-56" : "min-h-56 p-2"
+          : "h-[min(70vh,50rem)] min-h-56 overflow-auto p-2 [overflow-anchor:none]" +
             (lastPlayedMediaId ? " pb-20" : "")}
         ref={scrollRootRef ? undefined : scrollRef}
         role="region"

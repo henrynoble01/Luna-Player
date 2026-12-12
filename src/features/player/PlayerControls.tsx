@@ -1,7 +1,7 @@
 import { PlayerIcon } from "./PlayerIcon";
 import { RectangleHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
-import { SeekBar } from "./SeekBar";
+import { SeekBar, type SeekBarProps } from "./SeekBar";
 import { PlaybackToggleButton, TransportControls } from "./TransportControls";
 import type { VideoSizingMode } from "../../types";
 
@@ -9,6 +9,9 @@ export const VIDEO_SIZING_LABELS = { fit: "Fit to screen", fill: "Fill / crop", 
 export const VIDEO_SIZING_MODES: VideoSizingMode[] = ["fit", "fill", "stretch"];
 
 export interface PlayerControlsProps {
+  clockRef?: SeekBarProps["clockRef"];
+  clockRunning?: boolean;
+  hidden?: boolean;
   positionMs: number;
   durationMs: number;
   isPlaying: boolean;
@@ -32,6 +35,9 @@ export interface PlayerControlsProps {
 }
 
 export function PlayerControls({
+  clockRef,
+  clockRunning,
+  hidden,
   positionMs,
   durationMs,
   isPlaying,
@@ -56,9 +62,11 @@ export function PlayerControls({
   return (
     <div className="lp-player-controls" aria-label="Player controls">
       <SeekBar
+        clockRef={clockRef}
+        hidden={hidden}
         positionMs={positionMs}
         durationMs={durationMs}
-        isPlaying={isPlaying}
+        isPlaying={clockRunning ?? isPlaying}
         playbackRate={speed}
         disabled={disabled}
         onSeek={onSeek}

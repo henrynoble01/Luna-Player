@@ -129,6 +129,9 @@ pub trait PlaybackEngine: Send {
         None
     }
     fn state(&self) -> PlaybackSnapshot;
+    fn has_media(&self) -> bool {
+        self.state().media_id.is_some()
+    }
 
     /// Returns an event type when polling changed state.  Native backends use
     /// this hook to translate their event queue into the stable event model.
@@ -1011,6 +1014,7 @@ fn run_worker(
 ) {
     let mut engine: Option<Box<dyn PlaybackEngine>> = None;
     let mut prepared_at = None;
+    let mut last_poll = Instant::now();
 
     loop {
         // Tick even during command bursts, without blocking or flooding UI IPC.
@@ -1021,7 +1025,9 @@ fn run_worker(
         let interval = engine
             .as_ref()
             .map_or(Duration::from_millis(50), |engine| engine.poll_interval());
-        let command = receiver.recv_timeout(interval);
+        // Commands wake the worker immediately. Keep a deadline across wakes
+        // so a continuous resize or volume drag can't starve native events.
+        let command = receiver.recv_timeout(interval.saturating_sub(last_poll.elapsed()));
         // Drain native input even before Close/Shutdown, so the final wheel
         // adjustment is durable when the window closes immediately afterward.
         apply_native_volume_input(&mut engine, &shared);
@@ -1111,11 +1117,9 @@ fn run_worker(
                     mode,
                     animate_feedback,
                     response,
-                } => {
-                    execute_engine_command(&mut engine, &shared, response, None, move |engine| {
-                        engine.set_video_sizing(mode, animate_feedback)
-                    })
-                }
+                } => execute_engine_command(&mut engine, &shared, response, None, move |engine| {
+                    engine.set_video_sizing(mode, animate_feedback)
+                }),
                 WorkerCommand::SetEqualizer { gains, response } => {
                     // Audio settings failures belong to their popover. They
                     // must not turn otherwise healthy playback into an error.
@@ -1234,33 +1238,31 @@ fn run_worker(
                     break;
                 }
             },
-            Err(RecvTimeoutError::Timeout) => {
-                if let Some(engine) = engine
-                    .as_mut()
-                    .filter(|engine| engine.state().media_id.is_some())
-                {
-                    match engine.poll() {
-                        Ok(Some(event_type)) => {
-                            sync_upscale_state(engine.as_ref(), &shared);
-                            let snapshot = engine.state();
-                            publish_snapshot(&shared, snapshot, Some(event_type));
-                        }
-                        Ok(None) => {
-                            if sync_upscale_state(engine.as_ref(), &shared) {
-                                replace_shared_snapshot(&shared, engine.state());
-                            }
-                        }
-                        Err(error) => {
-                            let mut snapshot = engine.state();
-                            snapshot.error = Some(error);
-                            publish_snapshot(&shared, snapshot, Some(PlaybackEventType::Error));
-                        }
-                    }
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 let _ = close_engine(&mut engine, &shared);
                 break;
+            }
+        }
+        if last_poll.elapsed() >= interval {
+            last_poll = Instant::now();
+            if let Some(engine) = engine.as_mut().filter(|engine| engine.has_media()) {
+                match engine.poll() {
+                    Ok(Some(event_type)) => {
+                        sync_upscale_state(engine.as_ref(), &shared);
+                        publish_snapshot(&shared, engine.state(), Some(event_type));
+                    }
+                    Ok(None) => {
+                        if sync_upscale_state(engine.as_ref(), &shared) {
+                            replace_shared_snapshot(&shared, engine.state());
+                        }
+                    }
+                    Err(error) => {
+                        let mut snapshot = engine.state();
+                        snapshot.error = Some(error);
+                        publish_snapshot(&shared, snapshot, Some(PlaybackEventType::Error));
+                    }
+                }
             }
         }
         let child = shared
@@ -1553,9 +1555,11 @@ fn publish_snapshot(
     event_type: Option<PlaybackEventType>,
 ) {
     let snapshot = shared.with_audio(snapshot);
-    replace_shared_snapshot(shared, snapshot.clone());
-    if let Some(event_type) = event_type {
-        let event = event_from_snapshot(event_type, &snapshot);
+    let event = event_type.map(|kind| event_from_snapshot(kind, &snapshot));
+    if let Ok(mut current) = shared.snapshot.lock() {
+        *current = snapshot;
+    }
+    if let Some(event) = event {
         let _ = shared.events.send(PlaybackInternalEvent::Playback(event));
     }
 }
@@ -1681,6 +1685,7 @@ mod tests {
 
     #[derive(Default)]
     struct WarmCounts {
+        polls: std::sync::atomic::AtomicUsize,
         created: std::sync::atomic::AtomicUsize,
         closed: std::sync::atomic::AtomicUsize,
         played_volumes: std::sync::Mutex<Vec<f32>>,
@@ -1705,6 +1710,13 @@ mod tests {
         }
     }
     impl PlaybackEngine for WarmEngine {
+        fn poll(&mut self) -> Result<Option<PlaybackEventType>, PlaybackError> {
+            self.counts
+                .polls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(None)
+        }
+
         fn reusable(&self) -> bool {
             true
         }
@@ -1778,6 +1790,25 @@ mod tests {
         fn state(&self) -> PlaybackSnapshot {
             self.inner.state()
         }
+    }
+
+    #[test]
+    fn native_events_are_polled_during_continuous_resize_commands() {
+        use std::sync::atomic::Ordering;
+        let counts = Arc::new(WarmCounts::default());
+        let manager = PlaybackManager::new_with_factory(Arc::new(WarmFactory(counts.clone())));
+        let (path, reference) = media_fixture("mp4", b"test");
+        manager.open(reference).unwrap();
+        manager.play().unwrap();
+        let initial_polls = counts.polls.load(Ordering::SeqCst);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(180) {
+            manager.resize(640, 360).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(counts.polls.load(Ordering::SeqCst) > initial_polls);
+        manager.close().unwrap();
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

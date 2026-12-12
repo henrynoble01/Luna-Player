@@ -136,6 +136,38 @@ it("hides the windowed bottom overlay after idle and reveals it over the video o
   }
 });
 
+it.each([false, true])("reveals hidden controls on pause and resumes auto-hide with playback (fullscreen=%s)", async (fullscreen) => {
+  const { service } = renderPlayer();
+  const video = await surface().findByRole("button", { name: "Pause video" });
+  if (fullscreen) {
+    fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+    await screen.findByRole("button", { name: "Exit fullscreen" });
+  }
+  const player = video.closest(".lp-player")!;
+  const toolbar = player.querySelector(".lp-player-bottom")!;
+  vi.useFakeTimers();
+  try {
+    fireEvent.pointerMove(video);
+    act(() => vi.advanceTimersByTime(PLAYER_CONTROLS_IDLE_MS));
+    expect(toolbar).toHaveAttribute("inert");
+
+    await act(async () => fireEvent.keyDown(document.body, { key: " " }));
+    expect(service.playbackPause).toHaveBeenCalledOnce();
+    expect(toolbar).not.toHaveAttribute("inert");
+    expect(player.querySelector(".lp-player-upper")).not.toHaveAttribute("inert");
+    expect(player).not.toHaveClass("lp-player-cursor-hidden");
+    act(() => vi.advanceTimersByTime(PLAYER_CONTROLS_IDLE_MS));
+    expect(toolbar).not.toHaveAttribute("inert");
+
+    await act(async () => fireEvent.keyDown(document.body, { key: " " }));
+    expect(service.playbackPlay).toHaveBeenCalledTimes(2);
+    act(() => vi.advanceTimersByTime(PLAYER_CONTROLS_IDLE_MS));
+    expect(toolbar).toHaveAttribute("inert");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("animates skips over browser video without cutting a hole in the native surface", async () => {
   const { service } = renderPlayer("http://luna-media.localhost/test", 25_000);
   await waitFor(() => expect(service.playbackPlay).toHaveBeenCalledTimes(1));
@@ -545,6 +577,11 @@ it("hides all fullscreen controls on idle and restores the windowed sidebar on e
     expect(toolbar).toHaveAttribute("inert");
     expect(upper).toHaveAttribute("inert");
     expect(sidebar).toHaveAttribute("inert");
+    await act(async () => fireEvent.wheel(video, { deltaY: -100 }));
+    expect(service.playbackSetVolume).toHaveBeenCalledExactlyOnceWith(105);
+    expect(toolbar).not.toHaveAttribute("inert");
+    expect(upper).not.toHaveAttribute("inert");
+    expect(sidebar).not.toHaveAttribute("inert");
   } finally {
     vi.useRealTimers();
   }

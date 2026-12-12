@@ -311,6 +311,10 @@ mod windows_surface {
                     let delta = ((wparam >> 16) as u16 as i16) as i32;
                     if let Ok(mut input) = INPUT.lock() {
                         let state = input.entry(window as usize).or_default();
+                        // Wake fullscreen controls even before a fine scroll reaches a volume step.
+                        if state.presentation.fullscreen && delta != 0 {
+                            state.activity.get_or_insert(PointerActivity::Move);
+                        }
                         let now = std::time::Instant::now();
                         if state.wheel_delta.signum() != delta.signum()
                             || state
@@ -820,14 +824,19 @@ mod windows_surface {
                 for _ in 0..3 {
                     send_wheel(&host, 30, false, 25, 25);
                 }
+                let expected_activity = fullscreen.then_some(PointerActivity::Move);
+                assert_eq!(take_activity(host.child), expected_activity);
+                assert_eq!(take_activity(host.child), None);
                 assert!(take_wheel_steps(host.child).is_empty());
                 send_wheel(&host, 30, false, 25, 25);
                 assert_eq!(take_wheel_steps(host.child), vec![1]);
                 assert!(take_wheel_steps(host.child).is_empty());
                 send_wheel(&host, -240, false, 25, 25);
                 assert_eq!(take_wheel_steps(host.child), vec![-2]);
+                assert_eq!(take_activity(host.child), expected_activity);
                 send_wheel(&host, 120, true, 25, 25);
                 send_wheel(&host, 120, false, -1, 25);
+                assert_eq!(take_activity(host.child), None);
                 assert!(take_wheel_steps(host.child).is_empty());
                 send_wheel(&host, 120, false, 25, 25);
                 send_wheel(&host, -120, false, 25, 25);
@@ -976,7 +985,7 @@ mod windows_surface {
         }
 
         #[test]
-        fn fullscreen_mouse_movement_restores_the_cursor_without_showing_controls() {
+        fn fullscreen_mouse_movement_restores_the_cursor_and_notifies_the_webview() {
             let host = test_host();
             let target = NativeSurfaceTarget {
                 parent: host.parent,
